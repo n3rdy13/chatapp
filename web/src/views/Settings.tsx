@@ -1,0 +1,145 @@
+import { useEffect, useState } from 'react';
+import { useApp } from '../state';
+import { deviceUnlockAvailable, forgetDevicePasskey, hasDevicePasskey } from '../lock';
+import { settings, speaker, speechSupported, useVoices } from '../speech';
+import { Header } from '../ui';
+
+export function Settings() {
+  const { me, adultUnlocked, unlockAdult, lockAdult, logout } = useApp();
+  const voices = useVoices();
+  const [autoRead, setAutoRead] = useState(settings.autoRead);
+  const [rate, setRate] = useState(settings.rate);
+  const [narrator, setNarrator] = useState(settings.narratorVoice);
+  const [faceId, setFaceId] = useState<boolean | null>(null);
+  const [hasPasskey, setHasPasskey] = useState(() => (me ? hasDevicePasskey(me.id) : false));
+
+  useEffect(() => {
+    void deviceUnlockAvailable().then(setFaceId);
+  }, []);
+  useEffect(() => {
+    if (me) setHasPasskey(hasDevicePasskey(me.id));
+  }, [me, adultUnlocked]);
+
+  return (
+    <>
+      <Header title="Settings" />
+      <main className="page">
+        <section className="group">
+          <h2>Signed in</h2>
+          <div className="card">
+            <div className="card-row">{me?.name}</div>
+            <div className="card-row muted small">{location.host}</div>
+          </div>
+        </section>
+
+        <section className="group">
+          <h2>Adult profile</h2>
+          <div className="card">
+            <button
+              type="button"
+              className="card-row link"
+              onClick={() => (adultUnlocked ? lockAdult() : void unlockAdult())}
+            >
+              {adultUnlocked ? 'Lock now' : faceId ? 'Unlock with Face ID' : 'Unlock with password'}
+            </button>
+            {hasPasskey && me && (
+              <button
+                type="button"
+                className="card-row link muted"
+                onClick={() => {
+                  forgetDevicePasskey(me.id);
+                  setHasPasskey(false);
+                }}
+              >
+                Reset Face ID on this device
+              </button>
+            )}
+          </div>
+          <p className="footnote">
+            Adult characters and chats stay hidden until you unlock. It locks again whenever you leave the app or switch
+            tabs. {me && !me.adult_model_configured && 'Adult chats need ADULT_MODEL set on the server.'}
+          </p>
+        </section>
+
+        {speechSupported && (
+          <section className="group">
+            <h2>Reading aloud</h2>
+            <div className="card">
+              <label className="card-row toggle-row">
+                <span>Read new replies aloud</span>
+                <input
+                  type="checkbox"
+                  className="switch"
+                  checked={autoRead}
+                  onChange={(e) => {
+                    setAutoRead(e.target.checked);
+                    settings.autoRead = e.target.checked;
+                    if (e.target.checked) speaker.prime();
+                  }}
+                />
+              </label>
+              <label className="card-row stack">
+                <span>Speed ({rate.toFixed(1)}×)</span>
+                <input
+                  type="range"
+                  min={0.5}
+                  max={2}
+                  step={0.1}
+                  value={rate}
+                  onChange={(e) => {
+                    setRate(Number(e.target.value));
+                    settings.rate = Number(e.target.value);
+                  }}
+                />
+              </label>
+              <label className="card-row stack">
+                <span>Narrator voice</span>
+                <select
+                  value={narrator}
+                  onChange={(e) => {
+                    setNarrator(e.target.value);
+                    settings.narratorVoice = e.target.value;
+                  }}
+                >
+                  <option value="">Best available</option>
+                  {voices.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="button"
+                className="card-row link"
+                onClick={() => speaker.speak('The door creaks open, and the story begins.', 'test')}
+              >
+                Test voice
+              </button>
+            </div>
+            <p className="footnote">
+              You can also select any words in a message and tap Speak. On iPhone, Enhanced voices sound better: download
+              them in Settings › Accessibility › Spoken Content › Voices.
+            </p>
+          </section>
+        )}
+
+        <section className="group">
+          <h2>Install</h2>
+          <p className="footnote">
+            On iPhone, open this page in Safari, tap Share, then <strong>Add to Home Screen</strong>. It then opens full
+            screen like an app.
+          </p>
+        </section>
+
+        <section className="group">
+          <div className="card">
+            <button type="button" className="card-row link danger-text" onClick={logout}>
+              Sign out
+            </button>
+          </div>
+        </section>
+      </main>
+    </>
+  );
+}

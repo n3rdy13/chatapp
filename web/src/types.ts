@@ -1,0 +1,68 @@
+// These mirror the server's JSON.
+
+export interface Me {
+  id: string;
+  name: string;
+  adult_model_configured?: boolean;
+}
+
+export interface StoryCharacter {
+  id: string;
+  name: string;
+  description: string;
+  personality: string;
+  scenario: string;
+  first_message: string;
+  example_dialogue: string;
+  voice_id: string | null;
+  adult: boolean;
+}
+
+export type CharacterDraft = Omit<StoryCharacter, 'id'>;
+
+export const emptyDraft = (): CharacterDraft => ({
+  name: '',
+  description: '',
+  personality: '',
+  scenario: '',
+  first_message: '',
+  example_dialogue: '',
+  voice_id: null,
+  adult: false,
+});
+
+export type ImportedCard = Pick<
+  StoryCharacter,
+  'name' | 'description' | 'personality' | 'scenario' | 'first_message' | 'example_dialogue'
+>;
+
+export interface Chat {
+  id: string;
+  title: string;
+  character_id: string;
+  character_name?: string;
+  adult: boolean;
+  active_leaf: string | null;
+  updated_at?: string;
+}
+
+export interface Message {
+  id: string;
+  parent_id: string | null;
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  branch_index?: number;
+  branch_count?: number;
+}
+
+export interface ChatDetail {
+  chat: Chat;
+  messages: Message[];
+}
+
+export interface Memory {
+  id: string;
+  chat_id: string;
+  fact: string;
+  pinned: boolean;
+}

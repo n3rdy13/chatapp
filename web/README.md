@@ -1,0 +1,42 @@
+# Story (web app)
+
+The app you use in the browser. It talks to the server in `../server`, which also hosts it. On iPhone, open it in Safari, tap Share, then **Add to Home Screen**. After that it opens full screen like an app.
+
+## What's in this version
+
+- Sign in, or create one of the two accounts with the server's setup key
+- Characters: create, edit, delete, and import PNG/JSON character cards
+- Chats with streaming replies, try again, edit an earlier message, and a version switcher on every branch
+- Memory: facts per chat the story should always remember (pin the important ones)
+- Select any words in a message, then Speak or Copy them
+- Speaker button on every message, plus an auto-read switch for new replies
+- Per-character voices and a narrator voice, using the device's own voices
+- Adult profile: hidden until you unlock with Face ID (via a passkey on the device) or, where that isn't available, your account password. It locks again when you leave the app or switch tabs, and the screen is blanked in the app switcher.
+
+Not yet: hands-free voice mode, scenarios, lore books, rulebooks, shared live play, images, comics, video.
+
+## Develop
+
+Run the server (`npm run dev` in `../server`), then:
+
+```
+npm install
+npm run dev
+```
+
+Vite serves the app on http://localhost:5173 and passes API calls to the server on port 8787.
+
+## Build
+
+```
+npm run build
+```
+
+Writes `dist/`, which the server serves at `/`.
+
+## Notes
+
+- **https is required** for Face ID unlock and for "Add to Home Screen" to work well. For a droplet, use a domain name and a free certificate (Caddy does this automatically). `localhost` works for testing.
+- The Face ID check happens on the device, the same as in the old iPhone app. It's a privacy screen, not a lock against someone who knows your password.
+- iPhone Safari only starts speech after a tap. Turning on auto-read is a tap, so auto-read works after that.
+- Voices from the old iPhone app don't carry over. Pick them again in the character editor.

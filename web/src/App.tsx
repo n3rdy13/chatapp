@@ -1,0 +1,55 @@
+import { useApp } from './state';
+import { useRoute, type Route } from './router';
+import { Icon, PasswordPrompt } from './ui';
+import { Login } from './views/Login';
+import { Chats } from './views/Chats';
+import { ChatScreen } from './views/ChatScreen';
+import { Characters } from './views/Characters';
+import { Settings } from './views/Settings';
+
+const tabs: { route: Route['name']; href: string; label: string; icon: 'chats' | 'people' | 'gear' }[] = [
+  { route: 'chats', href: '#/chats', label: 'Chats', icon: 'chats' },
+  { route: 'characters', href: '#/characters', label: 'Characters', icon: 'people' },
+  { route: 'settings', href: '#/settings', label: 'Settings', icon: 'gear' },
+];
+
+export function App() {
+  const { me, ready, covered } = useApp();
+  const route = useRoute();
+
+  let content;
+  if (!ready && !me) content = <div className="splash" />;
+  else if (!me) content = <Login />;
+  else {
+    const inChat = route.name === 'chat';
+    content = (
+      <div className={`shell${inChat ? ' in-chat' : ''}`}>
+        <div className="shell-content">
+          {route.name === 'chats' && <Chats />}
+          {route.name === 'chat' && <ChatScreen id={route.id} />}
+          {route.name === 'characters' && <Characters />}
+          {route.name === 'settings' && <Settings />}
+        </div>
+        {!inChat && (
+          <nav className="tabbar">
+            {tabs.map((t) => (
+              <a key={t.route} href={t.href} className={route.name === t.route ? 'current' : ''}>
+                <Icon name={t.icon} />
+                <span>{t.label}</span>
+              </a>
+            ))}
+          </nav>
+        )}
+        <PasswordPrompt />
+      </div>
+    );
+  }
+
+  return (
+    <>
+      {content}
+      {/* Blank cover whenever the page is hidden, so nothing shows in the app switcher. */}
+      {covered && <div className="cover" />}
+    </>
+  );
+}

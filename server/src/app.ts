@@ -1,9 +1,12 @@
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
+import fastifyStatic from '@fastify/static';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { z } from 'zod';
 import type { Db } from './db.js';
 import { newId } from './db.js';
-import { createUser, login, requireAuth } from './auth.js';
+import { createUser, login, requireAuth, verifyPassword } from './auth.js';
 import { parseCard } from './cards.js';
 import { addMessage, newestLeafUnder, pathTo, siblings } from './tree.js';
 import { buildPrompt } from './prompt.js';
@@ -23,11 +26,17 @@ const characterBody = z.object({
 // The app sends this header only while the adult profile is unlocked (Face ID or passcode).
 const isUnlocked = (req: FastifyRequest) => req.headers['x-adult-unlocked'] === '1';
 
-export function buildApp(opts: { db: Db; completer: Completer; setupKey?: string; adultModel?: string }) {
-  const { db, completer, setupKey, adultModel } = opts;
+export function buildApp(opts: { db: Db; completer: Completer; setupKey?: string; adultModel?: string; webDir?: string }) {
+  const { db, completer, setupKey, adultModel, webDir } = opts;
   const app = Fastify({ logger: false, bodyLimit: 20 * 1024 * 1024 });
   app.register(cors, { origin: true });
   const auth = requireAuth(db);
+
+  // The web app (built into web/dist) is served from the same address as the API.
+  // It uses #/ routes, so only "/" and its static files are needed here.
+  if (webDir && existsSync(resolve(webDir, 'index.html'))) {
+    app.register(fastifyStatic, { root: resolve(webDir), index: ['index.html'], wildcard: false });
+  }
 
   // Look up a chat; adult chats look like they don't exist while locked.
   async function chatFor(req: FastifyRequest, reply: FastifyReply, id: string) {
@@ -69,6 +78,16 @@ export function buildApp(opts: { db: Db; completer: Completer; setupKey?: string
   });
 
   app.get('/me', { preHandler: auth }, async (req) => ({ ...req.user, adult_model_configured: !!adultModel }));
+
+  // Re-check the signed-in user's password. The web app uses this to unlock the adult
+  // profile on devices without Face ID / a passkey.
+  app.post('/auth/verify', { preHandler: auth }, async (req, reply) => {
+    const body = z.object({ password: z.string() }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    const row = (await db.query<{ pass_hash: string }>('SELECT pass_hash FROM users WHERE id = $1', [req.user!.id]))[0];
+    if (!row || !verifyPassword(body.data.password, row.pass_hash)) return reply.code(401).send({ error: 'wrong password' });
+    return { ok: true };
+  });
 
   // ---- characters (shared library) ----
   app.get('/characters', { preHandler: auth }, async (req) =>

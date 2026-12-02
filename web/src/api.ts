@@ -1,0 +1,155 @@
+import type {
+  CharacterDraft,
+  Chat,
+  ChatDetail,
+  ImportedCard,
+  Me,
+  Memory,
+  Message,
+  StoryCharacter,
+} from './types';
+
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
+// The API is served from the same address as this page.
+class Api {
+  token: string | null = null;
+  // True only while the adult profile is unlocked; sent as a header on every request.
+  adultUnlocked = false;
+  // Called when the server no longer accepts our login.
+  onUnauthorized: () => void = () => {};
+
+  private headers(json: boolean): HeadersInit {
+    const h: Record<string, string> = {};
+    if (this.token) h.Authorization = `Bearer ${this.token}`;
+    if (this.adultUnlocked) h['X-Adult-Unlocked'] = '1';
+    if (json) h['Content-Type'] = 'application/json';
+    return h;
+  }
+
+  private async fail(res: Response): Promise<never> {
+    let message = `Server error ${res.status}.`;
+    try {
+      const body = await res.json();
+      if (body?.error) message = body.error;
+    } catch {
+      // not JSON
+    }
+    if (res.status === 401 && this.token && message === 'unauthorized') this.onUnauthorized();
+    throw new ApiError(message, res.status);
+  }
+
+  private async request(method: string, path: string, body?: unknown): Promise<Response> {
+    let res: Response;
+    try {
+      res = await fetch(path, {
+        method,
+        headers: this.headers(body !== undefined),
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    } catch {
+      throw new ApiError("Can't reach the server. Check your connection.", 0);
+    }
+    if (!res.ok) await this.fail(res);
+    return res;
+  }
+
+  private async json<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const res = await this.request(method, path, body);
+    if (res.status === 204) return undefined as T;
+    return res.json() as Promise<T>;
+  }
+
+  // ---- accounts ----
+  login = (name: string, password: string) =>
+    this.json<{ token: string; userId: string }>('POST', '/auth/login', { name, password });
+  setup = (name: string, password: string, setupKey: string) =>
+    this.json<{ id: string; name: string }>('POST', '/auth/setup', { name, password, setupKey });
+  me = () => this.json<Me>('GET', '/me');
+  verifyPassword = (password: string) => this.json<{ ok: true }>('POST', '/auth/verify', { password });
+
+  // ---- characters ----
+  characters = () => this.json<StoryCharacter[]>('GET', '/characters');
+  character = (id: string) => this.json<StoryCharacter>('GET', `/characters/${id}`);
+  createCharacter = (d: CharacterDraft) => this.json<StoryCharacter>('POST', '/characters', d);
+  updateCharacter = (id: string, d: CharacterDraft) => this.json<StoryCharacter>('PUT', `/characters/${id}`, d);
+  deleteCharacter = (id: string) => this.json<void>('DELETE', `/characters/${id}`);
+  importCard = (fileBase64: string) => this.json<ImportedCard>('POST', '/characters/import', { fileBase64 });
+
+  // ---- chats ----
+  chats = () => this.json<Chat[]>('GET', '/chats');
+  createChat = (characterId: string) => this.json<Chat>('POST', '/chats', { characterId });
+  chatDetail = (id: string) => this.json<ChatDetail>('GET', `/chats/${id}`);
+  siblings = (messageId: string) => this.json<Message[]>('GET', `/messages/${messageId}/siblings`);
+  setBranch = (chatId: string, messageId: string) =>
+    this.json<{ active_leaf: string }>('PUT', `/chats/${chatId}/branch`, { messageId });
+
+  // ---- memory ----
+  memories = (chatId: string) => this.json<Memory[]>('GET', `/chats/${chatId}/memories`);
+  addMemory = (chatId: string, fact: string, pinned = false) =>
+    this.json<Memory>('POST', `/chats/${chatId}/memories`, { fact, pinned });
+  updateMemory = (id: string, fact: string, pinned: boolean) =>
+    this.json<Memory>('PUT', `/memories/${id}`, { fact, pinned });
+  deleteMemory = (id: string) => this.json<void>('DELETE', `/memories/${id}`);
+
+  // Streams the assistant's reply (server-sent events), calling onDelta with each piece.
+  // Resolves with the saved reply.
+  async stream(path: string, body: object, onDelta: (piece: string) => void, signal?: AbortSignal): Promise<Message> {
+    let res: Response;
+    try {
+      res = await fetch(path, {
+        method: 'POST',
+        headers: this.headers(true),
+        body: JSON.stringify({ ...body, stream: true }),
+        signal,
+      });
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') throw e;
+      throw new ApiError("Can't reach the server. Check your connection.", 0);
+    }
+    if (!res.ok) await this.fail(res);
+    if (!res.body) throw new ApiError('The reply ended early.', 0);
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let gap: number;
+      while ((gap = buffer.indexOf('\n\n')) >= 0) {
+        const block = buffer.slice(0, gap);
+        buffer = buffer.slice(gap + 2);
+        for (const line of block.split('\n')) {
+          if (!line.startsWith('data: ')) continue;
+          const event = JSON.parse(line.slice(6));
+          if (event.error) throw new ApiError(event.error, 502);
+          if (event.delta) onDelta(event.delta);
+          if (event.done && event.message) return event.message as Message;
+        }
+      }
+    }
+    throw new ApiError('The reply ended early.', 0);
+  }
+}
+
+export const api = new Api();
+
+export const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+export function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Couldn't read that file."));
+    reader.onload = () => {
+      const url = String(reader.result);
+      resolve(url.slice(url.indexOf(',') + 1));
+    };
+    reader.readAsDataURL(file);
+  });
+}

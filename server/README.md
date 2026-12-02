@@ -4,10 +4,15 @@ API for the two-person scenario/character chat app. See the build plan doc for t
 
 ## Run it
 
+Build the web app once (and again after changing it), then start the server. The server serves the web app at `/`.
+
 ```
+cd ../web && npm ci && npm run build && cd ../server
 npm install
 SETUP_KEY=choose-a-secret OPENROUTER_API_KEY=sk-or-... npm start
 ```
+
+Open `http://localhost:8787`. Use **First time? Create an account** with your `SETUP_KEY` to make the two accounts.
 
 - `SETUP_KEY`: lets you create the two accounts (`POST /auth/setup`). A third account is refused.
 - `OPENROUTER_API_KEY`: without it, replies are echoed so you can test the plumbing.
@@ -15,6 +20,7 @@ SETUP_KEY=choose-a-secret OPENROUTER_API_KEY=sk-or-... npm start
 - `ADULT_MODEL`: OpenRouter model slug used for every adult chat. Unset means adult chats are disabled. Pick a model whose provider allows adult fiction; mainstream models decline it.
 - `DATABASE_URL`: real Postgres for the server. If unset, it uses an embedded Postgres (PGlite) stored in `DATA_DIR` (default `./data`).
 - `PORT`: default 8787.
+- `WEB_DIR`: where the built web app is. Default `../web/dist`.
 
 ## Test
 
@@ -29,7 +35,8 @@ npm run typecheck
 - Shared character library, plus import of PNG/JSON character cards
 - Chats stored as a message tree: regenerate, edit-an-earlier-message and branch switching all keep the original
 - Replies stream as server-sent events (or JSON with `"stream": false`)
-- Adult lock: adult characters and chats are hidden from every route unless the app sends `X-Adult-Unlocked: 1` (it does that only after Face ID)
+- Adult lock: adult characters and chats are hidden from every route unless the app sends `X-Adult-Unlocked: 1` (it does that only after Face ID, or the account password via `POST /auth/verify`)
+- Serves the web app from `web/dist`
 - Editable memory facts per chat, included in the prompt
 - `src/prompt.ts` is where lore, rulebooks and rolled outcomes plug in during Phase 2
 

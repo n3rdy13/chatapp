@@ -57,6 +57,12 @@ test('only two accounts, and only with the setup key', async () => {
   assert.equal((await call('GET', '/me')).statusCode, 401);
 });
 
+test('verify checks the signed-in user\'s own password', async () => {
+  assert.equal((await call('POST', '/auth/verify', tokenA, { password: 'password123' })).statusCode, 200);
+  assert.equal((await call('POST', '/auth/verify', tokenA, { password: 'password456' })).statusCode, 401);
+  assert.equal((await call('POST', '/auth/verify', undefined, { password: 'password123' })).statusCode, 401);
+});
+
 let characterId = '';
 test('characters are shared between both users', async () => {
   const r = await call('POST', '/characters', tokenA, {
