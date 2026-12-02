@@ -18,5 +18,5 @@ if (!process.env.SETUP_KEY) console.warn('SETUP_KEY is not set: nobody can creat
 if (!apiKey) console.warn('OPENROUTER_API_KEY is not set: replies will be echoed, not generated.');
 
 const port = Number(process.env.PORT ?? 8787);
-await app.listen({ port, host: '0.0.0.0' });
+await app.listen({ port, host: process.env.HOST ?? '0.0.0.0' });
 console.log(`Server listening on :${port}`);

@@ -20,6 +20,7 @@ Open `http://localhost:8787`. Use **First time? Create an account** with your `S
 - `ADULT_MODEL`: OpenRouter model slug used for every adult chat. Unset means adult chats are disabled. Pick a model whose provider allows adult fiction; mainstream models decline it.
 - `DATABASE_URL`: real Postgres for the server. If unset, it uses an embedded Postgres (PGlite) stored in `DATA_DIR` (default `./data`).
 - `PORT`: default 8787.
+- `HOST`: address to listen on. Default `0.0.0.0`; the deploy script sets `127.0.0.1` so only Caddy can reach it.
 - `WEB_DIR`: where the built web app is. Default `../web/dist`.
 
 ## Test
