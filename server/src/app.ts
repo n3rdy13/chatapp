@@ -1,0 +1,298 @@
+import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
+import cors from '@fastify/cors';
+import { z } from 'zod';
+import type { Db } from './db.js';
+import { newId } from './db.js';
+import { createUser, login, requireAuth } from './auth.js';
+import { parseCard } from './cards.js';
+import { addMessage, newestLeafUnder, pathTo, siblings } from './tree.js';
+import { buildPrompt } from './prompt.js';
+import { DEFAULT_MODEL, type Completer } from './llm.js';
+
+const characterBody = z.object({
+  name: z.string().min(1),
+  description: z.string().default(''),
+  personality: z.string().default(''),
+  scenario: z.string().default(''),
+  first_message: z.string().default(''),
+  example_dialogue: z.string().default(''),
+  voice_id: z.string().nullable().optional(),
+  adult: z.boolean().default(false),
+});
+
+// The app sends this header only while the adult profile is unlocked (Face ID or passcode).
+const isUnlocked = (req: FastifyRequest) => req.headers['x-adult-unlocked'] === '1';
+
+export function buildApp(opts: { db: Db; completer: Completer; setupKey?: string; adultModel?: string }) {
+  const { db, completer, setupKey, adultModel } = opts;
+  const app = Fastify({ logger: false, bodyLimit: 20 * 1024 * 1024 });
+  app.register(cors, { origin: true });
+  const auth = requireAuth(db);
+
+  // Look up a chat; adult chats look like they don't exist while locked.
+  async function chatFor(req: FastifyRequest, reply: FastifyReply, id: string) {
+    const chat = (await db.query<any>('SELECT * FROM chats WHERE id = $1', [id]))[0];
+    if (!chat || (chat.adult && !isUnlocked(req))) {
+      reply.code(404).send({ error: 'not found' });
+      return null;
+    }
+    return chat;
+  }
+
+  async function chatIsHidden(req: FastifyRequest, chatId: string) {
+    const rows = await db.query<{ adult: boolean }>('SELECT adult FROM chats WHERE id = $1', [chatId]);
+    return !rows[0] || (rows[0].adult && !isUnlocked(req));
+  }
+
+  app.get('/health', async () => ({ ok: true }));
+
+  // ---- accounts: two people, created with a setup key kept on the server ----
+  app.post('/auth/setup', async (req, reply) => {
+    const body = z
+      .object({ name: z.string().min(1), password: z.string().min(8), setupKey: z.string() })
+      .safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    if (!setupKey || body.data.setupKey !== setupKey) return reply.code(403).send({ error: 'bad setup key' });
+    try {
+      return reply.code(201).send(await createUser(db, body.data.name, body.data.password));
+    } catch (e: any) {
+      return reply.code(409).send({ error: e.message.includes('limit') ? 'user limit reached' : 'name taken' });
+    }
+  });
+
+  app.post('/auth/login', async (req, reply) => {
+    const body = z.object({ name: z.string(), password: z.string() }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    const result = await login(db, body.data.name, body.data.password);
+    if (!result) return reply.code(401).send({ error: 'wrong name or password' });
+    return result;
+  });
+
+  app.get('/me', { preHandler: auth }, async (req) => ({ ...req.user, adult_model_configured: !!adultModel }));
+
+  // ---- characters (shared library) ----
+  app.get('/characters', { preHandler: auth }, async (req) =>
+    db.query('SELECT * FROM characters WHERE ($1::boolean OR adult = false) ORDER BY name', [isUnlocked(req)]),
+  );
+
+  app.post('/characters', { preHandler: auth }, async (req, reply) => {
+    const body = characterBody.safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    const c = body.data;
+    if (c.adult && !isUnlocked(req)) return reply.code(403).send({ error: 'unlock adult profile first' });
+    const rows = await db.query(
+      `INSERT INTO characters (id, created_by, name, description, personality, scenario, first_message, example_dialogue, voice_id, adult)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+      [newId(), req.user!.id, c.name, c.description, c.personality, c.scenario, c.first_message, c.example_dialogue, c.voice_id ?? null, c.adult],
+    );
+    return reply.code(201).send(rows[0]);
+  });
+
+  app.get('/characters/:id', { preHandler: auth }, async (req, reply) => {
+    const rows = await db.query<any>('SELECT * FROM characters WHERE id = $1', [(req.params as any).id]);
+    const c = rows[0];
+    if (!c || (c.adult && !isUnlocked(req))) return reply.code(404).send({ error: 'not found' });
+    return c;
+  });
+
+  app.put('/characters/:id', { preHandler: auth }, async (req, reply) => {
+    const body = characterBody.safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    const c = body.data;
+    const existing = (await db.query<any>('SELECT adult FROM characters WHERE id = $1', [(req.params as any).id]))[0];
+    if (!existing || ((existing.adult || c.adult) && !isUnlocked(req))) {
+      return reply.code(404).send({ error: 'not found' });
+    }
+    const rows = await db.query(
+      `UPDATE characters SET name=$2, description=$3, personality=$4, scenario=$5,
+         first_message=$6, example_dialogue=$7, voice_id=$8, adult=$9, updated_at=now()
+       WHERE id=$1 RETURNING *`,
+      [(req.params as any).id, c.name, c.description, c.personality, c.scenario, c.first_message, c.example_dialogue, c.voice_id ?? null, c.adult],
+    );
+    return rows[0];
+  });
+
+  app.delete('/characters/:id', { preHandler: auth }, async (req, reply) => {
+    const existing = (await db.query<any>('SELECT adult FROM characters WHERE id = $1', [(req.params as any).id]))[0];
+    if (!existing || (existing.adult && !isUnlocked(req))) return reply.code(404).send({ error: 'not found' });
+    const inUse = await db.query('SELECT 1 FROM chats WHERE character_id = $1 LIMIT 1', [(req.params as any).id]);
+    if (inUse.length) return reply.code(409).send({ error: 'character has chats' });
+    await db.query('DELETE FROM characters WHERE id = $1', [(req.params as any).id]);
+    return reply.code(204).send();
+  });
+
+  // Body: { fileBase64 } holding a PNG card or a JSON card. Returns the fields so the
+  // app can show them for editing; nothing is saved until the user confirms with POST /characters.
+  app.post('/characters/import', { preHandler: auth }, async (req, reply) => {
+    const body = z.object({ fileBase64: z.string().min(1) }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    try {
+      return parseCard(Buffer.from(body.data.fileBase64, 'base64'));
+    } catch (e: any) {
+      return reply.code(422).send({ error: `could not read card: ${e.message}` });
+    }
+  });
+
+  // ---- chats ----
+  app.get('/chats', { preHandler: auth }, async (req) =>
+    db.query(
+      `SELECT c.*, ch.name AS character_name FROM chats c
+       JOIN characters ch ON ch.id = c.character_id
+       WHERE ($1::boolean OR c.adult = false)
+       ORDER BY c.updated_at DESC`,
+      [isUnlocked(req)],
+    ),
+  );
+
+  app.post('/chats', { preHandler: auth }, async (req, reply) => {
+    const body = z
+      .object({ characterId: z.string(), title: z.string().optional(), model: z.string().optional() })
+      .safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    const ch = (await db.query<any>('SELECT * FROM characters WHERE id = $1', [body.data.characterId]))[0];
+    if (!ch || (ch.adult && !isUnlocked(req))) return reply.code(404).send({ error: 'character not found' });
+    if (ch.adult && !adultModel) {
+      return reply.code(409).send({ error: 'adult model not configured on the server (set ADULT_MODEL)' });
+    }
+    const chatId = newId();
+    await db.query(
+      'INSERT INTO chats (id, created_by, character_id, title, model, adult) VALUES ($1,$2,$3,$4,$5,$6)',
+      [chatId, req.user!.id, ch.id, body.data.title ?? `Chat with ${ch.name}`, body.data.model ?? null, ch.adult],
+    );
+    if (ch.first_message.trim()) {
+      await addMessage(db, { chatId, parentId: null, role: 'assistant', content: ch.first_message });
+    }
+    return reply.code(201).send((await db.query('SELECT * FROM chats WHERE id = $1', [chatId]))[0]);
+  });
+
+  // The chat plus the path currently being read, with how many alternatives each message has.
+  app.get('/chats/:id', { preHandler: auth }, async (req, reply) => {
+    const chat = await chatFor(req, reply, (req.params as any).id);
+    if (!chat) return;
+    const path = await pathTo(db, chat.active_leaf);
+    const withBranches = [];
+    for (const m of path) {
+      const sibs = await siblings(db, m.id);
+      withBranches.push({ ...m, branch_index: sibs.findIndex((s) => s.id === m.id), branch_count: sibs.length });
+    }
+    return { chat, messages: withBranches };
+  });
+
+  app.get('/messages/:id/siblings', { preHandler: auth }, async (req, reply) => {
+    const msg = (await db.query<any>('SELECT chat_id FROM messages WHERE id = $1', [(req.params as any).id]))[0];
+    if (!msg || (await chatIsHidden(req, msg.chat_id))) return reply.code(404).send({ error: 'not found' });
+    return siblings(db, (req.params as any).id);
+  });
+
+  // Switch to another branch: jump to the newest leaf below the chosen message.
+  app.put('/chats/:id/branch', { preHandler: auth }, async (req, reply) => {
+    const body = z.object({ messageId: z.string() }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    const chat = await chatFor(req, reply, (req.params as any).id);
+    if (!chat) return;
+    const msg = (await db.query<any>('SELECT chat_id FROM messages WHERE id = $1', [body.data.messageId]))[0];
+    if (!msg || msg.chat_id !== chat.id) return reply.code(404).send({ error: 'message not in chat' });
+    const leaf = await newestLeafUnder(db, body.data.messageId);
+    await db.query('UPDATE chats SET active_leaf = $1 WHERE id = $2', [leaf, chat.id]);
+    return { active_leaf: leaf };
+  });
+
+  // Generates the assistant reply to `leafId`, saves it, and either streams (SSE) or returns JSON.
+  async function replyTo(req: any, reply: any, chat: any, leafId: string, stream: boolean) {
+    const character = (await db.query<any>('SELECT * FROM characters WHERE id = $1', [chat.character_id]))[0];
+    const memories = (
+      await db.query<{ fact: string }>('SELECT fact FROM memories WHERE chat_id = $1 ORDER BY pinned DESC, created_at', [chat.id])
+    ).map((r) => r.fact);
+    const path = await pathTo(db, leafId);
+    const messages = buildPrompt({ character, memories, path, playerName: req.user.name });
+    // Adult chats always use the adult model; normal chats use their own or the default.
+    const model = chat.adult ? adultModel! : (chat.model ?? DEFAULT_MODEL);
+
+    let text = '';
+    if (stream) {
+      reply.raw.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+      try {
+        for await (const piece of completer({ model, messages })) {
+          text += piece;
+          reply.raw.write(`data: ${JSON.stringify({ delta: piece })}\n\n`);
+        }
+        const saved = await addMessage(db, { chatId: chat.id, parentId: leafId, role: 'assistant', content: text });
+        reply.raw.write(`data: ${JSON.stringify({ done: true, message: saved })}\n\n`);
+      } catch (e: any) {
+        reply.raw.write(`data: ${JSON.stringify({ error: e.message })}\n\n`);
+      }
+      reply.raw.end();
+      return reply;
+    }
+    try {
+      for await (const piece of completer({ model, messages })) text += piece;
+    } catch (e: any) {
+      return reply.code(502).send({ error: e.message });
+    }
+    const saved = await addMessage(db, { chatId: chat.id, parentId: leafId, role: 'assistant', content: text });
+    return reply.code(201).send(saved);
+  }
+
+  // Send a message. parentId lets you continue from an earlier message (that starts a new branch).
+  app.post('/chats/:id/messages', { preHandler: auth }, async (req, reply) => {
+    const body = z
+      .object({ content: z.string().min(1), parentId: z.string().nullable().optional(), stream: z.boolean().default(true) })
+      .safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    const chat = await chatFor(req, reply, (req.params as any).id);
+    if (!chat) return;
+    if (chat.adult && !adultModel) return reply.code(409).send({ error: 'adult model not configured' });
+    const parentId = body.data.parentId === undefined ? chat.active_leaf : body.data.parentId;
+    if (parentId) {
+      const p = (await db.query<any>('SELECT chat_id FROM messages WHERE id = $1', [parentId]))[0];
+      if (!p || p.chat_id !== chat.id) return reply.code(404).send({ error: 'parent not in chat' });
+    }
+    const userMsg = await addMessage(db, { chatId: chat.id, parentId, role: 'user', authorId: req.user!.id, content: body.data.content });
+    return replyTo(req, reply, chat, userMsg.id, body.data.stream);
+  });
+
+  // Try again: a new assistant reply as a sibling of `messageId`.
+  app.post('/chats/:id/regenerate', { preHandler: auth }, async (req, reply) => {
+    const body = z.object({ messageId: z.string(), stream: z.boolean().default(true) }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    const chat = await chatFor(req, reply, (req.params as any).id);
+    if (!chat) return;
+    if (chat.adult && !adultModel) return reply.code(409).send({ error: 'adult model not configured' });
+    const target = (await db.query<any>('SELECT * FROM messages WHERE id = $1 AND chat_id = $2', [body.data.messageId, chat.id]))[0];
+    if (!target || target.role !== 'assistant' || !target.parent_id) {
+      return reply.code(400).send({ error: 'can only regenerate an assistant reply that follows a message' });
+    }
+    return replyTo(req, reply, chat, target.parent_id, body.data.stream);
+  });
+
+  // ---- memory (editable facts per chat) ----
+  app.get('/chats/:id/memories', { preHandler: auth }, async (req, reply) => {
+    const chat = await chatFor(req, reply, (req.params as any).id);
+    if (!chat) return;
+    return db.query('SELECT * FROM memories WHERE chat_id = $1 ORDER BY pinned DESC, created_at', [chat.id]);
+  });
+  app.post('/chats/:id/memories', { preHandler: auth }, async (req, reply) => {
+    const body = z.object({ fact: z.string().min(1), pinned: z.boolean().default(false) }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    const chat = await chatFor(req, reply, (req.params as any).id);
+    if (!chat) return;
+    const rows = await db.query('INSERT INTO memories (id, chat_id, fact, pinned) VALUES ($1,$2,$3,$4) RETURNING *', [newId(), chat.id, body.data.fact, body.data.pinned]);
+    return reply.code(201).send(rows[0]);
+  });
+  app.put('/memories/:id', { preHandler: auth }, async (req, reply) => {
+    const body = z.object({ fact: z.string().min(1), pinned: z.boolean() }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    const mem = (await db.query<any>('SELECT chat_id FROM memories WHERE id = $1', [(req.params as any).id]))[0];
+    if (!mem || (await chatIsHidden(req, mem.chat_id))) return reply.code(404).send({ error: 'not found' });
+    const rows = await db.query('UPDATE memories SET fact=$2, pinned=$3 WHERE id=$1 RETURNING *', [(req.params as any).id, body.data.fact, body.data.pinned]);
+    return rows[0];
+  });
+  app.delete('/memories/:id', { preHandler: auth }, async (req, reply) => {
+    const mem = (await db.query<any>('SELECT chat_id FROM memories WHERE id = $1', [(req.params as any).id]))[0];
+    if (!mem || (await chatIsHidden(req, mem.chat_id))) return reply.code(404).send({ error: 'not found' });
+    await db.query('DELETE FROM memories WHERE id = $1', [(req.params as any).id]);
+    return reply.code(204).send();
+  });
+
+  return app;
+}

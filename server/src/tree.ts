@@ -1,0 +1,67 @@
+import type { Db } from './db.js';
+import { newId } from './db.js';
+
+export interface Message {
+  id: string;
+  chat_id: string;
+  parent_id: string | null;
+  role: 'user' | 'assistant' | 'system';
+  author_id: string | null;
+  content: string;
+  created_at: string;
+}
+
+export async function addMessage(
+  db: Db,
+  m: { chatId: string; parentId: string | null; role: Message['role']; authorId?: string | null; content: string },
+): Promise<Message> {
+  const id = newId();
+  const rows = await db.query<Message>(
+    `INSERT INTO messages (id, chat_id, parent_id, role, author_id, content)
+     VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
+    [id, m.chatId, m.parentId, m.role, m.authorId ?? null, m.content],
+  );
+  await db.query('UPDATE chats SET active_leaf = $1, updated_at = now() WHERE id = $2', [id, m.chatId]);
+  return rows[0];
+}
+
+// The conversation the player is currently reading: root -> ... -> leaf.
+export async function pathTo(db: Db, leafId: string | null): Promise<Message[]> {
+  if (!leafId) return [];
+  const rows = await db.query<Message>(
+    `WITH RECURSIVE path AS (
+       SELECT *, 0 AS depth FROM messages WHERE id = $1
+       UNION ALL
+       SELECT m.*, p.depth + 1 FROM messages m JOIN path p ON m.id = p.parent_id
+     )
+     SELECT id, chat_id, parent_id, role, author_id, content, created_at
+     FROM path ORDER BY depth DESC`,
+    [leafId],
+  );
+  return rows;
+}
+
+// Alternatives to a message: everything sharing its parent, oldest first.
+export async function siblings(db: Db, messageId: string): Promise<Message[]> {
+  const me = (await db.query<Message>('SELECT * FROM messages WHERE id = $1', [messageId]))[0];
+  if (!me) return [];
+  return db.query<Message>(
+    `SELECT * FROM messages
+     WHERE chat_id = $1 AND parent_id IS NOT DISTINCT FROM $2
+     ORDER BY created_at, id`,
+    [me.chat_id, me.parent_id],
+  );
+}
+
+// Walk down from a message to the newest leaf so switching branches lands on the end of that branch.
+export async function newestLeafUnder(db: Db, messageId: string): Promise<string> {
+  let current = messageId;
+  for (;;) {
+    const kids = await db.query<{ id: string }>(
+      'SELECT id FROM messages WHERE parent_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1',
+      [current],
+    );
+    if (!kids[0]) return current;
+    current = kids[0].id;
+  }
+}
