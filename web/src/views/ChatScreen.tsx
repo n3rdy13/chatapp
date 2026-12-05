@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { api, ApiError, errorText } from '../api';
 import { go } from '../router';
 import { useApp } from '../state';
-import { settings, speaker, speechSupported, useSpeakingId } from '../speech';
+import { settings, speaker, speechSupported, useSpeakingId, useSpeechError } from '../speech';
 import type { Chat, Memory, Message, StoryCharacter } from '../types';
 import { AdultBadge, ErrorBanner, Header, Icon, IconButton, Sheet, StoryText } from '../ui';
 
@@ -13,6 +13,7 @@ const touch = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)
 export function ChatScreen({ id }: { id: string }) {
   const { adultUnlocked } = useApp();
   const speakingId = useSpeakingId();
+  const speechError = useSpeechError();
   const [chat, setChat] = useState<Chat | null>(null);
   const [character, setCharacter] = useState<StoryCharacter | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -231,6 +232,7 @@ export function ChatScreen({ id }: { id: string }) {
         }
       />
       <ErrorBanner error={error} onClose={() => setError(null)} />
+      <ErrorBanner error={speechError} onClose={speaker.clearError} />
 
       <div className="messages" ref={scroller} onScroll={onScroll}>
         <div className="messages-inner">

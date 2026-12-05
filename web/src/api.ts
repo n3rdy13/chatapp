@@ -8,6 +8,7 @@ import type {
   Memory,
   Message,
   ModelInfo,
+  OnlineVoices,
   SettingsUpdate,
   StoryCharacter,
 } from './types';
@@ -95,6 +96,20 @@ class Api {
   settings = () => this.json<AppSettings>('GET', '/settings');
   saveSettings = (update: SettingsUpdate) => this.json<AppSettings>('PUT', '/settings', update);
   models = () => this.json<ModelInfo[]>('GET', '/models');
+
+  // ---- online voices ----
+  voices = () => this.json<OnlineVoices>('GET', '/voices');
+  async tts(voice: string, text: string, signal?: AbortSignal): Promise<Blob> {
+    let res: Response;
+    try {
+      res = await fetch('/tts', { method: 'POST', headers: this.headers(true), body: JSON.stringify({ voice, text }), signal });
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') throw e;
+      throw new ApiError("Can't reach the server. Check your connection.", 0);
+    }
+    if (!res.ok) await this.fail(res);
+    return res.blob();
+  }
 
   // ---- memory ----
   memories = (chatId: string) => this.json<Memory[]>('GET', `/chats/${chatId}/memories`);

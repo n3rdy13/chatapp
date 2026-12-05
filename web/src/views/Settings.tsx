@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
 import { useApp } from '../state';
 import { deviceUnlockAvailable, forgetDevicePasskey, hasDevicePasskey } from '../lock';
-import { settings, speaker, speechSupported, useVoices } from '../speech';
-import { Header } from '../ui';
+import { settings, speaker, speechSupported, useSpeechError } from '../speech';
+import { VoicePicker } from '../VoicePicker';
+import { ErrorBanner, Header } from '../ui';
 import { ModelSettings } from './ModelSettings';
 
 export function Settings() {
   const { me, adultUnlocked, unlockAdult, lockAdult, logout } = useApp();
-  const voices = useVoices();
+  const speechError = useSpeechError();
   const [autoRead, setAutoRead] = useState(settings.autoRead);
   const [rate, setRate] = useState(settings.rate);
   const [narrator, setNarrator] = useState(settings.narratorVoice);
@@ -67,6 +68,7 @@ export function Settings() {
         {speechSupported && (
           <section className="group">
             <h2>Reading aloud</h2>
+            <ErrorBanner error={speechError} onClose={speaker.clearError} />
             <div className="card">
               <label className="card-row toggle-row">
                 <span>Read new replies aloud</span>
@@ -97,20 +99,15 @@ export function Settings() {
               </label>
               <label className="card-row stack">
                 <span>Narrator voice</span>
-                <select
-                  value={narrator}
-                  onChange={(e) => {
-                    setNarrator(e.target.value);
-                    settings.narratorVoice = e.target.value;
+                <VoicePicker
+                  label="Narrator voice"
+                  value={narrator || null}
+                  emptyLabel="Best available device voice"
+                  onChange={(v) => {
+                    setNarrator(v ?? '');
+                    settings.narratorVoice = v ?? '';
                   }}
-                >
-                  <option value="">Best available</option>
-                  {voices.map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {v.label}
-                    </option>
-                  ))}
-                </select>
+                />
               </label>
               <button
                 type="button"
@@ -121,8 +118,9 @@ export function Settings() {
               </button>
             </div>
             <p className="footnote">
-              You can also select any words in a message and tap Speak. On iPhone, Enhanced voices sound better: download
-              them in Settings › Accessibility › Spoken Content › Voices.
+              The narrator reads for characters without their own voice. You can also select any words in a message and tap
+              Speak. On iPhone, Enhanced device voices sound better: download them in Settings › Accessibility › Spoken
+              Content › Voices.
             </p>
           </section>
         )}

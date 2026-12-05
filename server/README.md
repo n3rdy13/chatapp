@@ -19,6 +19,7 @@ Open `http://localhost:8787`. Use **First time? Create an account** with your `S
 - `DEFAULT_MODEL`: OpenRouter model slug used when a chat doesn't pick one. Default `anthropic/claude-sonnet-5.5`.
 - `ADULT_MODEL`: OpenRouter model slug used for every adult chat. Unset means adult chats are disabled. Pick a model whose provider allows adult fiction; mainstream models decline it.
 - `DATABASE_URL`: real Postgres for the server. If unset, it uses an embedded Postgres (PGlite) stored in `DATA_DIR` (default `./data`).
+- `ELEVENLABS_API_KEY`, `VENICE_API_KEY`: keys for online voices (easier to add in the app's Settings).
 - `FIRST_TOKEN_TIMEOUT_MS`: how long to wait for a model to start replying before trying the next one. Default 90000.
 - `PORT`: default 8787.
 
@@ -44,6 +45,7 @@ npm run typecheck
 - Editable memory facts per chat, included in the prompt
 - Backup models: each reply tries the model list in order and records which model answered
 - Settings (`GET/PUT /settings`): API keys (never returned in full) and model lists; `GET /models` lists OpenRouter's catalogue
+- Online voices: `GET /voices` lists ElevenLabs and Venice voices for the keys you've added; `POST /tts` returns audio for a few sentences, and keeps a copy in `DATA_DIR/media/tts` so the same words in the same voice are only paid for once
 - `src/prompt.ts` is where lore, rulebooks and rolled outcomes plug in during Phase 2
 
 ## Not yet

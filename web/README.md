@@ -11,7 +11,7 @@ The app you use in the browser. It talks to the server in `../server`, which als
 - Memory: facts per chat the story should always remember (pin the important ones)
 - Select any words in a message, then Speak or Copy them
 - Speaker button on every message, plus an auto-read switch for new replies
-- Per-character voices and a narrator voice, using the device's own voices
+- Per-character voices and a narrator voice: the device's own voices, or online voices from ElevenLabs and Venice (add a key in Settings › Voices). Online voices play a few sentences at a time so they start quickly, and fall back to a device voice if the service fails
 - Adult profile: hidden until you unlock with Face ID (via a passkey on the device) or, where that isn't available, your account password. It locks again when you leave the app or switch tabs, and the screen is blanked in the app switcher.
 
 Not yet: hands-free voice mode, scenarios, lore books, rulebooks, shared live play, images, comics, video.
@@ -41,3 +41,4 @@ Writes `dist/`, which the server serves at `/`.
 - The Face ID check happens on the device, the same as in the old iPhone app. It's a privacy screen, not a lock against someone who knows your password.
 - iPhone Safari only starts speech after a tap. Turning on auto-read is a tap, so auto-read works after that.
 - Voices from the old iPhone app don't carry over. Pick them again in the character editor.
+- A character's online voice works on every device. A device voice only works on devices that have that voice.

@@ -4,8 +4,14 @@ import type { Db } from './db.js';
 // win over the server file (/etc/story.env); the file is the fallback.
 
 export type ModelKind = 'normal' | 'adult';
-export type KeyName = 'openrouter';
-export const KEY_NAMES: KeyName[] = ['openrouter'];
+export type KeyName = 'openrouter' | 'elevenlabs' | 'venice';
+export const KEY_NAMES: KeyName[] = ['openrouter', 'elevenlabs', 'venice'];
+
+// Simple choices saved from the app, with their defaults.
+export const OPTION_DEFAULTS = {
+  elevenlabs_model: 'eleven_multilingual_v2',
+};
+export type OptionName = keyof typeof OPTION_DEFAULTS;
 
 export interface EnvDefaults {
   keys: Partial<Record<KeyName, string>>;
@@ -18,6 +24,7 @@ export type Source = 'app' | 'server' | 'default' | null;
 
 const dbKey = {
   key: (name: KeyName) => `key:${name}`,
+  option: (name: OptionName) => `option:${name}`,
   models: (kind: ModelKind) => `models:${kind}`,
 };
 
@@ -58,6 +65,14 @@ export class Settings {
   // null removes the app's value (the server file's value, if any, applies again).
   setKey(name: KeyName, value: string | null) {
     return this.put(dbKey.key(name), value?.trim() || null);
+  }
+
+  async option(name: OptionName): Promise<string> {
+    return (await this.raw(dbKey.option(name))) ?? OPTION_DEFAULTS[name];
+  }
+
+  setOption(name: OptionName, value: string | null) {
+    return this.put(dbKey.option(name), value?.trim() || null);
   }
 
   // The models to try, in order. The first is the main one; the rest are backups.

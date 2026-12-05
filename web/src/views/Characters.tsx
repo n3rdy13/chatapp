@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorText, fileToBase64 } from '../api';
 import { go } from '../router';
 import { useApp } from '../state';
-import { speaker, speechSupported, useVoices } from '../speech';
+import { speaker, speechSupported, useSpeechError } from '../speech';
+import { VoicePicker } from '../VoicePicker';
 import { emptyDraft, type CharacterDraft, type StoryCharacter } from '../types';
 import { AdultBadge, AdultLockButton, Empty, ErrorBanner, Header, Icon, IconButton, Sheet } from '../ui';
 
@@ -134,7 +135,7 @@ export function Characters() {
 
 function CharacterEditor({ editing, onClose, onSaved }: { editing: Editing; onClose: () => void; onSaved: () => void }) {
   const { adultUnlocked } = useApp();
-  const voices = useVoices();
+  const speechError = useSpeechError();
   const [draft, setDraft] = useState<CharacterDraft>(editing.draft);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -208,14 +209,9 @@ function CharacterEditor({ editing, onClose, onSaved }: { editing: Editing; onCl
           <div className="field">
             <span>Voice</span>
             <div className="inline">
-              <select value={draft.voice_id ?? ''} onChange={(e) => set('voice_id', e.target.value || null)}>
-                <option value="">Narrator voice</option>
-                {voices.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.label}
-                  </option>
-                ))}
-              </select>
+              <div className="grow">
+                <VoicePicker value={draft.voice_id} emptyLabel="Narrator voice" onChange={(v) => set('voice_id', v)} />
+              </div>
               <button
                 type="button"
                 className="secondary"
@@ -228,6 +224,8 @@ function CharacterEditor({ editing, onClose, onSaved }: { editing: Editing; onCl
             </div>
           </div>
         )}
+
+        {speechError && <p className="form-error">{speechError}</p>}
 
         <label className={`toggle${adultUnlocked ? '' : ' disabled'}`}>
           <input

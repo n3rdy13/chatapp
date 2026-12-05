@@ -120,6 +120,10 @@ OPENROUTER_API_KEY=
 # Model for adult chats. Leave unset to keep adult chats off.
 #ADULT_MODEL=
 
+# Keys for online voices (also easier to add in the app).
+#ELEVENLABS_API_KEY=
+#VENICE_API_KEY=
+
 PORT=8787
 HOST=127.0.0.1
 DATA_DIR=$DATA_DIR

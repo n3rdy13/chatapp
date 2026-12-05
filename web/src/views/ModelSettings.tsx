@@ -2,6 +2,14 @@ import { useEffect, useMemo, useState } from 'react';
 import { api, errorText } from '../api';
 import type { AppSettings, ModelInfo, Source } from '../types';
 import { ErrorBanner, Icon, IconButton, Sheet } from '../ui';
+import { refreshOnlineVoices } from '../speech';
+
+const ELEVEN_MODELS = [
+  { id: 'eleven_multilingual_v2', label: 'Multilingual v2: steady and natural (default)' },
+  { id: 'eleven_v4', label: 'Eleven v4: the most emotional' },
+  { id: 'eleven_v4_turbo', label: 'Eleven v4 Turbo: emotional and quick to start' },
+  { id: 'eleven_flash_v2_5', label: 'Flash v2.5: fastest, half the price' },
+];
 
 const sourceText = (s: Source) =>
   s === 'app' ? 'Saved in the app' : s === 'server' ? 'From the server file' : s === 'default' ? 'Built-in default' : 'Not set';
@@ -33,6 +41,7 @@ export function ModelSettings({ adultUnlocked }: { adultUnlocked: boolean }) {
     try {
       setSettings(await api.saveSettings(update));
       setError(null);
+      if (update.keys || update.options) refreshOnlineVoices();
     } catch (e) {
       setError(errorText(e));
     }
@@ -67,6 +76,60 @@ export function ModelSettings({ adultUnlocked }: { adultUnlocked: boolean }) {
         minimum={1}
         onChange={(list) => save({ models: { normal: list } })}
         onReset={settings.models.normal.source === 'app' ? () => save({ models: { normal: null } }) : undefined}
+      />
+
+      <section className="group">
+        <h2>Voices</h2>
+        <p className="footnote top">
+          Online voices sound far more natural than the device's own. Add a key for either service, then pick voices for
+          your characters (and the narrator below). Each piece of audio is only paid for once.
+        </p>
+      </section>
+      <KeyEditor
+        title="ElevenLabs"
+        state={settings.keys.elevenlabs}
+        placeholder="sk_…"
+        help={
+          <>
+            Find it at <a href="https://elevenlabs.io/app/settings/api-keys" target="_blank" rel="noreferrer">elevenlabs.io › API keys</a>.
+            Your own and cloned voices show up too.
+          </>
+        }
+        onSave={(value) => save({ keys: { elevenlabs: value } })}
+      />
+      {settings.keys.elevenlabs?.set && (
+        <section className="group">
+          <div className="card">
+            <label className="card-row stack">
+              <span>ElevenLabs voice model</span>
+              <select
+                value={settings.options.elevenlabs_model}
+                onChange={(e) => void save({ options: { elevenlabs_model: e.target.value } })}
+              >
+                {ELEVEN_MODELS.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                  </option>
+                ))}
+                {!ELEVEN_MODELS.some((m) => m.id === settings.options.elevenlabs_model) && (
+                  <option value={settings.options.elevenlabs_model}>{settings.options.elevenlabs_model}</option>
+                )}
+              </select>
+            </label>
+          </div>
+        </section>
+      )}
+      <KeyEditor
+        title="Venice"
+        state={settings.keys.venice}
+        placeholder="Venice API key"
+        help={
+          <>
+            Find it at <a href="https://venice.ai/settings/api" target="_blank" rel="noreferrer">venice.ai › Settings › API</a>. Gives
+            about 200 voices, from very cheap (Kokoro) to premium. The same key will be used for pictures and video later.
+          </>
+        }
+        onSave={(value) => save({ keys: { venice: value } })}
       />
 
       {adultUnlocked && settings.models.adult && (

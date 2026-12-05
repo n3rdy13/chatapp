@@ -1,8 +1,9 @@
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
 import fastifyStatic from '@fastify/static';
-import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { join, resolve } from 'node:path';
 import { z } from 'zod';
 import type { Db } from './db.js';
 import { newId } from './db.js';
@@ -11,7 +12,8 @@ import { parseCard } from './cards.js';
 import { addMessage, newestLeafUnder, pathTo, siblings } from './tree.js';
 import { buildPrompt } from './prompt.js';
 import { DEFAULT_MODEL, completeWithFallback, type Completer, type FallbackResult } from './llm.js';
-import { KEY_NAMES, Settings, hint, type KeyName, type ModelKind } from './settings.js';
+import { KEY_NAMES, OPTION_DEFAULTS, Settings, hint, type KeyName, type ModelKind, type OptionName } from './settings.js';
+import { defaultVoiceServices, parseVoice, type VoiceOption, type VoiceProvider, type VoiceService } from './voices.js';
 import { fetchOpenRouterModels, type ModelInfo } from './models.js';
 
 const characterBody = z.object({
@@ -39,6 +41,9 @@ export function buildApp(opts: {
   webDir?: string;
   listModels?: (apiKey?: string) => Promise<ModelInfo[]>;
   firstTokenMs?: number;
+  voiceServices?: Record<VoiceProvider, VoiceService>;
+  // Where made audio (and later pictures) is kept. Unset: nothing is kept.
+  mediaDir?: string;
 }) {
   const { db, completer, setupKey, webDir, firstTokenMs } = opts;
   const settings = new Settings(db, {
@@ -48,6 +53,9 @@ export function buildApp(opts: {
     adultModel: opts.adultModel,
   });
   const listModels = opts.listModels ?? fetchOpenRouterModels;
+  const voiceServices = opts.voiceServices ?? defaultVoiceServices;
+  const ttsCacheDir = opts.mediaDir ? join(opts.mediaDir, 'tts') : null;
+  if (ttsCacheDir) mkdirSync(ttsCacheDir, { recursive: true });
   const adultReady = async () => (await settings.models('adult')).list.length > 0;
   const NO_ADULT_MODEL = 'No adult model chosen yet. Pick one in Settings › Adult models.';
   const app = Fastify({ logger: false, bodyLimit: 20 * 1024 * 1024 });
@@ -112,7 +120,9 @@ export function buildApp(opts: {
     }
     const models: Record<string, { list: string[]; source: string | null }> = { normal: await settings.models('normal') };
     if (isUnlocked(req)) models.adult = await settings.models('adult');
-    return { keys, models };
+    const options: Record<string, string> = {};
+    for (const name of Object.keys(OPTION_DEFAULTS) as OptionName[]) options[name] = await settings.option(name);
+    return { keys, models, options };
   }
 
   app.get('/settings', { preHandler: auth }, async (req) => settingsView(req));
@@ -120,13 +130,14 @@ export function buildApp(opts: {
   app.put('/settings', { preHandler: auth }, async (req, reply) => {
     const body = z
       .object({
-        keys: z.record(z.enum(KEY_NAMES as [KeyName, ...KeyName[]]), z.string().nullable()).optional(),
+        keys: z.partialRecord(z.enum(KEY_NAMES as [KeyName, ...KeyName[]]), z.string().nullable()).optional(),
         models: z
           .object({
             normal: z.array(z.string().min(1)).min(1).nullable().optional(),
             adult: z.array(z.string().min(1)).nullable().optional(),
           })
           .optional(),
+        options: z.object({ elevenlabs_model: z.string().nullable().optional() }).optional(),
       })
       .safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
@@ -138,6 +149,11 @@ export function buildApp(opts: {
       const list = body.data.models?.[kind];
       if (list !== undefined) await settings.setModels(kind, list);
     }
+    for (const [name, value] of Object.entries(body.data.options ?? {})) {
+      if (value !== undefined) await settings.setOption(name as OptionName, value);
+    }
+    // A changed key may unlock a different set of voices.
+    if (body.data.keys) voiceCache.clear();
     return settingsView(req);
   });
 
@@ -162,6 +178,70 @@ export function buildApp(opts: {
     const row = (await db.query<{ pass_hash: string }>('SELECT pass_hash FROM users WHERE id = $1', [req.user!.id]))[0];
     if (!row || !verifyPassword(body.data.password, row.pass_hash)) return reply.code(401).send({ error: 'wrong password' });
     return { ok: true };
+  });
+
+  // ---- voices from online services ----
+  const voiceCache = new Map<VoiceProvider, { at: number; list: VoiceOption[] }>();
+
+  // Every online voice you can pick, grouped by service. Services without a key are listed as not set up.
+  app.get('/voices', { preHandler: auth }, async () => {
+    const out: Record<string, { configured: boolean; voices: VoiceOption[]; error?: string }> = {};
+    for (const provider of Object.keys(voiceServices) as VoiceProvider[]) {
+      const key = (await settings.key(provider)).value;
+      if (!key) {
+        out[provider] = { configured: false, voices: [] };
+        continue;
+      }
+      const cached = voiceCache.get(provider);
+      if (cached && Date.now() - cached.at < 600_000) {
+        out[provider] = { configured: true, voices: cached.list };
+        continue;
+      }
+      try {
+        const list = await voiceServices[provider].list(key);
+        voiceCache.set(provider, { at: Date.now(), list });
+        out[provider] = { configured: true, voices: list };
+      } catch (e: any) {
+        out[provider] = { configured: true, voices: cached?.list ?? [], error: e.message };
+      }
+    }
+    return out;
+  });
+
+  // Reads text aloud with an online voice and returns the audio. The app sends a few
+  // sentences at a time. The same text in the same voice is only paid for once.
+  app.post('/tts', { preHandler: auth }, async (req, reply) => {
+    const body = z.object({ voice: z.string().min(1), text: z.string().min(1).max(5000) }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    const parsed = parseVoice(body.data.voice);
+    if (!parsed) return reply.code(400).send({ error: 'not an online voice' });
+    const key = (await settings.key(parsed.provider)).value;
+    const service = parsed.provider === 'elevenlabs' ? 'ElevenLabs' : 'Venice';
+    if (!key) return reply.code(409).send({ error: `Add your ${service} key in Settings › Voices first.` });
+
+    const elevenlabsModel = await settings.option('elevenlabs_model');
+    const cacheId = createHash('sha256')
+      .update(JSON.stringify([body.data.voice, parsed.provider === 'elevenlabs' ? elevenlabsModel : '', body.data.text]))
+      .digest('hex');
+    const file = ttsCacheDir ? join(ttsCacheDir, cacheId) : null;
+    if (file && existsSync(file)) {
+      try {
+        const meta = JSON.parse(readFileSync(`${file}.json`, 'utf8'));
+        return reply.header('Content-Type', meta.contentType).header('X-Cache', 'hit').send(readFileSync(file));
+      } catch {
+        // damaged cache entry: make it again
+      }
+    }
+    try {
+      const speech = await voiceServices[parsed.provider].speak(key, parsed.rest, body.data.text, { elevenlabsModel });
+      if (file) {
+        writeFileSync(file, speech.audio);
+        writeFileSync(`${file}.json`, JSON.stringify({ contentType: speech.contentType }));
+      }
+      return reply.header('Content-Type', speech.contentType).header('X-Cache', 'miss').send(speech.audio);
+    } catch (e: any) {
+      return reply.code(502).send({ error: e.message });
+    }
   });
 
   // ---- characters (shared library) ----

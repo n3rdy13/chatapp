@@ -1,9 +1,11 @@
 import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { buildApp } from './app.js';
 import { openDb } from './db.js';
 import { openRouterCompleter } from './llm.js';
 
-const db = await openDb({ dataDir: process.env.DATABASE_URL ? undefined : (process.env.DATA_DIR ?? './data') });
+const dataDir = process.env.DATA_DIR ?? './data';
+const db = await openDb({ dataDir: process.env.DATABASE_URL ? undefined : dataDir });
 const apiKey = process.env.OPENROUTER_API_KEY;
 const app = buildApp({
   db,
@@ -11,7 +13,12 @@ const app = buildApp({
   setupKey: process.env.SETUP_KEY,
   adultModel: process.env.ADULT_MODEL || undefined,
   defaultModel: process.env.DEFAULT_MODEL || undefined,
-  keys: { openrouter: apiKey || undefined },
+  keys: {
+    openrouter: apiKey || undefined,
+    elevenlabs: process.env.ELEVENLABS_API_KEY || undefined,
+    venice: process.env.VENICE_API_KEY || undefined,
+  },
+  mediaDir: join(dataDir, 'media'),
   webDir: process.env.WEB_DIR ?? fileURLToPath(new URL('../../web/dist', import.meta.url)),
 });
 

@@ -73,6 +73,7 @@ export type Source = 'app' | 'server' | 'default' | null;
 
 export interface AppSettings {
   keys: Record<string, { set: boolean; hint?: string; source: Source }>;
+  options: { elevenlabs_model: string };
   models: {
     normal: { list: string[]; source: Source };
     adult?: { list: string[]; source: Source };
@@ -81,6 +82,7 @@ export interface AppSettings {
 
 export interface SettingsUpdate {
   keys?: Record<string, string | null>;
+  options?: { elevenlabs_model?: string | null };
   models?: { normal?: string[] | null; adult?: string[] | null };
 }
 
@@ -92,3 +94,12 @@ export interface ModelInfo {
   completion_price: number;
   output: string[];
 }
+
+export interface OnlineVoice {
+  id: string;
+  name: string;
+  group: string;
+  detail?: string;
+}
+
+export type OnlineVoices = Record<string, { configured: boolean; voices: OnlineVoice[]; error?: string }>;
