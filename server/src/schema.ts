@@ -67,4 +67,15 @@ CREATE TABLE IF NOT EXISTS memories (
   pinned      BOOLEAN NOT NULL DEFAULT false,
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Settings changed from the app (API keys, model lists). Override the server file.
+CREATE TABLE IF NOT EXISTS settings (
+  key         TEXT PRIMARY KEY,
+  value       TEXT NOT NULL,
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Which model wrote each reply, and whether it was a backup.
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS model TEXT;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS used_backup BOOLEAN NOT NULL DEFAULT false;
 `;

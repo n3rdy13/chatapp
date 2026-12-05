@@ -1,0 +1,84 @@
+import type { Db } from './db.js';
+
+// Settings either of you can change from the app (Settings tab). Values saved in the app
+// win over the server file (/etc/story.env); the file is the fallback.
+
+export type ModelKind = 'normal' | 'adult';
+export type KeyName = 'openrouter';
+export const KEY_NAMES: KeyName[] = ['openrouter'];
+
+export interface EnvDefaults {
+  keys: Partial<Record<KeyName, string>>;
+  defaultModel?: string; // from the server file
+  builtinModel: string; // used when nothing else is set
+  adultModel?: string;
+}
+
+export type Source = 'app' | 'server' | 'default' | null;
+
+const dbKey = {
+  key: (name: KeyName) => `key:${name}`,
+  models: (kind: ModelKind) => `models:${kind}`,
+};
+
+// Shows enough of a key to recognise it, never the whole thing.
+export const hint = (v: string) => (v.length > 12 ? `${v.slice(0, 6)}…${v.slice(-4)}` : '••••');
+
+export class Settings {
+  constructor(
+    private db: Db,
+    private env: EnvDefaults,
+  ) {}
+
+  private async raw(key: string): Promise<string | null> {
+    const rows = await this.db.query<{ value: string }>('SELECT value FROM settings WHERE key = $1', [key]);
+    return rows[0]?.value ?? null;
+  }
+
+  private async put(key: string, value: string | null) {
+    if (value === null) {
+      await this.db.query('DELETE FROM settings WHERE key = $1', [key]);
+    } else {
+      await this.db.query(
+        `INSERT INTO settings (key, value) VALUES ($1, $2)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
+        [key, value],
+      );
+    }
+  }
+
+  async key(name: KeyName): Promise<{ value?: string; source: Source }> {
+    const saved = await this.raw(dbKey.key(name));
+    if (saved) return { value: saved, source: 'app' };
+    const fromEnv = this.env.keys[name];
+    if (fromEnv) return { value: fromEnv, source: 'server' };
+    return { source: null };
+  }
+
+  // null removes the app's value (the server file's value, if any, applies again).
+  setKey(name: KeyName, value: string | null) {
+    return this.put(dbKey.key(name), value?.trim() || null);
+  }
+
+  // The models to try, in order. The first is the main one; the rest are backups.
+  async models(kind: ModelKind): Promise<{ list: string[]; source: Source }> {
+    const saved = await this.raw(dbKey.models(kind));
+    if (saved !== null) {
+      try {
+        const list = JSON.parse(saved);
+        if (Array.isArray(list)) return { list: list.filter((m) => typeof m === 'string' && m), source: 'app' };
+      } catch {
+        // fall through to the defaults
+      }
+    }
+    if (kind === 'adult') return this.env.adultModel ? { list: [this.env.adultModel], source: 'server' } : { list: [], source: null };
+    if (this.env.defaultModel) return { list: [this.env.defaultModel], source: 'server' };
+    return { list: [this.env.builtinModel], source: 'default' };
+  }
+
+  // null goes back to the server file's choice.
+  setModels(kind: ModelKind, list: string[] | null) {
+    const clean = list === null ? null : [...new Set(list.map((m) => m.trim()).filter(Boolean))];
+    return this.put(dbKey.models(kind), clean === null ? null : JSON.stringify(clean));
+  }
+}

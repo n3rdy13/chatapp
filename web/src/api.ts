@@ -4,8 +4,11 @@ import type {
   ChatDetail,
   ImportedCard,
   Me,
+  AppSettings,
   Memory,
   Message,
+  ModelInfo,
+  SettingsUpdate,
   StoryCharacter,
 } from './types';
 
@@ -87,6 +90,11 @@ class Api {
   siblings = (messageId: string) => this.json<Message[]>('GET', `/messages/${messageId}/siblings`);
   setBranch = (chatId: string, messageId: string) =>
     this.json<{ active_leaf: string }>('PUT', `/chats/${chatId}/branch`, { messageId });
+
+  // ---- settings ----
+  settings = () => this.json<AppSettings>('GET', '/settings');
+  saveSettings = (update: SettingsUpdate) => this.json<AppSettings>('PUT', '/settings', update);
+  models = () => this.json<ModelInfo[]>('GET', '/models');
 
   // ---- memory ----
   memories = (chatId: string) => this.json<Memory[]>('GET', `/chats/${chatId}/memories`);

@@ -7,6 +7,7 @@ The app you use in the browser. It talks to the server in `../server`, which als
 - Sign in, or create one of the two accounts with the server's setup key
 - Characters: create, edit, delete, and import PNG/JSON character cards
 - Chats with streaming replies, try again, edit an earlier message, and a version switcher on every branch
+- Settings: add your OpenRouter key and choose models (with backups that take over if one fails) right in the app
 - Memory: facts per chat the story should always remember (pin the important ones)
 - Select any words in a message, then Speak or Copy them
 - Speaker button on every message, plus an auto-read switch for new replies

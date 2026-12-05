@@ -15,11 +15,14 @@ SETUP_KEY=choose-a-secret OPENROUTER_API_KEY=sk-or-... npm start
 Open `http://localhost:8787`. Use **First time? Create an account** with your `SETUP_KEY` to make the two accounts.
 
 - `SETUP_KEY`: lets you create the two accounts (`POST /auth/setup`). A third account is refused.
-- `OPENROUTER_API_KEY`: without it, replies are echoed so you can test the plumbing.
-- `DEFAULT_MODEL`: OpenRouter model slug used when a chat doesn't pick one. Check the slug on openrouter.ai.
+- `OPENROUTER_API_KEY`: without it (here or in the app's Settings), replies are echoed so you can test the plumbing.
+- `DEFAULT_MODEL`: OpenRouter model slug used when a chat doesn't pick one. Default `anthropic/claude-sonnet-5.5`.
 - `ADULT_MODEL`: OpenRouter model slug used for every adult chat. Unset means adult chats are disabled. Pick a model whose provider allows adult fiction; mainstream models decline it.
 - `DATABASE_URL`: real Postgres for the server. If unset, it uses an embedded Postgres (PGlite) stored in `DATA_DIR` (default `./data`).
+- `FIRST_TOKEN_TIMEOUT_MS`: how long to wait for a model to start replying before trying the next one. Default 90000.
 - `PORT`: default 8787.
+
+The key and the model lists can also be set from the app (Settings). Values saved there win over these.
 - `HOST`: address to listen on. Default `0.0.0.0`; the deploy script sets `127.0.0.1` so only Caddy can reach it.
 - `WEB_DIR`: where the built web app is. Default `../web/dist`.
 
@@ -39,6 +42,8 @@ npm run typecheck
 - Adult lock: adult characters and chats are hidden from every route unless the app sends `X-Adult-Unlocked: 1` (it does that only after Face ID, or the account password via `POST /auth/verify`)
 - Serves the web app from `web/dist`
 - Editable memory facts per chat, included in the prompt
+- Backup models: each reply tries the model list in order and records which model answered
+- Settings (`GET/PUT /settings`): API keys (never returned in full) and model lists; `GET /models` lists OpenRouter's catalogue
 - `src/prompt.ts` is where lore, rulebooks and rolled outcomes plug in during Phase 2
 
 ## Not yet

@@ -9,17 +9,27 @@ export interface Message {
   author_id: string | null;
   content: string;
   created_at: string;
+  model?: string | null;
+  used_backup?: boolean;
 }
 
 export async function addMessage(
   db: Db,
-  m: { chatId: string; parentId: string | null; role: Message['role']; authorId?: string | null; content: string },
+  m: {
+    chatId: string;
+    parentId: string | null;
+    role: Message['role'];
+    authorId?: string | null;
+    content: string;
+    model?: string | null;
+    usedBackup?: boolean;
+  },
 ): Promise<Message> {
   const id = newId();
   const rows = await db.query<Message>(
-    `INSERT INTO messages (id, chat_id, parent_id, role, author_id, content)
-     VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
-    [id, m.chatId, m.parentId, m.role, m.authorId ?? null, m.content],
+    `INSERT INTO messages (id, chat_id, parent_id, role, author_id, content, model, used_backup)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+    [id, m.chatId, m.parentId, m.role, m.authorId ?? null, m.content, m.model ?? null, m.usedBackup ?? false],
   );
   await db.query('UPDATE chats SET active_leaf = $1, updated_at = now() WHERE id = $2', [id, m.chatId]);
   return rows[0];
@@ -34,7 +44,7 @@ export async function pathTo(db: Db, leafId: string | null): Promise<Message[]> 
        UNION ALL
        SELECT m.*, p.depth + 1 FROM messages m JOIN path p ON m.id = p.parent_id
      )
-     SELECT id, chat_id, parent_id, role, author_id, content, created_at
+     SELECT id, chat_id, parent_id, role, author_id, content, created_at, model, used_backup
      FROM path ORDER BY depth DESC`,
     [leafId],
   );

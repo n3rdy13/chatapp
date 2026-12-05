@@ -325,6 +325,9 @@ function MessageBubble({
       <div className="bubble" data-selectable="true">
         {message.content ? <StoryText text={message.content} /> : <span className="typing" aria-label="Writing">•••</span>}
       </div>
+      {!local && message.used_backup && (
+        <div className="msg-note">Answered by a backup model{message.model ? ` · ${message.model.split('/').pop()}` : ''}</div>
+      )}
       {!local && (
         <div className="msg-actions">
           {speechSupported && (

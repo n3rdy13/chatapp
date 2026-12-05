@@ -1,0 +1,305 @@
+import { useEffect, useMemo, useState } from 'react';
+import { api, errorText } from '../api';
+import type { AppSettings, ModelInfo, Source } from '../types';
+import { ErrorBanner, Icon, IconButton, Sheet } from '../ui';
+
+const sourceText = (s: Source) =>
+  s === 'app' ? 'Saved in the app' : s === 'server' ? 'From the server file' : s === 'default' ? 'Built-in default' : 'Not set';
+
+// A rough cost for one reply in a short chat: ~2,000 tokens in, ~300 out. Longer chats cost more.
+function perReply(m: ModelInfo): string {
+  const dollars = (2000 * m.prompt_price + 300 * m.completion_price) / 1e6;
+  if (dollars === 0) return 'free';
+  const cents = dollars * 100;
+  if (cents < 0.1) return 'under 0.1¢ a reply';
+  if (cents < 10) return `about ${cents.toFixed(cents < 1 ? 2 : 1)}¢ a reply`;
+  return `about $${dollars.toFixed(2)} a reply`;
+}
+
+// Settings › AI connection, Models and Adult models.
+export function ModelSettings({ adultUnlocked }: { adultUnlocked: boolean }) {
+  const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [catalogue, setCatalogue] = useState<ModelInfo[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api.settings().then(setSettings, (e) => setError(errorText(e)));
+  }, [adultUnlocked]);
+  useEffect(() => {
+    api.models().then(setCatalogue, () => setCatalogue([]));
+  }, []);
+
+  const save = async (update: Parameters<typeof api.saveSettings>[0]) => {
+    try {
+      setSettings(await api.saveSettings(update));
+      setError(null);
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+
+  if (!settings) return error ? <ErrorBanner error={error} onClose={() => setError(null)} /> : null;
+  const byId = new Map((catalogue ?? []).map((m) => [m.id, m]));
+
+  return (
+    <>
+      <ErrorBanner error={error} onClose={() => setError(null)} />
+      <KeyEditor
+        title="AI connection (OpenRouter)"
+        state={settings.keys.openrouter}
+        placeholder="sk-or-…"
+        help={
+          <>
+            Get a key at <a href="https://openrouter.ai/keys" target="_blank" rel="noreferrer">openrouter.ai/keys</a>. It's kept on
+            your server and never shown again in full.
+          </>
+        }
+        onSave={(value) => save({ keys: { openrouter: value } })}
+      />
+
+      <ModelChain
+        title="Models"
+        help="Replies come from the first model. If it fails or doesn't answer, the next one is tried, and so on."
+        list={settings.models.normal.list}
+        source={settings.models.normal.source}
+        byId={byId}
+        catalogue={catalogue}
+        minimum={1}
+        onChange={(list) => save({ models: { normal: list } })}
+        onReset={settings.models.normal.source === 'app' ? () => save({ models: { normal: null } }) : undefined}
+      />
+
+      {adultUnlocked && settings.models.adult && (
+        <ModelChain
+          title="Adult models"
+          help="Used for every adult chat. Pick models whose provider allows adult fiction; mainstream ones refuse. Leave empty to keep adult chats off."
+          list={settings.models.adult.list}
+          source={settings.models.adult.source}
+          byId={byId}
+          catalogue={catalogue}
+          minimum={0}
+          onChange={(list) => save({ models: { adult: list } })}
+          onReset={settings.models.adult.source === 'app' ? () => save({ models: { adult: null } }) : undefined}
+        />
+      )}
+    </>
+  );
+}
+
+function KeyEditor({
+  title,
+  state,
+  placeholder,
+  help,
+  onSave,
+}: {
+  title: string;
+  state: { set: boolean; hint?: string; source: Source } | undefined;
+  placeholder: string;
+  help: React.ReactNode;
+  onSave: (value: string | null) => Promise<void>;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState('');
+  return (
+    <section className="group">
+      <h2>{title}</h2>
+      <div className="card">
+        <div className="card-row">
+          <span>{state?.set ? <code className="key-hint">{state.hint}</code> : 'No key yet'}</span>
+          <span className="muted small">{sourceText(state?.source ?? null)}</span>
+        </div>
+        {editing ? (
+          <form
+            className="card-row key-form"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              await onSave(value.trim());
+              setValue('');
+              setEditing(false);
+            }}
+          >
+            <input
+              type="password"
+              autoComplete="off"
+              placeholder={placeholder}
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+              aria-label="API key"
+              autoFocus
+            />
+            <button type="submit" className="secondary" disabled={!value.trim()}>
+              Save
+            </button>
+            <button type="button" className="text-btn small" onClick={() => setEditing(false)}>
+              Cancel
+            </button>
+          </form>
+        ) : (
+          <button type="button" className="card-row link" onClick={() => setEditing(true)}>
+            {state?.set ? 'Replace key' : 'Add key'}
+          </button>
+        )}
+        {state?.source === 'app' && !editing && (
+          <button type="button" className="card-row link danger-text" onClick={() => void onSave(null)}>
+            Remove key saved in the app
+          </button>
+        )}
+      </div>
+      <p className="footnote">{help}</p>
+    </section>
+  );
+}
+
+function ModelChain({
+  title,
+  help,
+  list,
+  source,
+  byId,
+  catalogue,
+  minimum,
+  onChange,
+  onReset,
+}: {
+  title: string;
+  help: string;
+  list: string[];
+  source: Source;
+  byId: Map<string, ModelInfo>;
+  catalogue: ModelInfo[] | null;
+  minimum: number;
+  onChange: (list: string[]) => void;
+  onReset?: () => void;
+}) {
+  const [picking, setPicking] = useState<number | null>(null); // index to replace, or list.length to add
+
+  const move = (i: number, step: number) => {
+    const next = [...list];
+    [next[i], next[i + step]] = [next[i + step], next[i]];
+    onChange(next);
+  };
+
+  return (
+    <section className="group">
+      <h2>{title}</h2>
+      <div className="card">
+        {list.length === 0 && <div className="card-row muted">None chosen</div>}
+        {list.map((id, i) => {
+          const info = byId.get(id);
+          return (
+            <div className="card-row model-row" key={id}>
+              <button type="button" className="model-main" onClick={() => setPicking(i)}>
+                <span className="model-rank">{i === 0 ? 'Main' : `Backup ${i}`}</span>
+                <span className="model-name">{info?.name ?? id}</span>
+                <span className="muted small">{info ? perReply(info) : id}</span>
+              </button>
+              <div className="model-tools">
+                <IconButton icon="up" label="Move up" size={18} disabled={i === 0} onClick={() => move(i, -1)} />
+                <IconButton icon="down" label="Move down" size={18} disabled={i === list.length - 1} onClick={() => move(i, 1)} />
+                <IconButton
+                  icon="trash"
+                  label="Remove"
+                  size={18}
+                  disabled={list.length <= minimum}
+                  onClick={() => onChange(list.filter((m) => m !== id))}
+                />
+              </div>
+            </div>
+          );
+        })}
+        <button type="button" className="card-row link" onClick={() => setPicking(list.length)}>
+          {list.length === 0 ? 'Choose a model' : 'Add a backup model'}
+        </button>
+        {onReset && (
+          <button type="button" className="card-row link muted" onClick={onReset}>
+            Use the server file's choice instead
+          </button>
+        )}
+      </div>
+      <p className="footnote">
+        {help} <span className="muted">({sourceText(source)}.)</span>
+      </p>
+      {picking !== null && (
+        <ModelPicker
+          catalogue={catalogue}
+          exclude={list}
+          onClose={() => setPicking(null)}
+          onPick={(id) => {
+            const next = [...list];
+            next[picking] = id;
+            onChange(next);
+            setPicking(null);
+          }}
+        />
+      )}
+    </section>
+  );
+}
+
+function ModelPicker({
+  catalogue,
+  exclude,
+  onPick,
+  onClose,
+}: {
+  catalogue: ModelInfo[] | null;
+  exclude: string[];
+  onPick: (id: string) => void;
+  onClose: () => void;
+}) {
+  const [query, setQuery] = useState('');
+  const results = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return (catalogue ?? [])
+      .filter((m) => m.output.includes('text') && !exclude.includes(m.id))
+      .filter((m) => !q || m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q))
+      .slice(0, 80);
+  }, [catalogue, query, exclude]);
+
+  return (
+    <Sheet title="Choose a model" onClose={onClose}>
+      <label className="search">
+        <Icon name="search" size={18} />
+        <input
+          placeholder="Search, e.g. claude, deepseek, cydonia"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          autoFocus
+          aria-label="Search models"
+        />
+      </label>
+      {catalogue === null && <p className="hint center">Loading models…</p>}
+      {catalogue?.length === 0 && (
+        <form
+          className="memory-add"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (query.trim()) onPick(query.trim());
+          }}
+        >
+          <p className="hint">Couldn't load the list. Type the exact model name from openrouter.ai above and tap Use.</p>
+          <button type="submit" className="secondary" disabled={!query.trim()}>
+            Use
+          </button>
+        </form>
+      )}
+      <ul className="list">
+        {results.map((m) => (
+          <li key={m.id}>
+            <button type="button" className="row" onClick={() => onPick(m.id)}>
+              <div className="row-main">
+                <div className="row-title">{m.name}</div>
+                <div className="row-sub">
+                  {m.id} · {perReply(m)}
+                  {m.context ? ` · remembers ~${Math.round((m.context * 0.75) / 1000)}k words` : ''}
+                </div>
+              </div>
+            </button>
+          </li>
+        ))}
+      </ul>
+      {results.length === 80 && <p className="hint center">Showing the first 80. Search to narrow it down.</p>}
+    </Sheet>
+  );
+}

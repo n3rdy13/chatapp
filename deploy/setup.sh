@@ -99,11 +99,14 @@ if [ ! -f "$ENV_FILE" ]; then
 # Used once to create the two accounts ("First time? Create an account").
 SETUP_KEY=$(openssl rand -hex 12)
 
-# Your OpenRouter key (https://openrouter.ai/keys). Without it, replies just echo you.
+# The key and models below are easier to set in the app (Settings tab).
+# Anything saved in the app wins over this file.
+
+# Your OpenRouter key (https://openrouter.ai/keys). Without one, replies just echo you.
 OPENROUTER_API_KEY=
 
 # Model for normal chats (an OpenRouter model slug).
-#DEFAULT_MODEL=anthropic/claude-sonnet-4.5
+#DEFAULT_MODEL=anthropic/claude-sonnet-5.5
 
 # Model for adult chats. Leave unset to keep adult chats off.
 #ADULT_MODEL=
@@ -174,8 +177,7 @@ if curl -fsS http://127.0.0.1:8787/health >/dev/null; then
   grep '^SETUP_KEY=' "$ENV_FILE" | cut -d= -f2
   echo
   if ! grep -q '^OPENROUTER_API_KEY=.\+' "$ENV_FILE"; then
-    echo "Next: put your OpenRouter key in $ENV_FILE  (nano $ENV_FILE),"
-    echo "then run:  systemctl restart story"
+    echo "Next: sign in and add your OpenRouter key in the app's Settings tab."
   fi
 else
   echo "The app didn't start. See what went wrong with:  journalctl -u story -n 50" >&2

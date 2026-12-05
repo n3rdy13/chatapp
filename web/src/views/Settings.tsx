@@ -3,6 +3,7 @@ import { useApp } from '../state';
 import { deviceUnlockAvailable, forgetDevicePasskey, hasDevicePasskey } from '../lock';
 import { settings, speaker, speechSupported, useVoices } from '../speech';
 import { Header } from '../ui';
+import { ModelSettings } from './ModelSettings';
 
 export function Settings() {
   const { me, adultUnlocked, unlockAdult, lockAdult, logout } = useApp();
@@ -32,6 +33,8 @@ export function Settings() {
           </div>
         </section>
 
+        <ModelSettings adultUnlocked={adultUnlocked} />
+
         <section className="group">
           <h2>Adult profile</h2>
           <div className="card">
@@ -57,7 +60,7 @@ export function Settings() {
           </div>
           <p className="footnote">
             Adult characters and chats stay hidden until you unlock. It locks again whenever you leave the app or switch
-            tabs. {me && !me.adult_model_configured && 'Adult chats need ADULT_MODEL set on the server.'}
+            tabs. {adultUnlocked && 'Choose the models for adult chats under Adult models above.'}
           </p>
         </section>
 

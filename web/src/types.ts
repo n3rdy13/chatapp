@@ -53,6 +53,8 @@ export interface Message {
   content: string;
   branch_index?: number;
   branch_count?: number;
+  model?: string | null;
+  used_backup?: boolean;
 }
 
 export interface ChatDetail {
@@ -65,4 +67,28 @@ export interface Memory {
   chat_id: string;
   fact: string;
   pinned: boolean;
+}
+
+export type Source = 'app' | 'server' | 'default' | null;
+
+export interface AppSettings {
+  keys: Record<string, { set: boolean; hint?: string; source: Source }>;
+  models: {
+    normal: { list: string[]; source: Source };
+    adult?: { list: string[]; source: Source };
+  };
+}
+
+export interface SettingsUpdate {
+  keys?: Record<string, string | null>;
+  models?: { normal?: string[] | null; adult?: string[] | null };
+}
+
+export interface ModelInfo {
+  id: string;
+  name: string;
+  context: number;
+  prompt_price: number; // dollars per million tokens
+  completion_price: number;
+  output: string[];
 }

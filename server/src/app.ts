@@ -10,7 +10,9 @@ import { createUser, login, requireAuth, verifyPassword } from './auth.js';
 import { parseCard } from './cards.js';
 import { addMessage, newestLeafUnder, pathTo, siblings } from './tree.js';
 import { buildPrompt } from './prompt.js';
-import { DEFAULT_MODEL, type Completer } from './llm.js';
+import { DEFAULT_MODEL, completeWithFallback, type Completer, type FallbackResult } from './llm.js';
+import { KEY_NAMES, Settings, hint, type KeyName, type ModelKind } from './settings.js';
+import { fetchOpenRouterModels, type ModelInfo } from './models.js';
 
 const characterBody = z.object({
   name: z.string().min(1),
@@ -26,8 +28,28 @@ const characterBody = z.object({
 // The app sends this header only while the adult profile is unlocked (Face ID or passcode).
 const isUnlocked = (req: FastifyRequest) => req.headers['x-adult-unlocked'] === '1';
 
-export function buildApp(opts: { db: Db; completer: Completer; setupKey?: string; adultModel?: string; webDir?: string }) {
-  const { db, completer, setupKey, adultModel, webDir } = opts;
+export function buildApp(opts: {
+  db: Db;
+  completer: Completer;
+  setupKey?: string;
+  // Fallbacks from the server file; anything saved in the app's Settings wins.
+  adultModel?: string;
+  defaultModel?: string;
+  keys?: Partial<Record<KeyName, string>>;
+  webDir?: string;
+  listModels?: (apiKey?: string) => Promise<ModelInfo[]>;
+  firstTokenMs?: number;
+}) {
+  const { db, completer, setupKey, webDir, firstTokenMs } = opts;
+  const settings = new Settings(db, {
+    keys: opts.keys ?? {},
+    defaultModel: opts.defaultModel,
+    builtinModel: DEFAULT_MODEL,
+    adultModel: opts.adultModel,
+  });
+  const listModels = opts.listModels ?? fetchOpenRouterModels;
+  const adultReady = async () => (await settings.models('adult')).list.length > 0;
+  const NO_ADULT_MODEL = 'No adult model chosen yet. Pick one in Settings › Adult models.';
   const app = Fastify({ logger: false, bodyLimit: 20 * 1024 * 1024 });
   app.register(cors, { origin: true });
   const auth = requireAuth(db);
@@ -77,7 +99,60 @@ export function buildApp(opts: { db: Db; completer: Completer; setupKey?: string
     return result;
   });
 
-  app.get('/me', { preHandler: auth }, async (req) => ({ ...req.user, adult_model_configured: !!adultModel }));
+  app.get('/me', { preHandler: auth }, async (req) => ({ ...req.user, adult_model_configured: await adultReady() }));
+
+  // ---- settings: API keys and model lists, editable from the app ----
+  // Keys are never sent back, only whether one is set and a short hint.
+  // The adult model list is only shown while the adult profile is unlocked.
+  async function settingsView(req: FastifyRequest) {
+    const keys: Record<string, { set: boolean; hint?: string; source: string | null }> = {};
+    for (const name of KEY_NAMES) {
+      const k = await settings.key(name);
+      keys[name] = { set: !!k.value, hint: k.value ? hint(k.value) : undefined, source: k.source };
+    }
+    const models: Record<string, { list: string[]; source: string | null }> = { normal: await settings.models('normal') };
+    if (isUnlocked(req)) models.adult = await settings.models('adult');
+    return { keys, models };
+  }
+
+  app.get('/settings', { preHandler: auth }, async (req) => settingsView(req));
+
+  app.put('/settings', { preHandler: auth }, async (req, reply) => {
+    const body = z
+      .object({
+        keys: z.record(z.enum(KEY_NAMES as [KeyName, ...KeyName[]]), z.string().nullable()).optional(),
+        models: z
+          .object({
+            normal: z.array(z.string().min(1)).min(1).nullable().optional(),
+            adult: z.array(z.string().min(1)).nullable().optional(),
+          })
+          .optional(),
+      })
+      .safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    if (body.data.models?.adult !== undefined && !isUnlocked(req)) {
+      return reply.code(403).send({ error: 'unlock adult profile first' });
+    }
+    for (const [name, value] of Object.entries(body.data.keys ?? {})) await settings.setKey(name as KeyName, value ?? null);
+    for (const kind of ['normal', 'adult'] as ModelKind[]) {
+      const list = body.data.models?.[kind];
+      if (list !== undefined) await settings.setModels(kind, list);
+    }
+    return settingsView(req);
+  });
+
+  // The models you can pick from (OpenRouter's catalogue), cached for an hour.
+  let modelCache: { at: number; list: ModelInfo[] } | null = null;
+  app.get('/models', { preHandler: auth }, async (_req, reply) => {
+    if (!modelCache || Date.now() - modelCache.at > 3_600_000) {
+      try {
+        modelCache = { at: Date.now(), list: await listModels((await settings.key('openrouter')).value) };
+      } catch (e: any) {
+        if (!modelCache) return reply.code(502).send({ error: `could not load the model list: ${e.message}` });
+      }
+    }
+    return modelCache!.list;
+  });
 
   // Re-check the signed-in user's password. The web app uses this to unlock the adult
   // profile on devices without Face ID / a passkey.
@@ -170,9 +245,7 @@ export function buildApp(opts: { db: Db; completer: Completer; setupKey?: string
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
     const ch = (await db.query<any>('SELECT * FROM characters WHERE id = $1', [body.data.characterId]))[0];
     if (!ch || (ch.adult && !isUnlocked(req))) return reply.code(404).send({ error: 'character not found' });
-    if (ch.adult && !adultModel) {
-      return reply.code(409).send({ error: 'adult model not configured on the server (set ADULT_MODEL)' });
-    }
+    if (ch.adult && !(await adultReady())) return reply.code(409).send({ error: NO_ADULT_MODEL });
     const chatId = newId();
     await db.query(
       'INSERT INTO chats (id, created_by, character_id, title, model, adult) VALUES ($1,$2,$3,$4,$5,$6)',
@@ -224,18 +297,39 @@ export function buildApp(opts: { db: Db; completer: Completer; setupKey?: string
     ).map((r) => r.fact);
     const path = await pathTo(db, leafId);
     const messages = buildPrompt({ character, memories, path, playerName: req.user.name });
-    // Adult chats always use the adult model; normal chats use their own or the default.
-    const model = chat.adult ? adultModel! : (chat.model ?? DEFAULT_MODEL);
+    // Adult chats always use the adult list; normal chats put their own model (if any) first.
+    let models: string[];
+    if (chat.adult) {
+      models = (await settings.models('adult')).list;
+    } else {
+      const normal = (await settings.models('normal')).list;
+      models = chat.model ? [chat.model, ...normal.filter((m) => m !== chat.model)] : normal;
+    }
+    const result: FallbackResult = { usedBackup: false, failures: [] };
+    const pieces = completeWithFallback(
+      completer,
+      { models, messages, apiKey: (await settings.key('openrouter')).value, firstTokenMs },
+      result,
+    );
+    const save = () =>
+      addMessage(db, {
+        chatId: chat.id,
+        parentId: leafId,
+        role: 'assistant',
+        content: text,
+        model: result.model,
+        usedBackup: result.usedBackup,
+      });
 
     let text = '';
     if (stream) {
       reply.raw.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
       try {
-        for await (const piece of completer({ model, messages })) {
+        for await (const piece of pieces) {
           text += piece;
           reply.raw.write(`data: ${JSON.stringify({ delta: piece })}\n\n`);
         }
-        const saved = await addMessage(db, { chatId: chat.id, parentId: leafId, role: 'assistant', content: text });
+        const saved = await save();
         reply.raw.write(`data: ${JSON.stringify({ done: true, message: saved })}\n\n`);
       } catch (e: any) {
         reply.raw.write(`data: ${JSON.stringify({ error: e.message })}\n\n`);
@@ -244,12 +338,11 @@ export function buildApp(opts: { db: Db; completer: Completer; setupKey?: string
       return reply;
     }
     try {
-      for await (const piece of completer({ model, messages })) text += piece;
+      for await (const piece of pieces) text += piece;
     } catch (e: any) {
       return reply.code(502).send({ error: e.message });
     }
-    const saved = await addMessage(db, { chatId: chat.id, parentId: leafId, role: 'assistant', content: text });
-    return reply.code(201).send(saved);
+    return reply.code(201).send(await save());
   }
 
   // Send a message. parentId lets you continue from an earlier message (that starts a new branch).
@@ -260,7 +353,7 @@ export function buildApp(opts: { db: Db; completer: Completer; setupKey?: string
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
     const chat = await chatFor(req, reply, (req.params as any).id);
     if (!chat) return;
-    if (chat.adult && !adultModel) return reply.code(409).send({ error: 'adult model not configured' });
+    if (chat.adult && !(await adultReady())) return reply.code(409).send({ error: NO_ADULT_MODEL });
     const parentId = body.data.parentId === undefined ? chat.active_leaf : body.data.parentId;
     if (parentId) {
       const p = (await db.query<any>('SELECT chat_id FROM messages WHERE id = $1', [parentId]))[0];
@@ -276,7 +369,7 @@ export function buildApp(opts: { db: Db; completer: Completer; setupKey?: string
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
     const chat = await chatFor(req, reply, (req.params as any).id);
     if (!chat) return;
-    if (chat.adult && !adultModel) return reply.code(409).send({ error: 'adult model not configured' });
+    if (chat.adult && !(await adultReady())) return reply.code(409).send({ error: NO_ADULT_MODEL });
     const target = (await db.query<any>('SELECT * FROM messages WHERE id = $1 AND chat_id = $2', [body.data.messageId, chat.id]))[0];
     if (!target || target.role !== 'assistant' || !target.parent_id) {
       return reply.code(400).send({ error: 'can only regenerate an assistant reply that follows a message' });
