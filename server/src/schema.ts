@@ -157,4 +157,26 @@ ALTER TABLE chats ALTER COLUMN character_id DROP NOT NULL;
 -- Dice rolled for a message (yours, or the AI's dice) and the lore notes used for a reply.
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS rolls TEXT;
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS lore_used TEXT;
+
+-- The Story Assistant: conversations that draft characters, scenarios, lorebooks and rulebooks.
+CREATE TABLE IF NOT EXISTS assistant_threads (
+  id          TEXT PRIMARY KEY,
+  created_by  TEXT NOT NULL REFERENCES users(id),
+  title       TEXT NOT NULL DEFAULT 'New conversation',
+  adult       BOOLEAN NOT NULL DEFAULT false,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS assistant_messages (
+  id          TEXT PRIMARY KEY,
+  thread_id   TEXT NOT NULL REFERENCES assistant_threads(id) ON DELETE CASCADE,
+  role        TEXT NOT NULL CHECK (role IN ('user','assistant')),
+  content     TEXT NOT NULL,
+  drafts      TEXT,
+  model       TEXT,
+  used_backup BOOLEAN NOT NULL DEFAULT false,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS assistant_messages_thread_idx ON assistant_messages(thread_id);
 `;

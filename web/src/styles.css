@@ -1205,3 +1205,111 @@ button.row:hover:not(:disabled) {
   font-weight: 700;
   font-family: var(--story-font);
 }
+
+/* ---------- story assistant ---------- */
+
+.start-btn {
+  margin-top: 16px;
+  width: auto;
+}
+.assistant-intro {
+  text-align: center;
+  color: var(--muted);
+  padding: 24px 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+.assistant-intro .icon {
+  color: var(--accent);
+}
+.assistant-intro p {
+  margin: 0;
+  max-width: 460px;
+}
+.starters {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+.drafting {
+  font-size: 13px;
+  color: var(--muted);
+  margin: 6px 4px 0;
+  animation: pulse 1.4s ease-in-out infinite;
+}
+@keyframes pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+.draft-card {
+  margin-top: 8px;
+  width: min(100%, 520px);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+  background: var(--surface);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  box-shadow: var(--shadow);
+}
+.draft-card.saved {
+  border-color: var(--line);
+}
+.draft-type {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.draft-tag {
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 600;
+  background: var(--accent-soft);
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+.draft-name {
+  font-size: 18px;
+  font-weight: 700;
+  font-family: var(--story-font);
+}
+.draft-preview {
+  font-size: 14px;
+  color: var(--muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.draft-card .primary,
+.draft-card .secondary {
+  margin-top: 4px;
+}
+.retry-row {
+  display: flex;
+  justify-content: center;
+}
+.retry-row .text-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.notice {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-size: 14px;
+}

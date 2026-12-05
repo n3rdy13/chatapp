@@ -5,11 +5,13 @@ import { Login } from './views/Login';
 import { Chats } from './views/Chats';
 import { ChatScreen } from './views/ChatScreen';
 import { Library } from './views/Library';
+import { AssistantList, AssistantThreadScreen } from './views/Assistant';
 import { Settings } from './views/Settings';
 
-const tabs: { route: Route['name']; href: string; label: string; icon: 'chats' | 'people' | 'gear' }[] = [
+const tabs: { route: Route['name']; href: string; label: string; icon: 'chats' | 'people' | 'gear' | 'sparkle' }[] = [
   { route: 'chats', href: '#/chats', label: 'Chats', icon: 'chats' },
   { route: 'library', href: '#/library', label: 'Library', icon: 'people' },
+  { route: 'assistant', href: '#/assistant', label: 'Assistant', icon: 'sparkle' },
   { route: 'settings', href: '#/settings', label: 'Settings', icon: 'gear' },
 ];
 
@@ -21,7 +23,7 @@ export function App() {
   if (!ready && !me) content = <div className="splash" />;
   else if (!me) content = <Login />;
   else {
-    const inChat = route.name === 'chat';
+    const inChat = route.name === 'chat' || route.name === 'assistantThread';
     content = (
       <div className={`shell${inChat ? ' in-chat' : ''}`}>
         <div className="shell-content">
@@ -29,6 +31,8 @@ export function App() {
           {route.name === 'chat' && <ChatScreen id={route.id} />}
           {route.name === 'library' && <Library section={route.section} />}
           {route.name === 'settings' && <Settings />}
+          {route.name === 'assistant' && <AssistantList />}
+          {route.name === 'assistantThread' && <AssistantThreadScreen id={route.id} />}
         </div>
         {!inChat && (
           <nav className="tabbar">

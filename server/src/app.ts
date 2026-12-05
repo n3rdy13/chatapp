@@ -18,6 +18,7 @@ import { fetchOpenRouterModels, type ModelInfo } from './models.js';
 import { entryFromRow, isUnlocked, registerLibrary, spreadAdult } from './library.js';
 import { chooseLore, type Lorebook } from './lore.js';
 import { aiDice as rollAiDice, applyRollCommand } from './dice.js';
+import { registerAssistant } from './assistant.js';
 
 const characterBody = z.object({
   name: z.string().min(1),
@@ -64,6 +65,7 @@ export function buildApp(opts: {
   app.register(cors, { origin: true });
   const auth = requireAuth(db);
   const library = registerLibrary(app, db, auth);
+  registerAssistant(app, db, auth, { settings, completer, firstTokenMs, adultReady, noAdultModel: NO_ADULT_MODEL });
 
   // Adds lorebook_ids to character rows.
   async function withLorebooks<T extends { id: string }>(rows: T[]): Promise<(T & { lorebook_ids: string[] })[]> {

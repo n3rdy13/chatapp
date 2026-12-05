@@ -5,7 +5,7 @@ import { emptyRulebook, type Rulebook, type RulebookDraft } from '../types';
 import { AdultBadge, Empty, ErrorBanner, Sheet } from '../ui';
 import { AdultToggle, LibraryHeader } from './LibraryParts';
 
-interface Editing {
+export interface Editing {
   id: string | null;
   draft: RulebookDraft;
 }
@@ -71,7 +71,15 @@ export function Rulebooks() {
   );
 }
 
-function RulebookEditor({ editing, onClose, onSaved }: { editing: Editing; onClose: () => void; onSaved: () => void }) {
+export function RulebookEditor({
+  editing,
+  onClose,
+  onSaved,
+}: {
+  editing: Editing;
+  onClose: () => void;
+  onSaved: (savedId?: string) => void;
+}) {
   const [draft, setDraft] = useState(editing.draft);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -88,9 +96,8 @@ function RulebookEditor({ editing, onClose, onSaved }: { editing: Editing; onClo
         ai_dice: draft.ai_dice,
         adult: draft.adult,
       };
-      if (editing.id) await api.updateRulebook(editing.id, body);
-      else await api.createRulebook(body);
-      onSaved();
+      const saved = editing.id ? await api.updateRulebook(editing.id, body) : await api.createRulebook(body);
+      onSaved(saved.id);
     } catch (e) {
       setError(errorText(e));
       setSaving(false);

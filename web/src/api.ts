@@ -1,4 +1,6 @@
 import type {
+  AssistantMessage,
+  AssistantThread,
   CharacterDraft,
   Chat,
   ChatDetail,
@@ -113,12 +115,14 @@ class Api {
 
   // ---- rulebooks ----
   rulebooks = () => this.json<Rulebook[]>('GET', '/rulebooks');
+  rulebook = (id: string) => this.json<Rulebook>('GET', `/rulebooks/${id}`);
   createRulebook = (d: RulebookDraft) => this.json<Rulebook>('POST', '/rulebooks', d);
   updateRulebook = (id: string, d: RulebookDraft) => this.json<Rulebook>('PUT', `/rulebooks/${id}`, d);
   deleteRulebook = (id: string) => this.json<void>('DELETE', `/rulebooks/${id}`);
 
   // ---- scenarios ----
   scenarios = () => this.json<Scenario[]>('GET', '/scenarios');
+  scenario = (id: string) => this.json<Scenario>('GET', `/scenarios/${id}`);
   createScenario = (d: ScenarioDraft) => this.json<Scenario>('POST', '/scenarios', d);
   updateScenario = (id: string, d: ScenarioDraft) => this.json<Scenario>('PUT', `/scenarios/${id}`, d);
   deleteScenario = (id: string) => this.json<void>('DELETE', `/scenarios/${id}`);
@@ -146,6 +150,15 @@ class Api {
     return res.blob();
   }
 
+  // ---- Story Assistant ----
+  assistantThreads = () => this.json<AssistantThread[]>('GET', '/assistant/threads');
+  createThread = (adult: boolean) => this.json<AssistantThread>('POST', '/assistant/threads', { adult });
+  assistantThread = (id: string) =>
+    this.json<{ thread: AssistantThread; messages: AssistantMessage[] }>('GET', `/assistant/threads/${id}`);
+  deleteThread = (id: string) => this.json<void>('DELETE', `/assistant/threads/${id}`);
+  markDraftSaved = (messageId: string, index: number, savedId: string) =>
+    this.json<AssistantMessage>('PUT', `/assistant/messages/${messageId}/drafts/${index}`, { saved_id: savedId });
+
   // ---- memory ----
   memories = (chatId: string) => this.json<Memory[]>('GET', `/chats/${chatId}/memories`);
   addMemory = (chatId: string, fact: string, pinned = false) =>
@@ -156,7 +169,14 @@ class Api {
 
   // Streams the assistant's reply (server-sent events), calling onDelta with each piece.
   // Resolves with the saved reply.
-  async stream(path: string, body: object, onDelta: (piece: string) => void, signal?: AbortSignal): Promise<Message> {
+  async stream<T = Message>(
+    path: string,
+    body: object,
+    onDelta: (piece: string) => void,
+    signal?: AbortSignal,
+    // The assistant says when it starts and stops writing a draft.
+    onDrafting?: (drafting: boolean) => void,
+  ): Promise<T> {
     let res: Response;
     try {
       res = await fetch(path, {
@@ -188,7 +208,8 @@ class Api {
           const event = JSON.parse(line.slice(6));
           if (event.error) throw new ApiError(event.error, 502);
           if (event.delta) onDelta(event.delta);
-          if (event.done && event.message) return event.message as Message;
+          if (typeof event.drafting === 'boolean') onDrafting?.(event.drafting);
+          if (event.done && event.message) return event.message as T;
         }
       }
     }

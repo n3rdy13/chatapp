@@ -5,7 +5,7 @@ import { useApp } from '../state';
 import type { Chat, Scenario, StoryCharacter } from '../types';
 import { AdultBadge, AdultLockButton, Empty, ErrorBanner, Header, IconButton, Sheet } from '../ui';
 
-function timeAgo(iso?: string) {
+export function timeAgo(iso?: string) {
   if (!iso) return '';
   const s = (Date.now() - new Date(iso).getTime()) / 1000;
   if (s < 60) return 'just now';

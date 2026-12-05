@@ -5,7 +5,7 @@ import { emptyEntry, emptyLorebook, type LoreEntry, type Lorebook, type Lorebook
 import { AdultBadge, Empty, ErrorBanner, Sheet } from '../ui';
 import { AdultToggle, LibraryHeader } from './LibraryParts';
 
-interface Editing {
+export interface Editing {
   id: string | null;
   draft: LorebookDraft;
 }
@@ -119,7 +119,15 @@ const fromDraft = ({ _key, keysText, ...e }: DraftEntry): LoreEntry => ({
 });
 const same = (a: LoreEntry, b: LoreEntry) => JSON.stringify(a) === JSON.stringify(b);
 
-function LorebookEditor({ editing, onClose, onSaved }: { editing: Editing; onClose: () => void; onSaved: () => void }) {
+export function LorebookEditor({
+  editing,
+  onClose,
+  onSaved,
+}: {
+  editing: Editing;
+  onClose: () => void;
+  onSaved: (savedId?: string) => void;
+}) {
   const [draft, setDraft] = useState(editing.draft);
   const [entries, setEntries] = useState<DraftEntry[]>(() => editing.draft.entries.map(toDraft));
   const [openKey, setOpenKey] = useState<string | null>(null);
@@ -141,8 +149,9 @@ function LorebookEditor({ editing, onClose, onSaved }: { editing: Editing; onClo
     try {
       const list = entries.filter((e) => e.content.trim()).map(fromDraft);
       const book = { ...draft, name: draft.name.trim(), adult: !!draft.adult };
+      let savedId = editing.id;
       if (!editing.id) {
-        await api.createLorebook({ ...book, entries: list });
+        savedId = (await api.createLorebook({ ...book, entries: list })).id;
       } else {
         await api.updateLorebook(editing.id, book);
         // Save only what changed.
@@ -154,7 +163,7 @@ function LorebookEditor({ editing, onClose, onSaved }: { editing: Editing; onClo
         }
         for (const id of before.keys()) await api.deleteEntry(id);
       }
-      onSaved();
+      onSaved(savedId ?? undefined);
     } catch (e) {
       setError(errorText(e));
       setSaving(false);

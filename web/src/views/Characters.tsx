@@ -9,7 +9,7 @@ import { AdultBadge, Empty, ErrorBanner, Sheet } from '../ui';
 import { AdultToggle, LibraryHeader, MultiPick } from './LibraryParts';
 
 // What the editor is open for: a new character, an imported card, or an existing one.
-interface Editing {
+export interface Editing {
   id: string | null;
   draft: CharacterDraft;
   // A lorebook that came inside an imported card.
@@ -111,7 +111,15 @@ export function Characters() {
   );
 }
 
-function CharacterEditor({ editing, onClose, onSaved }: { editing: Editing; onClose: () => void; onSaved: () => void }) {
+export function CharacterEditor({
+  editing,
+  onClose,
+  onSaved,
+}: {
+  editing: Editing;
+  onClose: () => void;
+  onSaved: (savedId?: string) => void;
+}) {
   const speechError = useSpeechError();
   const [draft, setDraft] = useState<CharacterDraft>(editing.draft);
   const [lorebooks, setLorebooks] = useState<Lorebook[]>([]);
@@ -146,9 +154,8 @@ function CharacterEditor({ editing, onClose, onSaved }: { editing: Editing; onCl
         adult: draft.adult,
         lorebook_ids: lorebookIds,
       };
-      if (editing.id) await api.updateCharacter(editing.id, body);
-      else await api.createCharacter(body);
-      onSaved();
+      const saved = editing.id ? await api.updateCharacter(editing.id, body) : await api.createCharacter(body);
+      onSaved(saved.id);
     } catch (e) {
       setError(errorText(e));
       setSaving(false);

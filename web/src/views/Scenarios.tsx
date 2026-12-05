@@ -13,9 +13,11 @@ import {
 import { AdultBadge, Empty, ErrorBanner, Sheet } from '../ui';
 import { AdultToggle, LibraryHeader, MultiPick } from './LibraryParts';
 
-interface Editing {
+export interface Editing {
   id: string | null;
   draft: ScenarioDraft;
+  // Shown at the top, e.g. which named characters couldn't be found.
+  note?: string;
 }
 
 export function Scenarios() {
@@ -109,7 +111,15 @@ export function Scenarios() {
   );
 }
 
-function ScenarioEditor({ editing, onClose, onSaved }: { editing: Editing; onClose: () => void; onSaved: () => void }) {
+export function ScenarioEditor({
+  editing,
+  onClose,
+  onSaved,
+}: {
+  editing: Editing;
+  onClose: () => void;
+  onSaved: (savedId?: string) => void;
+}) {
   const [draft, setDraft] = useState(editing.draft);
   const [characters, setCharacters] = useState<StoryCharacter[]>([]);
   const [lorebooks, setLorebooks] = useState<Lorebook[]>([]);
@@ -140,9 +150,8 @@ function ScenarioEditor({ editing, onClose, onSaved }: { editing: Editing; onClo
     setError(null);
     try {
       const body = { ...draft, name: draft.name.trim(), adult: draft.adult || forcedAdult };
-      if (editing.id) await api.updateScenario(editing.id, body);
-      else await api.createScenario(body);
-      onSaved();
+      const saved = editing.id ? await api.updateScenario(editing.id, body) : await api.createScenario(body);
+      onSaved(saved.id);
     } catch (e) {
       setError(errorText(e));
       setSaving(false);
@@ -170,6 +179,7 @@ function ScenarioEditor({ editing, onClose, onSaved }: { editing: Editing; onClo
       }
     >
       <div className="form">
+        {editing.note && <p className="notice">{editing.note}</p>}
         <label className="field">
           <span>Name</span>
           <input value={draft.name} placeholder="e.g. The Ash Road" onChange={(e) => set('name', e.target.value)} />

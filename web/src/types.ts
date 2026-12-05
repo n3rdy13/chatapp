@@ -185,3 +185,30 @@ export interface OnlineVoice {
 }
 
 export type OnlineVoices = Record<string, { configured: boolean; voices: OnlineVoice[]; error?: string }>;
+
+// ---- Story Assistant ----
+
+export type DraftType = 'character' | 'scenario' | 'lorebook' | 'rulebook';
+
+export interface Draft {
+  type: DraftType;
+  id?: string; // set when it changes something already in the library
+  data: Record<string, any>;
+  saved_id?: string;
+}
+
+export interface AssistantThread {
+  id: string;
+  title: string;
+  adult: boolean;
+  updated_at?: string;
+}
+
+export interface AssistantMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  drafts: Draft[];
+  model?: string | null;
+  used_backup?: boolean;
+}
