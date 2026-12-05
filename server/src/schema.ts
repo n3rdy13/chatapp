@@ -179,4 +179,23 @@ CREATE TABLE IF NOT EXISTS assistant_messages (
   created_at  TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
 CREATE INDEX IF NOT EXISTS assistant_messages_thread_idx ON assistant_messages(thread_id);
+
+-- Pictures: made for a chat message, or a character's portrait. Files live in DATA_DIR/media/pictures.
+CREATE TABLE IF NOT EXISTS pictures (
+  id           TEXT PRIMARY KEY,
+  created_by   TEXT REFERENCES users(id),
+  chat_id      TEXT REFERENCES chats(id) ON DELETE CASCADE,
+  message_id   TEXT REFERENCES messages(id) ON DELETE CASCADE,
+  character_id TEXT REFERENCES characters(id) ON DELETE CASCADE,
+  prompt       TEXT NOT NULL DEFAULT '',
+  model        TEXT,
+  mime         TEXT NOT NULL,
+  adult        BOOLEAN NOT NULL DEFAULT false,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS pictures_chat_idx ON pictures(chat_id);
+
+ALTER TABLE characters ADD COLUMN IF NOT EXISTS appearance TEXT NOT NULL DEFAULT '';
+ALTER TABLE characters ADD COLUMN IF NOT EXISTS portrait_id TEXT;
+ALTER TABLE chats ADD COLUMN IF NOT EXISTS auto_picture BOOLEAN NOT NULL DEFAULT false;
 `;

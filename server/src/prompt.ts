@@ -6,6 +6,7 @@ export interface PromptCharacter {
   personality: string;
   scenario: string;
   example_dialogue: string;
+  appearance?: string;
 }
 
 export interface ChatMsg {
@@ -40,6 +41,7 @@ export interface PromptOpts {
 function characterBlock(c: PromptCharacter, heading: string): string {
   const parts: string[] = [];
   if (c.description.trim()) parts.push(c.description.trim());
+  if (c.appearance?.trim()) parts.push(`Appearance: ${c.appearance.trim()}`);
   if (c.personality.trim()) parts.push(`Personality: ${c.personality.trim()}`);
   if (c.scenario.trim()) parts.push(`Setting: ${c.scenario.trim()}`);
   return `${heading}\n${parts.join('\n\n') || '(no details yet)'}`;
@@ -57,6 +59,7 @@ export function buildPrompt(opts: PromptOpts): ChatMsg[] {
       `You are playing ${solo.name} in an ongoing story with ${playerName}. Stay in character, move the story forward, and never speak or act for ${playerName}.`,
     );
     if (solo.description.trim()) parts.push(`## About ${solo.name}\n${solo.description.trim()}`);
+    if (solo.appearance?.trim()) parts.push(`## Appearance\n${solo.appearance.trim()}`);
     if (solo.personality.trim()) parts.push(`## Personality\n${solo.personality.trim()}`);
     if (solo.scenario.trim()) parts.push(`## Setting\n${solo.scenario.trim()}`);
   } else {

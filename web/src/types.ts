@@ -17,9 +17,11 @@ export interface StoryCharacter {
   voice_id: string | null;
   adult: boolean;
   lorebook_ids: string[];
+  appearance: string;
+  portrait_id?: string | null;
 }
 
-export type CharacterDraft = Omit<StoryCharacter, 'id'>;
+export type CharacterDraft = Omit<StoryCharacter, 'id' | 'portrait_id'>;
 
 export const emptyDraft = (): CharacterDraft => ({
   name: '',
@@ -31,6 +33,7 @@ export const emptyDraft = (): CharacterDraft => ({
   voice_id: null,
   adult: false,
   lorebook_ids: [],
+  appearance: '',
 });
 
 export type ImportedCard = Pick<
@@ -46,6 +49,7 @@ export interface Chat {
   scenario_id?: string | null;
   scenario_name?: string | null;
   adult: boolean;
+  auto_picture?: boolean;
   active_leaf: string | null;
   updated_at?: string;
 }
@@ -73,7 +77,8 @@ export interface Roll {
 export interface ChatDetail {
   chat: Chat;
   messages: Message[];
-  cast: { id: string; name: string; voice_id: string | null }[];
+  cast: { id: string; name: string; voice_id: string | null; portrait_id?: string | null }[];
+  pictures: Picture[];
   scenario: { id: string; name: string } | null;
   rulebook: { id: string; name: string; player_dice: boolean; ai_dice: boolean } | null;
 }
@@ -155,7 +160,7 @@ export type Source = 'app' | 'server' | 'default' | null;
 
 export interface AppSettings {
   keys: Record<string, { set: boolean; hint?: string; source: Source }>;
-  options: { elevenlabs_model: string };
+  options: { elevenlabs_model: string; image_model: string; image_model_adult?: string; picture_style: string };
   models: {
     normal: { list: string[]; source: Source };
     adult?: { list: string[]; source: Source };
@@ -164,7 +169,12 @@ export interface AppSettings {
 
 export interface SettingsUpdate {
   keys?: Record<string, string | null>;
-  options?: { elevenlabs_model?: string | null };
+  options?: {
+    elevenlabs_model?: string | null;
+    image_model?: string | null;
+    image_model_adult?: string | null;
+    picture_style?: string | null;
+  };
   models?: { normal?: string[] | null; adult?: string[] | null };
 }
 
@@ -211,4 +221,28 @@ export interface AssistantMessage {
   drafts: Draft[];
   model?: string | null;
   used_backup?: boolean;
+}
+
+// ---- pictures ----
+
+export interface Picture {
+  id: string;
+  message_id: string | null;
+  prompt: string;
+  model?: string | null;
+  created_at?: string;
+}
+
+export type PictureShape = 'portrait' | 'square' | 'landscape';
+
+export interface ImageModel {
+  id: string;
+  name: string;
+  detail?: string;
+  uncensored?: boolean;
+}
+
+export interface ImageModels {
+  providers: Record<'openrouter' | 'venice', { configured: boolean; models: ImageModel[]; error?: string }>;
+  auto: { normal: string | null; adult?: string | null };
 }

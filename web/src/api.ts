@@ -5,6 +5,9 @@ import type {
   Chat,
   ChatDetail,
   ImportedCard,
+  ImageModels,
+  Picture,
+  PictureShape,
   LoreEntry,
   Lorebook,
   LorebookDraft,
@@ -158,6 +161,24 @@ class Api {
   deleteThread = (id: string) => this.json<void>('DELETE', `/assistant/threads/${id}`);
   markDraftSaved = (messageId: string, index: number, savedId: string) =>
     this.json<AssistantMessage>('PUT', `/assistant/messages/${messageId}/drafts/${index}`, { saved_id: savedId });
+
+  // ---- pictures ----
+  imageModels = () => this.json<ImageModels>('GET', '/image-models');
+  picturePrompt = (chatId: string, messageId?: string) =>
+    this.json<{ prompt: string }>('POST', `/chats/${chatId}/picture-prompt`, { messageId });
+  makePicture = (chatId: string, body: { messageId?: string; prompt?: string; shape?: PictureShape }) =>
+    this.json<Picture>('POST', `/chats/${chatId}/pictures`, body);
+  setAutoPicture = (chatId: string, on: boolean) => this.json<Chat>('PUT', `/chats/${chatId}/auto-picture`, { on });
+  deletePicture = (id: string) => this.json<void>('DELETE', `/pictures/${id}`);
+  async pictureBlob(id: string): Promise<Blob> {
+    return (await this.request('GET', `/pictures/${id}/file`)).blob();
+  }
+  portraitPrompt = (characterId: string) => this.json<{ prompt: string }>('POST', `/characters/${characterId}/portrait-prompt`, {});
+  makePortrait = (characterId: string, prompt?: string) =>
+    this.json<{ portrait_id: string }>('POST', `/characters/${characterId}/portrait`, { prompt });
+  uploadPortrait = (characterId: string, fileBase64: string) =>
+    this.json<{ portrait_id: string }>('POST', `/characters/${characterId}/portrait/upload`, { fileBase64 });
+  deletePortrait = (characterId: string) => this.json<void>('DELETE', `/characters/${characterId}/portrait`);
 
   // ---- memory ----
   memories = (chatId: string) => this.json<Memory[]>('GET', `/chats/${chatId}/memories`);

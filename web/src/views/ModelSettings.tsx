@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api, errorText } from '../api';
-import type { AppSettings, ModelInfo, Source } from '../types';
+import type { AppSettings, ImageModels, ModelInfo, Source } from '../types';
 import { ErrorBanner, Icon, IconButton, Sheet } from '../ui';
 import { refreshOnlineVoices } from '../speech';
 
@@ -126,11 +126,13 @@ export function ModelSettings({ adultUnlocked }: { adultUnlocked: boolean }) {
         help={
           <>
             Find it at <a href="https://venice.ai/settings/api" target="_blank" rel="noreferrer">venice.ai › Settings › API</a>. Gives
-            about 200 voices, from very cheap (Kokoro) to premium. The same key will be used for pictures and video later.
+            about 200 voices, from very cheap (Kokoro) to premium, and pictures, including adult ones.
           </>
         }
         onSave={(value) => save({ keys: { venice: value } })}
       />
+
+      <PictureSettings settings={settings} adultUnlocked={adultUnlocked} save={save} />
 
       {adultUnlocked && settings.models.adult && (
         <ModelChain
@@ -364,5 +366,109 @@ function ModelPicker({
       </ul>
       {results.length === 80 && <p className="hint center">Showing the first 80. Search to narrow it down.</p>}
     </Sheet>
+  );
+}
+
+const STYLES = [
+  'cinematic digital painting',
+  'photorealistic, natural light',
+  'anime illustration',
+  'watercolor illustration',
+  'oil painting',
+  'comic book art',
+  'dark fantasy concept art',
+];
+
+// Which models draw pictures, and the art style.
+function PictureSettings({
+  settings,
+  adultUnlocked,
+  save,
+}: {
+  settings: AppSettings;
+  adultUnlocked: boolean;
+  save: (update: Parameters<typeof api.saveSettings>[0]) => Promise<void>;
+}) {
+  const [models, setModels] = useState<ImageModels | null>(null);
+  const [style, setStyle] = useState(settings.options.picture_style);
+  const keysSet = `${settings.keys.openrouter?.set}${settings.keys.venice?.set}`;
+  useEffect(() => {
+    api.imageModels().then(setModels, () => setModels(null));
+  }, [keysSet, adultUnlocked]);
+  useEffect(() => setStyle(settings.options.picture_style), [settings.options.picture_style]);
+
+  const nameOf = (value: string | null | undefined) => {
+    if (!value) return 'none available';
+    const [provider, ...rest] = value.split(':');
+    const id = rest.join(':');
+    const m = models?.providers[provider as 'openrouter' | 'venice']?.models.find((x) => x.id === id);
+    return `${m?.name ?? id} (${provider === 'venice' ? 'Venice' : 'OpenRouter'})`;
+  };
+
+  const picker = (label: string, value: string, auto: string | null | undefined, onChange: (v: string | null) => void) => (
+    <label className="card-row stack">
+      <span>{label}</span>
+      <select value={value} onChange={(e) => onChange(e.target.value || null)}>
+        <option value="">Automatic: {nameOf(auto)}</option>
+        {(['openrouter', 'venice'] as const).map((p) => {
+          const shown = models?.providers[p]?.models ?? [];
+          return shown.length ? (
+            <optgroup key={p} label={p === 'venice' ? 'Venice' : 'OpenRouter'}>
+              {shown.map((m) => (
+                <option key={m.id} value={`${p}:${m.id}`}>
+                  {m.name}
+                  {m.detail ? ` · ${m.detail}` : ''}
+                </option>
+              ))}
+            </optgroup>
+          ) : null;
+        })}
+        {value && !models?.providers[value.split(':')[0] as 'openrouter' | 'venice']?.models.some((m) => `${value.split(':')[0]}:${m.id}` === value) && (
+          <option value={value}>{value}</option>
+        )}
+      </select>
+    </label>
+  );
+
+  const errors = models ? Object.entries(models.providers).filter(([, v]) => v.error) : [];
+  return (
+    <section className="group">
+      <h2>Pictures</h2>
+      <div className="card">
+        {picker('Picture model', settings.options.image_model, models?.auto.normal, (v) => void save({ options: { image_model: v } }))}
+        {adultUnlocked &&
+          settings.options.image_model_adult !== undefined &&
+          picker(
+            'Adult picture model',
+            settings.options.image_model_adult,
+            models?.auto.adult,
+            (v) => void save({ options: { image_model_adult: v } }),
+          )}
+        <label className="card-row stack">
+          <span>Art style (optional)</span>
+          <input
+            list="picture-styles"
+            value={style}
+            placeholder="Chosen to suit each story"
+            onChange={(e) => setStyle(e.target.value)}
+            onBlur={() => style !== settings.options.picture_style && void save({ options: { picture_style: style || null } })}
+          />
+          <datalist id="picture-styles">
+            {STYLES.map((s) => (
+              <option key={s} value={s} />
+            ))}
+          </datalist>
+        </label>
+      </div>
+      <p className="footnote">
+        Pictures use your OpenRouter or Venice key. Automatic picks a good model for each: adult chats use Venice's uncensored
+        models. The app writes each picture's description from the story and the characters' Appearance.
+      </p>
+      {errors.map(([p, v]) => (
+        <p key={p} className="form-error">
+          {p === 'venice' ? 'Venice' : 'OpenRouter'}: {v.error}
+        </p>
+      ))}
+    </section>
   );
 }

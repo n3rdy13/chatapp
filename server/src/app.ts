@@ -19,6 +19,8 @@ import { entryFromRow, isUnlocked, registerLibrary, spreadAdult } from './librar
 import { chooseLore, type Lorebook } from './lore.js';
 import { aiDice as rollAiDice, applyRollCommand } from './dice.js';
 import { registerAssistant } from './assistant.js';
+import { registerPictures } from './pictures.js';
+import { defaultImageServices, type ImageProvider, type ImageService } from './images.js';
 
 const characterBody = z.object({
   name: z.string().min(1),
@@ -27,6 +29,7 @@ const characterBody = z.object({
   scenario: z.string().default(''),
   first_message: z.string().default(''),
   example_dialogue: z.string().default(''),
+  appearance: z.string().max(5000).default(''),
   voice_id: z.string().nullable().optional(),
   adult: z.boolean().default(false),
   // Lorebooks that come along whenever this character is in a chat.
@@ -45,6 +48,7 @@ export function buildApp(opts: {
   listModels?: (apiKey?: string) => Promise<ModelInfo[]>;
   firstTokenMs?: number;
   voiceServices?: Record<VoiceProvider, VoiceService>;
+  imageServices?: Record<ImageProvider, ImageService>;
   // Where made audio (and later pictures) is kept. Unset: nothing is kept.
   mediaDir?: string;
 }) {
@@ -66,6 +70,15 @@ export function buildApp(opts: {
   const auth = requireAuth(db);
   const library = registerLibrary(app, db, auth);
   registerAssistant(app, db, auth, { settings, completer, firstTokenMs, adultReady, noAdultModel: NO_ADULT_MODEL });
+  const pictures = registerPictures(app, db, auth, {
+    settings,
+    completer,
+    firstTokenMs,
+    imageServices: opts.imageServices ?? defaultImageServices,
+    mediaDir: opts.mediaDir,
+    chatFor,
+    chatContext,
+  });
 
   // Adds lorebook_ids to character rows.
   async function withLorebooks<T extends { id: string }>(rows: T[]): Promise<(T & { lorebook_ids: string[] })[]> {
@@ -148,7 +161,10 @@ export function buildApp(opts: {
     const models: Record<string, { list: string[]; source: string | null }> = { normal: await settings.models('normal') };
     if (isUnlocked(req)) models.adult = await settings.models('adult');
     const options: Record<string, string> = {};
-    for (const name of Object.keys(OPTION_DEFAULTS) as OptionName[]) options[name] = await settings.option(name);
+    for (const name of Object.keys(OPTION_DEFAULTS) as OptionName[]) {
+      if (name === 'image_model_adult' && !isUnlocked(req)) continue;
+      options[name] = await settings.option(name);
+    }
     return { keys, models, options };
   }
 
@@ -164,11 +180,18 @@ export function buildApp(opts: {
             adult: z.array(z.string().min(1)).nullable().optional(),
           })
           .optional(),
-        options: z.object({ elevenlabs_model: z.string().nullable().optional() }).optional(),
+        options: z
+          .object({
+            elevenlabs_model: z.string().nullable().optional(),
+            image_model: z.string().max(300).nullable().optional(),
+            image_model_adult: z.string().max(300).nullable().optional(),
+            picture_style: z.string().max(300).nullable().optional(),
+          })
+          .optional(),
       })
       .safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
-    if (body.data.models?.adult !== undefined && !isUnlocked(req)) {
+    if ((body.data.models?.adult !== undefined || body.data.options?.image_model_adult !== undefined) && !isUnlocked(req)) {
       return reply.code(403).send({ error: 'unlock adult profile first' });
     }
     for (const [name, value] of Object.entries(body.data.keys ?? {})) await settings.setKey(name as KeyName, value ?? null);
@@ -284,9 +307,9 @@ export function buildApp(opts: {
     const c = body.data;
     if (c.adult && !isUnlocked(req)) return reply.code(403).send({ error: 'unlock adult profile first' });
     const rows = await db.query(
-      `INSERT INTO characters (id, created_by, name, description, personality, scenario, first_message, example_dialogue, voice_id, adult)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
-      [newId(), req.user!.id, c.name, c.description, c.personality, c.scenario, c.first_message, c.example_dialogue, c.voice_id ?? null, c.adult],
+      `INSERT INTO characters (id, created_by, name, description, personality, scenario, first_message, example_dialogue, voice_id, adult, appearance)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
+      [newId(), req.user!.id, c.name, c.description, c.personality, c.scenario, c.first_message, c.example_dialogue, c.voice_id ?? null, c.adult, c.appearance],
     );
     if (!(await setCharacterLorebooks(req, (rows[0] as any).id, c.lorebook_ids))) {
       return reply.code(400).send({ error: 'a chosen lorebook was not found' });
@@ -311,9 +334,9 @@ export function buildApp(opts: {
     }
     const rows = await db.query(
       `UPDATE characters SET name=$2, description=$3, personality=$4, scenario=$5,
-         first_message=$6, example_dialogue=$7, voice_id=$8, adult=$9, updated_at=now()
+         first_message=$6, example_dialogue=$7, voice_id=$8, adult=$9, appearance=$10, updated_at=now()
        WHERE id=$1 RETURNING *`,
-      [(req.params as any).id, c.name, c.description, c.personality, c.scenario, c.first_message, c.example_dialogue, c.voice_id ?? null, c.adult],
+      [(req.params as any).id, c.name, c.description, c.personality, c.scenario, c.first_message, c.example_dialogue, c.voice_id ?? null, c.adult, c.appearance],
     );
     if (!(await setCharacterLorebooks(req, (req.params as any).id, c.lorebook_ids))) {
       return reply.code(400).send({ error: 'a chosen lorebook was not found' });
@@ -415,7 +438,8 @@ export function buildApp(opts: {
       chat,
       messages: withBranches,
       // Who's in it (for voices) and the scenario's dice settings (for the 🎲 button).
-      cast: ctx.cast.map((c: any) => ({ id: c.id, name: c.name, voice_id: c.voice_id })),
+      cast: ctx.cast.map((c: any) => ({ id: c.id, name: c.name, voice_id: c.voice_id, portrait_id: c.portrait_id })),
+      pictures: await pictures.picturesOf(chat.id),
       scenario: ctx.scenario ? { id: ctx.scenario.id, name: ctx.scenario.name } : null,
       rulebook: ctx.rulebook
         ? { id: ctx.rulebook.id, name: ctx.rulebook.name, player_dice: ctx.rulebook.player_dice, ai_dice: ctx.rulebook.ai_dice }

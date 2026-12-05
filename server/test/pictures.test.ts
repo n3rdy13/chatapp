@@ -1,0 +1,207 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buildApp } from '../src/app.js';
+import { openDb, type Db } from '../src/db.js';
+import type { Completer } from '../src/llm.js';
+import { autoPick, sniffImage, type ImageService } from '../src/images.js';
+
+// A 1x1 PNG.
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+
+test('sniffImage and autoPick', () => {
+  assert.equal(sniffImage(PNG), 'image/png');
+  assert.equal(sniffImage(Buffer.from('hello world, not a picture')), null);
+  const venice = [
+    { id: 'venice-sd35', name: 'SD', isDefault: true },
+    { id: 'lustify-sdxl', name: 'L1', uncensored: true },
+    { id: 'lustify-v8', name: 'L8', uncensored: true },
+  ];
+  const or = [{ id: 'x/other', name: 'O' }, { id: 'google/gemini-2.5-flash-image', name: 'G' }];
+  assert.deepEqual(autoPick(true, { venice, openrouter: or }), { provider: 'venice', model: 'lustify-v8' });
+  assert.deepEqual(autoPick(false, { venice, openrouter: or }), { provider: 'openrouter', model: 'google/gemini-2.5-flash-image' });
+  assert.deepEqual(autoPick(false, { venice }), { provider: 'venice', model: 'venice-sd35' });
+  assert.equal(autoPick(true, { openrouter: or }), null);
+});
+
+let db: Db;
+let app: ReturnType<typeof buildApp>;
+let token = '';
+let media = '';
+let lastWriter: { model: string; messages: { role: string; content: string }[] } | null = null;
+const made: { provider: string; model: string; prompt: string; shape: string; adult: boolean }[] = [];
+
+const fakeModel: Completer = async function* ({ model, messages }) {
+  lastWriter = { model, messages: messages as any };
+  if (messages[0].content.includes('image generator')) yield 'Prompt: A tall woman with silver hair stands at a misty gate.';
+  else yield 'She nods toward the gate.';
+};
+const fakeService = (provider: string, models: any[]): ImageService => ({
+  list: async () => models,
+  make: async (_key, model, prompt, shape, { adult }) => {
+    made.push({ provider, model, prompt, shape, adult });
+    if (prompt.includes('FAIL')) throw new Error('Venice says no');
+    return { data: PNG, mime: 'image/png' };
+  },
+});
+
+const LOCKED = {};
+const UNLOCKED = { 'x-adult-unlocked': '1' };
+const call = (method: string, url: string, headers: Record<string, string> = LOCKED, payload?: unknown) =>
+  app.inject({ method: method as any, url, headers: { authorization: `Bearer ${token}`, ...headers }, payload: payload as any });
+
+before(async () => {
+  media = mkdtempSync(join(tmpdir(), 'story-pics-'));
+  db = await openDb();
+  app = buildApp({
+    db,
+    completer: fakeModel,
+    setupKey: 'k',
+    adultModel: 'adult/x',
+    defaultModel: 'normal/y',
+    mediaDir: media,
+    imageServices: {
+      openrouter: fakeService('openrouter', [{ id: 'google/gemini-2.5-flash-image', name: 'Gemini' }]),
+      venice: fakeService('venice', [
+        { id: 'venice-sd35', name: 'SD', isDefault: true },
+        { id: 'lustify-sdxl', name: 'Lustify', uncensored: true },
+      ]),
+    },
+  });
+  await app.ready();
+  await app.inject({ method: 'POST', url: '/auth/setup', payload: { name: 'james', password: 'password123', setupKey: 'k' } });
+  token = (await app.inject({ method: 'POST', url: '/auth/login', payload: { name: 'james', password: 'password123' } })).json().token;
+});
+after(async () => {
+  await app.close();
+  await db.close();
+  rmSync(media, { recursive: true, force: true });
+});
+
+let charId = '';
+let chatId = '';
+let replyId = '';
+let picId = '';
+
+test('no keys: a clear message', async () => {
+  charId = (
+    await call('POST', '/characters', LOCKED, {
+      name: 'Mira',
+      description: 'A ranger.',
+      appearance: 'Tall, silver hair, grey cloak.',
+      first_message: 'Hello.',
+    })
+  ).json().id;
+  chatId = (await call('POST', '/chats', LOCKED, { characterId: charId })).json().id;
+  const r = await call('POST', `/chats/${chatId}/pictures`, LOCKED, { prompt: 'x' });
+  assert.equal(r.statusCode, 409);
+  assert.match(r.json().error, /OpenRouter or Venice key/);
+});
+
+test('the picture prompt is written from the story and appearance', async () => {
+  await call('PUT', '/settings', LOCKED, { keys: { openrouter: 'sk-or-test-123456789', venice: 'venice-test-123456789' } });
+  await call('POST', `/chats/${chatId}/messages`, LOCKED, { content: '*I point at the gate*' });
+  const detail = (await call('GET', `/chats/${chatId}`)).json();
+  replyId = detail.messages.at(-1).id;
+
+  const r = await call('POST', `/chats/${chatId}/picture-prompt`, LOCKED, { messageId: replyId });
+  assert.equal(r.statusCode, 200);
+  assert.equal(r.json().prompt, 'A tall woman with silver hair stands at a misty gate.');
+  const sys = lastWriter!.messages[0].content;
+  const material = lastWriter!.messages[1].content;
+  assert.equal(lastWriter!.model, 'normal/y');
+  assert.match(sys, /non-explicit/);
+  assert.match(material, /### Mira\nAppearance: Tall, silver hair, grey cloak\./);
+  assert.match(material, /james: \*I point at the gate\*/);
+  assert.match(material, /Mira: She nods toward the gate\./);
+});
+
+test('making a picture: automatic model, saved file, listed on the chat, fetched with login', async () => {
+  const r = await call('POST', `/chats/${chatId}/pictures`, LOCKED, { messageId: replyId, prompt: 'A misty gate', shape: 'landscape' });
+  assert.equal(r.statusCode, 201, r.body);
+  picId = r.json().id;
+  assert.deepEqual(made.at(-1), { provider: 'openrouter', model: 'google/gemini-2.5-flash-image', prompt: 'A misty gate', shape: 'landscape', adult: false });
+  assert.equal(readdirSync(join(media, 'pictures')).length, 1);
+
+  const detail = (await call('GET', `/chats/${chatId}`)).json();
+  assert.deepEqual(detail.pictures.map((p: any) => [p.id, p.message_id]), [[picId, replyId]]);
+
+  const file = await call('GET', `/pictures/${picId}/file`);
+  assert.equal(file.statusCode, 200);
+  assert.equal(file.headers['content-type'], 'image/png');
+  assert.equal(file.rawPayload.length, PNG.length);
+  const anon = await app.inject({ method: 'GET', url: `/pictures/${picId}/file` });
+  assert.equal(anon.statusCode, 401);
+});
+
+test('a chosen model is used; without a prompt one is written first; failures explained', async () => {
+  await call('PUT', '/settings', LOCKED, { options: { image_model: 'venice:venice-sd35', picture_style: 'watercolor' } });
+  const r = await call('POST', `/chats/${chatId}/pictures`, LOCKED, {});
+  assert.equal(r.statusCode, 201);
+  assert.equal(made.at(-1)!.provider, 'venice');
+  assert.equal(made.at(-1)!.prompt, 'A tall woman with silver hair stands at a misty gate.');
+  assert.equal(made.at(-1)!.shape, 'portrait');
+  assert.match(lastWriter!.messages[0].content, /Art style: watercolor/);
+
+  const bad = await call('POST', `/chats/${chatId}/pictures`, LOCKED, { prompt: 'FAIL please' });
+  assert.equal(bad.statusCode, 502);
+  assert.equal(bad.json().error, 'Venice says no');
+
+  const models = (await call('GET', '/image-models')).json();
+  assert.equal(models.providers.venice.models.length, 2);
+  assert.equal(models.auto.normal, 'openrouter:google/gemini-2.5-flash-image');
+  assert.equal(models.auto.adult, undefined);
+  await call('PUT', '/settings', LOCKED, { options: { image_model: null } });
+});
+
+test('auto-picture switch and deleting a picture', async () => {
+  const r = await call('PUT', `/chats/${chatId}/auto-picture`, LOCKED, { on: true });
+  assert.equal(r.json().auto_picture, true);
+  assert.equal((await call('DELETE', `/pictures/${picId}`)).statusCode, 204);
+  assert.equal((await call('GET', `/pictures/${picId}/file`)).statusCode, 404);
+  assert.equal((await call('GET', `/chats/${chatId}`)).json().pictures.length, 1);
+});
+
+test('portraits: made, replaced, uploaded, removed', async () => {
+  let r = await call('POST', `/characters/${charId}/portrait`, LOCKED, {});
+  assert.equal(r.statusCode, 201);
+  const first = r.json().portrait_id;
+  assert.match(lastWriter!.messages[0].content, /portrait of one character/);
+  assert.equal(made.at(-1)!.shape, 'portrait');
+  assert.equal((await call('GET', `/characters/${charId}`)).json().portrait_id, first);
+
+  r = await call('POST', `/characters/${charId}/portrait/upload`, LOCKED, { fileBase64: PNG.toString('base64') });
+  const second = r.json().portrait_id;
+  assert.notEqual(second, first);
+  assert.equal((await call('GET', `/pictures/${first}/file`)).statusCode, 404, 'old portrait removed');
+  assert.equal((await call('GET', `/pictures/${second}/file`)).statusCode, 200);
+
+  r = await call('POST', `/characters/${charId}/portrait/upload`, LOCKED, { fileBase64: Buffer.from('not an image at all').toString('base64') });
+  assert.equal(r.statusCode, 422);
+
+  assert.equal((await call('DELETE', `/characters/${charId}/portrait`)).statusCode, 204);
+  assert.equal((await call('GET', `/characters/${charId}`)).json().portrait_id, null);
+});
+
+test('adult: Venice uncensored model, adult writer, hidden while locked', async () => {
+  const vesper = (await call('POST', '/characters', UNLOCKED, { name: 'Vesper', appearance: 'Red eyes.', adult: true })).json().id;
+  const chat = (await call('POST', '/chats', UNLOCKED, { characterId: vesper })).json().id;
+  const r = await call('POST', `/chats/${chat}/pictures`, UNLOCKED, {});
+  assert.equal(r.statusCode, 201, r.body);
+  assert.deepEqual([made.at(-1)!.provider, made.at(-1)!.model, made.at(-1)!.adult], ['venice', 'lustify-sdxl', true]);
+  assert.equal(lastWriter!.model, 'adult/x');
+  assert.match(lastWriter!.messages[0].content, /adult \(18\+\) story/);
+  const pic = r.json().id;
+  assert.equal((await call('GET', `/pictures/${pic}/file`, LOCKED)).statusCode, 404);
+  assert.equal((await call('DELETE', `/pictures/${pic}`, LOCKED)).statusCode, 404);
+  assert.equal((await call('GET', `/pictures/${pic}/file`, UNLOCKED)).statusCode, 200);
+  assert.equal((await call('POST', `/characters/${vesper}/portrait`, LOCKED, {})).statusCode, 404);
+
+  // The adult picture model setting is only shown and changed while unlocked.
+  assert.equal((await call('PUT', '/settings', LOCKED, { options: { image_model_adult: 'venice:x' } })).statusCode, 403);
+  assert.equal((await call('GET', '/settings', LOCKED)).json().options.image_model_adult, undefined);
+  assert.equal((await call('GET', '/settings', UNLOCKED)).json().options.image_model_adult, '');
+  assert.equal((await call('GET', '/image-models', UNLOCKED)).json().auto.adult, 'venice:lustify-sdxl');
+});

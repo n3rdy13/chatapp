@@ -3,7 +3,8 @@ import { api, ApiError, errorText } from '../api';
 import { go } from '../router';
 import { useApp } from '../state';
 import { settings, speaker, speechSupported, useSpeakingId, useSpeechError } from '../speech';
-import type { Chat, ChatDetail, Memory, Message } from '../types';
+import type { Chat, ChatDetail, Memory, Message, Picture, PictureShape } from '../types';
+import { PictureImg, PictureViewer } from '../pictures';
 import { AdultBadge, ErrorBanner, Header, Icon, IconButton, Sheet, StoryText } from '../ui';
 
 const STREAMING = 'streaming';
@@ -26,6 +27,11 @@ export function ChatScreen({ id }: { id: string }) {
   const [error, setError] = useState<string | null>(null);
   const [autoRead, setAutoRead] = useState(settings.autoRead);
   const [showMemory, setShowMemory] = useState(false);
+  const [pictures, setPictures] = useState<Picture[]>([]);
+  // How many pictures are being made for each message.
+  const [painting, setPainting] = useState<Record<string, number>>({});
+  const [pictureFor, setPictureFor] = useState<Message | null>(null);
+  const [viewing, setViewing] = useState<Picture | null>(null);
 
   const scroller = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
@@ -50,6 +56,7 @@ export function ChatScreen({ id }: { id: string }) {
     setMessages(detail.messages);
     setCast(detail.cast);
     setRulebook(detail.rulebook);
+    setPictures(detail.pictures ?? []);
     return detail.messages;
   }, [id]);
 
@@ -70,6 +77,7 @@ export function ChatScreen({ id }: { id: string }) {
         setMessages(detail.messages);
         setCast(detail.cast);
         setRulebook(detail.rulebook);
+        setPictures(detail.pictures ?? []);
       } catch (e) {
         if (!live) return;
         if (e instanceof ApiError && e.status === 404) setMissing(true);
@@ -132,13 +140,49 @@ export function ChatScreen({ id }: { id: string }) {
     abort.current = new AbortController();
     try {
       await api.stream(path, body, appendToStreaming, abort.current.signal);
-      readLastReplyIfWanted(await reload());
+      const ms = await reload();
+      readLastReplyIfWanted(ms);
+      // Auto-pictures: one for every new reply.
+      const last = ms[ms.length - 1];
+      if (chatRef.current?.auto_picture && last?.role === 'assistant') void paint(last.id);
     } catch (e) {
       if ((e as Error).name === 'AbortError') return;
       setError(errorText(e));
       await reload().catch(() => {});
     } finally {
       setSending(false);
+    }
+  };
+
+  // ---- pictures ----
+  const paint = async (messageId: string, prompt?: string, shape?: PictureShape) => {
+    setPainting((p) => ({ ...p, [messageId]: (p[messageId] ?? 0) + 1 }));
+    try {
+      const pic = await api.makePicture(id, { messageId, prompt, shape });
+      setPictures((ps) => [...ps, pic]);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setPainting((p) => ({ ...p, [messageId]: Math.max(0, (p[messageId] ?? 1) - 1) }));
+    }
+  };
+
+  const deletePicture = async (pic: Picture) => {
+    if (!confirm('Delete this picture?')) return;
+    try {
+      await api.deletePicture(pic.id);
+      setPictures((ps) => ps.filter((p) => p.id !== pic.id));
+      setViewing(null);
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+
+  const toggleAutoPicture = async (on: boolean) => {
+    try {
+      setChat(await api.setAutoPicture(id, on));
+    } catch (e) {
+      setError(errorText(e));
     }
   };
 
@@ -278,6 +322,15 @@ export function ChatScreen({ id }: { id: string }) {
         left={<IconButton icon="back" label="Back to chats" onClick={() => go('/chats')} />}
         right={
           <>
+            <IconButton
+              icon="image"
+              label="Make a picture"
+              active={!!chat?.auto_picture}
+              onClick={() => {
+                const target = [...messages].reverse().find((m) => m.role === 'assistant' && m.id !== STREAMING);
+                if (target) setPictureFor(target);
+              }}
+            />
             <IconButton icon="brain" label="Memory" onClick={() => setShowMemory(true)} />
             {speechSupported && (
               <IconButton
@@ -305,6 +358,10 @@ export function ChatScreen({ id }: { id: string }) {
               onRegenerate={() => void regenerate(m)}
               onEdit={() => beginEdit(m)}
               onBranch={(step) => void switchBranch(m, step)}
+              pictures={pictures.filter((p) => p.message_id === m.id)}
+              painting={painting[m.id] ?? 0}
+              onPicture={() => setPictureFor(m)}
+              onOpenPicture={setViewing}
             />
           ))}
         </div>
@@ -395,6 +452,23 @@ export function ChatScreen({ id }: { id: string }) {
       </form>
 
       {showMemory && <MemorySheet chatId={id} onClose={() => setShowMemory(false)} />}
+      {pictureFor && (
+        <PictureSheet
+          chatId={id}
+          message={pictureFor}
+          autoOn={!!chat?.auto_picture}
+          onAuto={(on) => void toggleAutoPicture(on)}
+          onCreate={(prompt, shape) => {
+            const target = pictureFor;
+            setPictureFor(null);
+            void paint(target.id, prompt, shape);
+          }}
+          onClose={() => setPictureFor(null)}
+        />
+      )}
+      {viewing && (
+        <PictureViewer id={viewing.id} prompt={viewing.prompt} onClose={() => setViewing(null)} onDelete={() => void deletePicture(viewing)} />
+      )}
       {showDice && <DiceSheet onClose={() => setShowDice(false)} onUse={pickDice} hasText={!!input.trim()} />}
     </div>
   );
@@ -408,6 +482,10 @@ function MessageBubble({
   onRegenerate,
   onEdit,
   onBranch,
+  pictures,
+  painting,
+  onPicture,
+  onOpenPicture,
 }: {
   message: Message;
   speaking: boolean;
@@ -416,6 +494,10 @@ function MessageBubble({
   onRegenerate: () => void;
   onEdit: () => void;
   onBranch: (step: number) => void;
+  pictures: Picture[];
+  painting: number;
+  onPicture: () => void;
+  onOpenPicture: (p: Picture) => void;
 }) {
   const isUser = message.role === 'user';
   const local = message.id === STREAMING || message.id === LOCAL_USER;
@@ -426,6 +508,18 @@ function MessageBubble({
       <div className="bubble" data-selectable="true">
         {message.content ? <StoryText text={message.content} /> : <span className="typing" aria-label="Writing">•••</span>}
       </div>
+      {(pictures.length > 0 || painting > 0) && (
+        <div className="msg-pictures">
+          {pictures.map((p) => (
+            <PictureImg key={p.id} id={p.id} alt="Story picture" className="msg-picture" onClick={() => onOpenPicture(p)} />
+          ))}
+          {Array.from({ length: painting }, (_, i) => (
+            <div key={`p${i}`} className="painting" role="status">
+              🎨 Painting… <span>this can take up to a minute</span>
+            </div>
+          ))}
+        </div>
+      )}
       {!local && <MessageExtras message={message} />}
       {!local && message.used_backup && (
         <div className="msg-note">Answered by a backup model{message.model ? ` · ${message.model.split('/').pop()}` : ''}</div>
@@ -455,6 +549,7 @@ function MessageBubble({
               />
             </span>
           )}
+          {!isUser && <IconButton icon="image" label="Picture this" onClick={onPicture} size={18} />}
           {isUser ? (
             <IconButton icon="edit" label="Edit and resend" onClick={onEdit} disabled={busy} size={18} />
           ) : (
@@ -709,5 +804,110 @@ function Stepper({
         </button>
       </div>
     </div>
+  );
+}
+
+// Make a picture of a moment: the description is written for you, and you can change it.
+function PictureSheet({
+  chatId,
+  message,
+  autoOn,
+  onAuto,
+  onCreate,
+  onClose,
+}: {
+  chatId: string;
+  message: Message;
+  autoOn: boolean;
+  onAuto: (on: boolean) => void;
+  onCreate: (prompt: string, shape: PictureShape) => void;
+  onClose: () => void;
+}) {
+  const [prompt, setPrompt] = useState('');
+  const [writing, setWriting] = useState(true);
+  const [shape, setShape] = useState<PictureShape>(() => {
+    try {
+      return (localStorage.getItem('pictureShape') as PictureShape) || 'portrait';
+    } catch {
+      return 'portrait';
+    }
+  });
+  const [error, setError] = useState<string | null>(null);
+
+  const write = useCallback(async () => {
+    setWriting(true);
+    setError(null);
+    try {
+      setPrompt((await api.picturePrompt(chatId, message.id)).prompt);
+    } catch (e) {
+      setError(errorText(e));
+    }
+    setWriting(false);
+  }, [chatId, message.id]);
+  useEffect(() => {
+    void write();
+  }, [write]);
+
+  const pickShape = (s: PictureShape) => {
+    setShape(s);
+    try {
+      localStorage.setItem('pictureShape', s);
+    } catch {
+      // private mode
+    }
+  };
+
+  return (
+    <Sheet
+      title="Make a picture"
+      onClose={onClose}
+      actions={
+        <button type="button" className="text-btn strong" disabled={!prompt.trim() || writing} onClick={() => onCreate(prompt.trim(), shape)}>
+          Create
+        </button>
+      }
+    >
+      <div className="form">
+        <label className="field">
+          <span>What the picture shows</span>
+          <textarea
+            rows={7}
+            value={writing ? '' : prompt}
+            placeholder={writing ? 'Writing a description of the scene…' : 'Describe the picture'}
+            disabled={writing}
+            onChange={(e) => setPrompt(e.target.value)}
+          />
+        </label>
+        {error && <p className="form-error">{error}</p>}
+        <button type="button" className="secondary" disabled={writing} onClick={() => void write()}>
+          Write a new description
+        </button>
+        <div className="segments in-sheet" role="radiogroup" aria-label="Shape">
+          {(['portrait', 'square', 'landscape'] as PictureShape[]).map((s) => (
+            <button
+              key={s}
+              type="button"
+              role="radio"
+              aria-checked={shape === s}
+              className={shape === s ? 'current' : ''}
+              onClick={() => pickShape(s)}
+            >
+              {s === 'portrait' ? 'Tall' : s === 'square' ? 'Square' : 'Wide'}
+            </button>
+          ))}
+        </div>
+        <button type="button" className="primary" disabled={!prompt.trim() || writing} onClick={() => onCreate(prompt.trim(), shape)}>
+          🎨 Create picture
+        </button>
+        <label className="toggle">
+          <input type="checkbox" checked={autoOn} onChange={(e) => onAuto(e.target.checked)} />
+          <span>Make a picture after every reply in this chat</span>
+        </label>
+        <p className="hint">
+          Each picture costs a little (usually a few cents) on your OpenRouter or Venice account. You can keep chatting while it's
+          made. Characters look more consistent when their Appearance is filled in (Library › Characters).
+        </p>
+      </div>
+    </Sheet>
   );
 }

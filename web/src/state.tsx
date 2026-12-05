@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { clearPictures } from './pictures';
 import { api, ApiError } from './api';
 import { deviceUnlockAvailable, hasDevicePasskey, setUpDevicePasskey, unlockWithDevice } from './lock';
 import type { Me } from './types';
@@ -47,6 +48,8 @@ const store = {
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<Me | null>(() => {
+    // Restore the login right away: screens start loading before the effects below run.
+    api.token = store.get('token');
     const saved = store.get('me');
     return saved ? (JSON.parse(saved) as Me) : null;
   });
@@ -59,6 +62,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const setAdult = useCallback((value: boolean) => {
     api.adultUnlocked = value;
+    // Drop every picture held in memory, so none can show after locking.
+    if (!value) clearPictures();
     setAdultUnlocked(value);
   }, []);
 

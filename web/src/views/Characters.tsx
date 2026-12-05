@@ -7,6 +7,7 @@ import { VoicePicker } from '../VoicePicker';
 import { emptyDraft, type CharacterDraft, type Lorebook, type LorebookDraft, type StoryCharacter } from '../types';
 import { AdultBadge, Empty, ErrorBanner, Sheet } from '../ui';
 import { AdultToggle, LibraryHeader, MultiPick } from './LibraryParts';
+import { Avatar, PictureViewer } from '../pictures';
 
 // What the editor is open for: a new character, an imported card, or an existing one.
 export interface Editing {
@@ -14,6 +15,7 @@ export interface Editing {
   draft: CharacterDraft;
   // A lorebook that came inside an imported card.
   cardLorebook?: LorebookDraft;
+  portraitId?: string | null;
 }
 
 export function Characters() {
@@ -82,13 +84,16 @@ export function Characters() {
             <li key={c.id} className="row">
               <button
                 type="button"
-                className="row-main as-button"
-                onClick={() => setEditing({ id: c.id, draft: { ...c } })}
+                className="row-main as-button with-avatar"
+                onClick={() => setEditing({ id: c.id, draft: { ...c }, portraitId: c.portrait_id })}
               >
-                <div className="row-title">
-                  {c.name} {c.adult && <AdultBadge />}
+                <Avatar id={c.portrait_id} name={c.name} />
+                <div className="grow">
+                  <div className="row-title">
+                    {c.name} {c.adult && <AdultBadge />}
+                  </div>
+                  {c.description && <div className="row-sub clamp">{c.description}</div>}
                 </div>
-                {c.description && <div className="row-sub clamp">{c.description}</div>}
               </button>
               <button type="button" className="pill" onClick={() => void startChat(c)}>
                 Chat
@@ -100,7 +105,10 @@ export function Characters() {
       {editing && (
         <CharacterEditor
           editing={editing}
-          onClose={() => setEditing(null)}
+          onClose={() => {
+            setEditing(null);
+            void load(); // the portrait may have changed
+          }}
           onSaved={() => {
             setEditing(null);
             void load();
@@ -150,6 +158,7 @@ export function CharacterEditor({
         scenario: draft.scenario,
         first_message: draft.first_message,
         example_dialogue: draft.example_dialogue,
+        appearance: draft.appearance ?? '',
         voice_id: draft.voice_id || null,
         adult: draft.adult,
         lorebook_ids: lorebookIds,
@@ -196,7 +205,13 @@ export function CharacterEditor({
           <span>Name</span>
           <input value={draft.name} onChange={(e) => set('name', e.target.value)} />
         </label>
-        {area('description', 'Description', 'Looks, background, how they come across')}
+        {editing.id ? (
+          <PortraitPicker characterId={editing.id} name={draft.name} initial={editing.portraitId ?? null} />
+        ) : (
+          <p className="hint">Save the character first, then you can make or upload a portrait.</p>
+        )}
+        {area('description', 'Description', 'Background, and how they come across')}
+        {area('appearance', 'Appearance', 'What they look like: age, build, hair, eyes, clothes, anything distinctive. Used for pictures.', 3)}
         {area('personality', 'Personality', 'How they think, talk and behave')}
         {area('scenario', 'Setting', 'Where and when the story starts', 3)}
         {area('first_message', 'Opening message', 'The first thing they say or do')}
@@ -252,5 +267,70 @@ export function CharacterEditor({
         )}
       </div>
     </Sheet>
+  );
+}
+
+// A character's portrait: make one from their Appearance, upload one, or remove it.
+function PortraitPicker({ characterId, name, initial }: { characterId: string; name: string; initial: string | null }) {
+  const [portraitId, setPortraitId] = useState<string | null>(initial);
+  const [busy, setBusy] = useState<'paint' | 'upload' | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [viewing, setViewing] = useState(false);
+  const file = useRef<HTMLInputElement>(null);
+
+  const run = async (kind: 'paint' | 'upload', fn: () => Promise<{ portrait_id: string }>) => {
+    setBusy(kind);
+    setError(null);
+    try {
+      setPortraitId((await fn()).portrait_id);
+    } catch (e) {
+      setError(errorText(e));
+    }
+    setBusy(null);
+  };
+
+  return (
+    <div className="portrait">
+      <button type="button" className="portrait-pic" onClick={() => portraitId && setViewing(true)} aria-label="View portrait">
+        <Avatar id={portraitId} name={name || '?'} size={88} />
+      </button>
+      <div className="portrait-actions">
+        <button type="button" className="secondary" disabled={!!busy} onClick={() => void run('paint', () => api.makePortrait(characterId))}>
+          {busy === 'paint' ? '🎨 Painting…' : portraitId ? 'New portrait' : 'Create portrait'}
+        </button>
+        <div className="inline">
+          <button type="button" className="text-btn small" disabled={!!busy} onClick={() => file.current?.click()}>
+            {busy === 'upload' ? 'Uploading…' : 'Upload picture'}
+          </button>
+          {portraitId && (
+            <button
+              type="button"
+              className="text-btn small danger-text"
+              disabled={!!busy}
+              onClick={() => {
+                if (!confirm('Remove this portrait?')) return;
+                api.deletePortrait(characterId).then(() => setPortraitId(null), (e) => setError(errorText(e)));
+              }}
+            >
+              Remove
+            </button>
+          )}
+        </div>
+        <span className="hint">Made from the saved Appearance. Save changes first.</span>
+        {error && <span className="form-error">{error}</span>}
+      </div>
+      <input
+        ref={file}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        hidden
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = '';
+          if (f) void run('upload', async () => api.uploadPortrait(characterId, await fileToBase64(f)));
+        }}
+      />
+      {viewing && portraitId && <PictureViewer id={portraitId} onClose={() => setViewing(false)} />}
+    </div>
   );
 }

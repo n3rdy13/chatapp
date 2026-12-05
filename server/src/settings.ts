@@ -10,6 +10,11 @@ export const KEY_NAMES: KeyName[] = ['openrouter', 'elevenlabs', 'venice'];
 // Simple choices saved from the app, with their defaults.
 export const OPTION_DEFAULTS = {
   elevenlabs_model: 'eleven_multilingual_v2',
+  // Picture models ("openrouter:<id>" or "venice:<id>"); empty means pick automatically.
+  image_model: '',
+  image_model_adult: '',
+  // Added to every picture description, e.g. "watercolor illustration".
+  picture_style: '',
 };
 export type OptionName = keyof typeof OPTION_DEFAULTS;
 

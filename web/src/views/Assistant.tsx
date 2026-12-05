@@ -452,6 +452,7 @@ async function editorFor(d: Draft, msgId: string, index: number): Promise<Openin
     const fields = {
       name: x.name,
       description: x.description ?? '',
+      appearance: x.appearance ?? '',
       personality: x.personality ?? '',
       scenario: x.scenario ?? '',
       first_message: x.first_message ?? '',
@@ -464,7 +465,7 @@ async function editorFor(d: Draft, msgId: string, index: number): Promise<Openin
       msgId,
       index,
       editing: existing
-        ? { id: existing.id, draft: { ...existing, ...(overlay ? fields : {}) } }
+        ? { id: existing.id, draft: { ...existing, ...(overlay ? fields : {}) }, portraitId: existing.portrait_id }
         : { id: null, draft: { ...emptyDraft(), ...fields } },
     };
   }

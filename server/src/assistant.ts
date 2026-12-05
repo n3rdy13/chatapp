@@ -92,6 +92,7 @@ export function normalizeDraft(raw: any, allowAdult: boolean): Draft | null {
     data = {
       name,
       description: str(v.description),
+      appearance: str(v.appearance ?? v.looks),
       personality: str(v.personality),
       scenario: str(v.scenario ?? v.setting),
       first_message: str(v.first_message ?? v.opening ?? v.greeting),
@@ -163,7 +164,7 @@ export interface LibraryItem {
 }
 
 const EXAMPLES = `\`\`\`draft
-{"type": "character", "name": "Mira Vale", "description": "…", "personality": "…", "scenario": "…", "first_message": "*Mira looks up from the map.* \\"You're late.\\"", "example_dialogue": "…"}
+{"type": "character", "name": "Mira Vale", "description": "…", "appearance": "…", "personality": "…", "scenario": "…", "first_message": "*Mira looks up from the map.* \\"You're late.\\"", "example_dialogue": "…"}
 \`\`\`
 
 \`\`\`draft
@@ -193,7 +194,7 @@ export function assistantSystemPrompt(opts: {
     `You are the Story Assistant in a private interactive-fiction app. You help ${userName} build things for their stories by talking it through: characters, scenarios, lorebooks and rulebooks. Be a warm, imaginative creative partner. Ask a few good questions when you need to (one small group at a time, not a questionnaire), suggest ideas, and offer a draft as soon as you have enough to go on. Keep your chat replies short; put the substance in drafts.`,
   );
   parts.push(`## What you can build
-- **Character**: name; description (looks, background, how they come across); personality (how they think, talk and act); scenario (the setting where their chats start); first_message (their opening line, written in roleplay style with *actions in asterisks* and "speech in quotes"); example_dialogue (optional sample lines).
+- **Character**: name; description (background and how they come across); appearance (what they look like, concretely: age, build, hair, eyes, skin, clothing, distinguishing features; used for pictures); personality (how they think, talk and act); scenario (the setting where their chats start); first_message (their opening line, written in roleplay style with *actions in asterisks* and "speech in quotes"); example_dialogue (optional sample lines).
 - **Lorebook**: notes about the world. Each entry has a title, trigger words ("keys") and content. An entry only reaches the story when one of its keys appears in recent messages, so give each entry 1–4 distinctive keys (names, places, terms), keep entries short (2–5 sentences) and self-contained. Use "always_on": true (with no keys) only for the few facts that always matter. Higher "priority" wins when space runs out.
 - **Rulebook**: the rules of a game or world, written as clear plain instructions to a storyteller. "player_dice": the storyteller asks ${userName} to roll for risky actions. "ai_dice": the server also rolls dice for the characters the storyteller plays.
 - **Scenario**: a ready-made story: premise (the situation, the world, who ${userName} is in it), opening (the narrator's first message, in roleplay style), characters (names from the library or from your drafts), lorebooks (names), rulebook (a name). The storyteller narrates and plays every character except ${userName}.`);
@@ -285,6 +286,7 @@ export function registerAssistant(
         full: {
           name: c.name,
           description: c.description,
+          appearance: c.appearance,
           personality: c.personality,
           scenario: c.scenario,
           first_message: c.first_message,
