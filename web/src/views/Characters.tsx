@@ -4,13 +4,16 @@ import { go } from '../router';
 import { useApp } from '../state';
 import { speaker, speechSupported, useSpeechError } from '../speech';
 import { VoicePicker } from '../VoicePicker';
-import { emptyDraft, type CharacterDraft, type StoryCharacter } from '../types';
-import { AdultBadge, AdultLockButton, Empty, ErrorBanner, Header, Icon, IconButton, Sheet } from '../ui';
+import { emptyDraft, type CharacterDraft, type Lorebook, type LorebookDraft, type StoryCharacter } from '../types';
+import { AdultBadge, Empty, ErrorBanner, Sheet } from '../ui';
+import { AdultToggle, LibraryHeader, MultiPick } from './LibraryParts';
 
 // What the editor is open for: a new character, an imported card, or an existing one.
 interface Editing {
   id: string | null;
   draft: CharacterDraft;
+  // A lorebook that came inside an imported card.
+  cardLorebook?: LorebookDraft;
 }
 
 export function Characters() {
@@ -18,7 +21,6 @@ export function Characters() {
   const [characters, setCharacters] = useState<StoryCharacter[] | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [menu, setMenu] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
 
   const load = useCallback(async () => {
@@ -46,8 +48,8 @@ export function Characters() {
   const onImport = async (file: File | undefined) => {
     if (!file) return;
     try {
-      const card = await api.importCard(await fileToBase64(file));
-      setEditing({ id: null, draft: { ...emptyDraft(), ...card } });
+      const { lorebook, ...card } = await api.importCard(await fileToBase64(file));
+      setEditing({ id: null, draft: { ...emptyDraft(), ...card }, cardLorebook: lorebook });
     } catch (e) {
       setError(errorText(e));
     }
@@ -56,36 +58,12 @@ export function Characters() {
 
   return (
     <>
-      <Header
-        title="Characters"
-        left={<AdultLockButton />}
-        right={
-          <div className="menu-wrap">
-            <IconButton icon="plus" label="Add character" onClick={() => setMenu((m) => !m)} />
-            {menu && (
-              <div className="menu" onMouseLeave={() => setMenu(false)}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenu(false);
-                    setEditing({ id: null, draft: emptyDraft() });
-                  }}
-                >
-                  <Icon name="edit" size={18} /> New character
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenu(false);
-                    fileInput.current?.click();
-                  }}
-                >
-                  <Icon name="upload" size={18} /> Import card (PNG or JSON)
-                </button>
-              </div>
-            )}
-          </div>
-        }
+      <LibraryHeader
+        section="characters"
+        add={[
+          { label: 'New character', icon: 'edit', onClick: () => setEditing({ id: null, draft: emptyDraft() }) },
+          { label: 'Import card (PNG or JSON)', icon: 'upload', onClick: () => fileInput.current?.click() },
+        ]}
       />
       <input
         ref={fileInput}
@@ -134,9 +112,14 @@ export function Characters() {
 }
 
 function CharacterEditor({ editing, onClose, onSaved }: { editing: Editing; onClose: () => void; onSaved: () => void }) {
-  const { adultUnlocked } = useApp();
   const speechError = useSpeechError();
   const [draft, setDraft] = useState<CharacterDraft>(editing.draft);
+  const [lorebooks, setLorebooks] = useState<Lorebook[]>([]);
+  const [keepCardBook, setKeepCardBook] = useState(true);
+
+  useEffect(() => {
+    api.lorebooks().then(setLorebooks, () => {});
+  }, []);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -146,6 +129,12 @@ function CharacterEditor({ editing, onClose, onSaved }: { editing: Editing; onCl
     setSaving(true);
     setError(null);
     try {
+      const lorebookIds = [...draft.lorebook_ids];
+      // A card's built-in lorebook is saved as its own lorebook, linked to the character.
+      if (editing.cardLorebook && keepCardBook) {
+        const book = await api.createLorebook({ ...editing.cardLorebook, adult: draft.adult });
+        lorebookIds.push(book.id);
+      }
       const body: CharacterDraft = {
         name: draft.name.trim(),
         description: draft.description,
@@ -155,6 +144,7 @@ function CharacterEditor({ editing, onClose, onSaved }: { editing: Editing; onCl
         example_dialogue: draft.example_dialogue,
         voice_id: draft.voice_id || null,
         adult: draft.adult,
+        lorebook_ids: lorebookIds,
       };
       if (editing.id) await api.updateCharacter(editing.id, body);
       else await api.createCharacter(body);
@@ -227,20 +217,25 @@ function CharacterEditor({ editing, onClose, onSaved }: { editing: Editing; onCl
 
         {speechError && <p className="form-error">{speechError}</p>}
 
-        <label className={`toggle${adultUnlocked ? '' : ' disabled'}`}>
-          <input
-            type="checkbox"
-            checked={draft.adult}
-            disabled={!adultUnlocked}
-            onChange={(e) => set('adult', e.target.checked)}
+        <div className="field">
+          <span>Lorebooks</span>
+          <MultiPick
+            items={lorebooks.map((b) => ({ id: b.id, name: b.name, adult: b.adult, sub: `${b.entry_count ?? 0} notes` }))}
+            value={draft.lorebook_ids}
+            onChange={(v) => set('lorebook_ids', v)}
+            empty="No lorebooks yet. Lorebooks hold notes about the world that the AI is given when they come up."
           />
-          <span>Adult (18+) character</span>
-        </label>
-        <p className="hint">
-          {adultUnlocked
-            ? 'Adult characters and their chats stay hidden whenever the adult profile is locked.'
-            : 'Unlock the adult profile (lock icon at the top) to make an adult character.'}
-        </p>
+          {editing.cardLorebook && (
+            <label className="toggle">
+              <input type="checkbox" checked={keepCardBook} onChange={(e) => setKeepCardBook(e.target.checked)} />
+              <span>
+                Also save the card's lorebook "{editing.cardLorebook.name}" ({editing.cardLorebook.entries.length} notes)
+              </span>
+            </label>
+          )}
+        </div>
+
+        <AdultToggle checked={draft.adult} onChange={(v) => set('adult', v)} what="character" />
 
         {error && <p className="form-error">{error}</p>}
         {editing.id && (

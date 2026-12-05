@@ -15,6 +15,9 @@ import { DEFAULT_MODEL, completeWithFallback, type Completer, type FallbackResul
 import { KEY_NAMES, OPTION_DEFAULTS, Settings, hint, type KeyName, type ModelKind, type OptionName } from './settings.js';
 import { defaultVoiceServices, parseVoice, type VoiceOption, type VoiceProvider, type VoiceService } from './voices.js';
 import { fetchOpenRouterModels, type ModelInfo } from './models.js';
+import { entryFromRow, isUnlocked, registerLibrary, spreadAdult } from './library.js';
+import { chooseLore, type Lorebook } from './lore.js';
+import { aiDice as rollAiDice, applyRollCommand } from './dice.js';
 
 const characterBody = z.object({
   name: z.string().min(1),
@@ -25,10 +28,9 @@ const characterBody = z.object({
   example_dialogue: z.string().default(''),
   voice_id: z.string().nullable().optional(),
   adult: z.boolean().default(false),
+  // Lorebooks that come along whenever this character is in a chat.
+  lorebook_ids: z.array(z.string()).max(20).optional(),
 });
-
-// The app sends this header only while the adult profile is unlocked (Face ID or passcode).
-const isUnlocked = (req: FastifyRequest) => req.headers['x-adult-unlocked'] === '1';
 
 export function buildApp(opts: {
   db: Db;
@@ -61,6 +63,29 @@ export function buildApp(opts: {
   const app = Fastify({ logger: false, bodyLimit: 20 * 1024 * 1024 });
   app.register(cors, { origin: true });
   const auth = requireAuth(db);
+  const library = registerLibrary(app, db, auth);
+
+  // Adds lorebook_ids to character rows.
+  async function withLorebooks<T extends { id: string }>(rows: T[]): Promise<(T & { lorebook_ids: string[] })[]> {
+    if (!rows.length) return [];
+    const links = await db.query<{ character_id: string; lorebook_id: string }>(
+      'SELECT character_id, lorebook_id FROM character_lorebooks WHERE character_id = ANY($1)',
+      [rows.map((r) => r.id)],
+    );
+    return rows.map((r) => ({ ...r, lorebook_ids: links.filter((l) => l.character_id === r.id).map((l) => l.lorebook_id) }));
+  }
+
+  // Saves a character's lorebook links. Returns false if one isn't visible.
+  async function setCharacterLorebooks(req: FastifyRequest, characterId: string, ids: string[] | undefined) {
+    if (ids === undefined) return true;
+    const books = await library.allVisible('lorebooks', [...new Set(ids)], req);
+    if ('bad' in books) return false;
+    await db.query('DELETE FROM character_lorebooks WHERE character_id = $1', [characterId]);
+    for (const b of books.rows) {
+      await db.query('INSERT INTO character_lorebooks (character_id, lorebook_id) VALUES ($1,$2)', [characterId, b.id]);
+    }
+    return true;
+  }
 
   // The web app (built into web/dist) is served from the same address as the API.
   // It uses #/ routes, so only "/" and its static files are needed here.
@@ -246,7 +271,9 @@ export function buildApp(opts: {
 
   // ---- characters (shared library) ----
   app.get('/characters', { preHandler: auth }, async (req) =>
-    db.query('SELECT * FROM characters WHERE ($1::boolean OR adult = false) ORDER BY name', [isUnlocked(req)]),
+    withLorebooks(
+      await db.query<any>('SELECT * FROM characters WHERE ($1::boolean OR adult = false) ORDER BY name', [isUnlocked(req)]),
+    ),
   );
 
   app.post('/characters', { preHandler: auth }, async (req, reply) => {
@@ -259,14 +286,17 @@ export function buildApp(opts: {
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
       [newId(), req.user!.id, c.name, c.description, c.personality, c.scenario, c.first_message, c.example_dialogue, c.voice_id ?? null, c.adult],
     );
-    return reply.code(201).send(rows[0]);
+    if (!(await setCharacterLorebooks(req, (rows[0] as any).id, c.lorebook_ids))) {
+      return reply.code(400).send({ error: 'a chosen lorebook was not found' });
+    }
+    return reply.code(201).send((await withLorebooks(rows as any[]))[0]);
   });
 
   app.get('/characters/:id', { preHandler: auth }, async (req, reply) => {
     const rows = await db.query<any>('SELECT * FROM characters WHERE id = $1', [(req.params as any).id]);
     const c = rows[0];
     if (!c || (c.adult && !isUnlocked(req))) return reply.code(404).send({ error: 'not found' });
-    return c;
+    return (await withLorebooks([c]))[0];
   });
 
   app.put('/characters/:id', { preHandler: auth }, async (req, reply) => {
@@ -283,7 +313,11 @@ export function buildApp(opts: {
        WHERE id=$1 RETURNING *`,
       [(req.params as any).id, c.name, c.description, c.personality, c.scenario, c.first_message, c.example_dialogue, c.voice_id ?? null, c.adult],
     );
-    return rows[0];
+    if (!(await setCharacterLorebooks(req, (req.params as any).id, c.lorebook_ids))) {
+      return reply.code(400).send({ error: 'a chosen lorebook was not found' });
+    }
+    await spreadAdult(db);
+    return (await withLorebooks(rows as any[]))[0];
   });
 
   app.delete('/characters/:id', { preHandler: auth }, async (req, reply) => {
@@ -310,8 +344,9 @@ export function buildApp(opts: {
   // ---- chats ----
   app.get('/chats', { preHandler: auth }, async (req) =>
     db.query(
-      `SELECT c.*, ch.name AS character_name FROM chats c
-       JOIN characters ch ON ch.id = c.character_id
+      `SELECT c.*, ch.name AS character_name, s.name AS scenario_name FROM chats c
+       LEFT JOIN characters ch ON ch.id = c.character_id
+       LEFT JOIN scenarios s ON s.id = c.scenario_id
        WHERE ($1::boolean OR c.adult = false)
        ORDER BY c.updated_at DESC`,
       [isUnlocked(req)],
@@ -320,9 +355,35 @@ export function buildApp(opts: {
 
   app.post('/chats', { preHandler: auth }, async (req, reply) => {
     const body = z
-      .object({ characterId: z.string(), title: z.string().optional(), model: z.string().optional() })
+      .object({
+        characterId: z.string().optional(),
+        scenarioId: z.string().optional(),
+        title: z.string().optional(),
+        model: z.string().optional(),
+      })
+      .refine((b) => !!b.characterId !== !!b.scenarioId)
       .safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+
+    if (body.data.scenarioId) {
+      const sc = await library.visible('scenarios', body.data.scenarioId, req);
+      if (!sc) return reply.code(404).send({ error: 'scenario not found' });
+      if (sc.adult && !(await adultReady())) return reply.code(409).send({ error: NO_ADULT_MODEL });
+      const view = (await library.scenarioView(sc.id))!;
+      const chatId = newId();
+      await db.query(
+        'INSERT INTO chats (id, created_by, character_id, scenario_id, title, model, adult) VALUES ($1,$2,NULL,$3,$4,$5,$6)',
+        [chatId, req.user!.id, sc.id, body.data.title ?? sc.name, body.data.model ?? null, sc.adult],
+      );
+      // The scenario's opening scene, or the only character's first message.
+      let opening = sc.opening.trim();
+      if (!opening && view.character_ids.length === 1) {
+        opening = ((await db.query<any>('SELECT first_message FROM characters WHERE id = $1', [view.character_ids[0]]))[0]?.first_message ?? '').trim();
+      }
+      if (opening) await addMessage(db, { chatId, parentId: null, role: 'assistant', content: opening });
+      return reply.code(201).send((await db.query('SELECT * FROM chats WHERE id = $1', [chatId]))[0]);
+    }
+
     const ch = (await db.query<any>('SELECT * FROM characters WHERE id = $1', [body.data.characterId]))[0];
     if (!ch || (ch.adult && !isUnlocked(req))) return reply.code(404).send({ error: 'character not found' });
     if (ch.adult && !(await adultReady())) return reply.code(409).send({ error: NO_ADULT_MODEL });
@@ -347,8 +408,56 @@ export function buildApp(opts: {
       const sibs = await siblings(db, m.id);
       withBranches.push({ ...m, branch_index: sibs.findIndex((s) => s.id === m.id), branch_count: sibs.length });
     }
-    return { chat, messages: withBranches };
+    const ctx = await chatContext(chat);
+    return {
+      chat,
+      messages: withBranches,
+      // Who's in it (for voices) and the scenario's dice settings (for the 🎲 button).
+      cast: ctx.cast.map((c: any) => ({ id: c.id, name: c.name, voice_id: c.voice_id })),
+      scenario: ctx.scenario ? { id: ctx.scenario.id, name: ctx.scenario.name } : null,
+      rulebook: ctx.rulebook
+        ? { id: ctx.rulebook.id, name: ctx.rulebook.name, player_dice: ctx.rulebook.player_dice, ai_dice: ctx.rulebook.ai_dice }
+        : null,
+    };
   });
+
+  // Everything a chat draws on: its cast, scenario, rulebook and lorebooks.
+  async function chatContext(chat: any) {
+    let cast: any[] = [];
+    let scenario: any = null;
+    let rulebook: any = null;
+    const bookIds = new Set<string>();
+    if (chat.scenario_id) {
+      scenario = (await db.query<any>('SELECT * FROM scenarios WHERE id = $1', [chat.scenario_id]))[0] ?? null;
+      cast = await db.query<any>(
+        `SELECT c.* FROM scenario_characters sc JOIN characters c ON c.id = sc.character_id
+         WHERE sc.scenario_id = $1 ORDER BY sc.position`,
+        [chat.scenario_id],
+      );
+      for (const r of await db.query<any>('SELECT lorebook_id FROM scenario_lorebooks WHERE scenario_id = $1', [chat.scenario_id])) {
+        bookIds.add(r.lorebook_id);
+      }
+      if (scenario?.rulebook_id) {
+        rulebook = (await db.query<any>('SELECT * FROM rulebooks WHERE id = $1', [scenario.rulebook_id]))[0] ?? null;
+      }
+    } else if (chat.character_id) {
+      cast = await db.query<any>('SELECT * FROM characters WHERE id = $1', [chat.character_id]);
+    }
+    if (cast.length) {
+      const links = await db.query<any>('SELECT lorebook_id FROM character_lorebooks WHERE character_id = ANY($1)', [cast.map((c) => c.id)]);
+      links.forEach((l) => bookIds.add(l.lorebook_id));
+    }
+    let books: Lorebook[] = bookIds.size
+      ? await db.query<any>('SELECT * FROM lorebooks WHERE id = ANY($1) ORDER BY name', [[...bookIds]])
+      : [];
+    // A normal chat never draws on anything adult (e.g. an adult lorebook linked to a normal character).
+    if (!chat.adult) {
+      cast = cast.filter((c) => !c.adult);
+      books = books.filter((b: any) => !b.adult);
+      if (rulebook?.adult) rulebook = null;
+    }
+    return { cast, scenario, rulebook, books };
+  }
 
   app.get('/messages/:id/siblings', { preHandler: auth }, async (req, reply) => {
     const msg = (await db.query<any>('SELECT chat_id FROM messages WHERE id = $1', [(req.params as any).id]))[0];
@@ -371,12 +480,29 @@ export function buildApp(opts: {
 
   // Generates the assistant reply to `leafId`, saves it, and either streams (SSE) or returns JSON.
   async function replyTo(req: any, reply: any, chat: any, leafId: string, stream: boolean) {
-    const character = (await db.query<any>('SELECT * FROM characters WHERE id = $1', [chat.character_id]))[0];
+    const ctx = await chatContext(chat);
     const memories = (
       await db.query<{ fact: string }>('SELECT fact FROM memories WHERE chat_id = $1 ORDER BY pinned DESC, created_at', [chat.id])
     ).map((r) => r.fact);
     const path = await pathTo(db, leafId);
-    const messages = buildPrompt({ character, memories, path, playerName: req.user.name });
+
+    // Lore notes whose trigger words appear in the recent messages.
+    const entries = ctx.books.length
+      ? (await db.query<any>('SELECT * FROM lore_entries WHERE lorebook_id = ANY($1)', [ctx.books.map((b) => b.id)])).map(entryFromRow)
+      : [];
+    const lore = chooseLore(ctx.books, entries, path.map((m) => m.content));
+    const dice = ctx.rulebook?.ai_dice ? rollAiDice() : null;
+
+    const messages = buildPrompt({
+      cast: ctx.cast,
+      scenario: ctx.scenario,
+      lore: lore.map((l) => ({ title: l.entry.title, content: l.entry.content })),
+      rulebook: ctx.rulebook,
+      aiDice: dice,
+      memories,
+      path,
+      playerName: req.user.name,
+    });
     // Adult chats always use the adult list; normal chats put their own model (if any) first.
     let models: string[];
     if (chat.adult) {
@@ -399,6 +525,8 @@ export function buildApp(opts: {
         content: text,
         model: result.model,
         usedBackup: result.usedBackup,
+        rolls: dice ? { ai: dice } : undefined,
+        loreUsed: lore.length ? lore.map((l) => ({ title: l.entry.title, reason: l.reason })) : undefined,
       });
 
     let text = '';
@@ -439,7 +567,17 @@ export function buildApp(opts: {
       const p = (await db.query<any>('SELECT chat_id FROM messages WHERE id = $1', [parentId]))[0];
       if (!p || p.chat_id !== chat.id) return reply.code(404).send({ error: 'parent not in chat' });
     }
-    const userMsg = await addMessage(db, { chatId: chat.id, parentId, role: 'user', authorId: req.user!.id, content: body.data.content });
+    // "/roll 1d20+3 …": the server rolls and writes the result into your message.
+    const rolled = applyRollCommand(body.data.content);
+    if (rolled && 'error' in rolled) return reply.code(400).send({ error: rolled.error });
+    const userMsg = await addMessage(db, {
+      chatId: chat.id,
+      parentId,
+      role: 'user',
+      authorId: req.user!.id,
+      content: rolled ? rolled.content : body.data.content,
+      rolls: rolled ? { player: rolled.roll } : undefined,
+    });
     return replyTo(req, reply, chat, userMsg.id, body.data.stream);
   });
 

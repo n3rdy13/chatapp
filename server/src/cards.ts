@@ -1,3 +1,5 @@
+import { normalizeLorebook, type ImportedLorebook } from './lore.js';
+
 // Import for the common community character-card formats:
 //   - plain JSON (V1 flat fields, or V2/V3 { spec, data: {...} })
 //   - PNG with the card JSON, base64-encoded, in a tEXt chunk named "chara" (V2) or "ccv3" (V3)
@@ -54,12 +56,28 @@ export function normalizeCard(raw: any): CharacterFields {
   };
 }
 
-export function parseCard(file: Buffer): CharacterFields {
+// Reads the raw card JSON from a PNG or JSON file.
+export function readCardJson(file: Buffer): any {
   if (file.subarray(0, 8).equals(PNG_SIGNATURE)) {
     const chunks = readPngTextChunks(file);
     const b64 = chunks.get('ccv3') ?? chunks.get('chara');
     if (!b64) throw new Error('PNG has no character card data');
-    return normalizeCard(JSON.parse(Buffer.from(b64, 'base64').toString('utf8')));
+    return JSON.parse(Buffer.from(b64, 'base64').toString('utf8'));
   }
-  return normalizeCard(JSON.parse(file.toString('utf8')));
+  return JSON.parse(file.toString('utf8'));
+}
+
+// The character, plus its built-in lorebook if the card has one.
+export function parseCard(file: Buffer): CharacterFields & { lorebook?: ImportedLorebook } {
+  const raw = readCardJson(file);
+  const fields = normalizeCard(raw);
+  const book = raw?.data?.character_book ?? raw?.character_book;
+  if (book) {
+    try {
+      return { ...fields, lorebook: normalizeLorebook(book, `${fields.name}'s lorebook`) };
+    } catch {
+      // an empty or broken book: import the character anyway
+    }
+  }
+  return fields;
 }

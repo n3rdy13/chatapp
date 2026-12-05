@@ -3,6 +3,13 @@ import type {
   Chat,
   ChatDetail,
   ImportedCard,
+  LoreEntry,
+  Lorebook,
+  LorebookDraft,
+  Rulebook,
+  RulebookDraft,
+  Scenario,
+  ScenarioDraft,
   Me,
   AppSettings,
   Memory,
@@ -87,6 +94,34 @@ class Api {
   // ---- chats ----
   chats = () => this.json<Chat[]>('GET', '/chats');
   createChat = (characterId: string) => this.json<Chat>('POST', '/chats', { characterId });
+  startScenario = (scenarioId: string) => this.json<Chat>('POST', '/chats', { scenarioId });
+
+  // ---- lorebooks ----
+  lorebooks = () => this.json<Lorebook[]>('GET', '/lorebooks');
+  lorebook = (id: string) => this.json<Lorebook>('GET', `/lorebooks/${id}`);
+  createLorebook = (d: LorebookDraft) => this.json<Lorebook>('POST', '/lorebooks', d);
+  updateLorebook = (id: string, d: Omit<LorebookDraft, 'entries'>) => {
+    const { name, description, scan_depth, budget, adult } = d;
+    return this.json<Lorebook>('PUT', `/lorebooks/${id}`, { name, description, scan_depth, budget, adult });
+  };
+  deleteLorebook = (id: string) => this.json<void>('DELETE', `/lorebooks/${id}`);
+  addEntry = (bookId: string, e: LoreEntry) => this.json<LoreEntry>('POST', `/lorebooks/${bookId}/entries`, stripId(e));
+  updateEntry = (id: string, e: LoreEntry) => this.json<LoreEntry>('PUT', `/lore-entries/${id}`, stripId(e));
+  deleteEntry = (id: string) => this.json<void>('DELETE', `/lore-entries/${id}`);
+  importLorebook = (fileBase64: string, fileName: string) =>
+    this.json<LorebookDraft>('POST', '/lorebooks/import', { fileBase64, fileName });
+
+  // ---- rulebooks ----
+  rulebooks = () => this.json<Rulebook[]>('GET', '/rulebooks');
+  createRulebook = (d: RulebookDraft) => this.json<Rulebook>('POST', '/rulebooks', d);
+  updateRulebook = (id: string, d: RulebookDraft) => this.json<Rulebook>('PUT', `/rulebooks/${id}`, d);
+  deleteRulebook = (id: string) => this.json<void>('DELETE', `/rulebooks/${id}`);
+
+  // ---- scenarios ----
+  scenarios = () => this.json<Scenario[]>('GET', '/scenarios');
+  createScenario = (d: ScenarioDraft) => this.json<Scenario>('POST', '/scenarios', d);
+  updateScenario = (id: string, d: ScenarioDraft) => this.json<Scenario>('PUT', `/scenarios/${id}`, d);
+  deleteScenario = (id: string) => this.json<void>('DELETE', `/scenarios/${id}`);
   chatDetail = (id: string) => this.json<ChatDetail>('GET', `/chats/${id}`);
   siblings = (messageId: string) => this.json<Message[]>('GET', `/messages/${messageId}/siblings`);
   setBranch = (chatId: string, messageId: string) =>
@@ -160,6 +195,15 @@ class Api {
     throw new ApiError('The reply ended early.', 0);
   }
 }
+
+const stripId = ({ title, keys, content, always_on, enabled, priority }: LoreEntry) => ({
+  title,
+  keys,
+  content,
+  always_on,
+  enabled,
+  priority,
+});
 
 export const api = new Api();
 

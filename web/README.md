@@ -5,7 +5,13 @@ The app you use in the browser. It talks to the server in `../server`, which als
 ## What's in this version
 
 - Sign in, or create one of the two accounts with the server's setup key
-- Characters: create, edit, delete, and import PNG/JSON character cards
+- Library tab with four sections:
+  - Characters: create, edit, delete, and import PNG/JSON character cards (a card's built-in lorebook is saved too)
+  - Scenarios: a premise, an opening scene, any number of characters, lorebooks and a rulebook. The AI narrates and plays everyone but you
+  - Lorebooks: notes about your world that reach the AI only when their trigger words come up (whole words, any case). Import SillyTavern World Info files. Link them to characters or scenarios
+  - Rulebooks: written rules, plus dice. You roll with the 🎲 button (or type `/roll 1d20+3 …`) and the server does the rolling. The AI can be given server-rolled dice each reply too
+- Under each reply: which lore notes were used and why, and the AI's dice
+- Format buttons above the message box: *Action*, "Speech", ((out of character)) and 🎲 Dice. Select words first to wrap them
 - Chats with streaming replies, try again, edit an earlier message, and a version switcher on every branch
 - Settings: add your OpenRouter key and choose models (with backups that take over if one fails) right in the app
 - Memory: facts per chat the story should always remember (pin the important ones)
@@ -14,7 +20,7 @@ The app you use in the browser. It talks to the server in `../server`, which als
 - Per-character voices and a narrator voice: the device's own voices, or online voices from ElevenLabs and Venice (add a key in Settings › Voices). Online voices play a few sentences at a time so they start quickly, and fall back to a device voice if the service fails
 - Adult profile: hidden until you unlock with Face ID (via a passkey on the device) or, where that isn't available, your account password. It locks again when you leave the app or switch tabs, and the screen is blanked in the app switcher.
 
-Not yet: hands-free voice mode, scenarios, lore books, rulebooks, shared live play, images, comics, video.
+Not yet: the Story Assistant, pictures, video, hands-free voice mode, shared live play.
 
 ## Develop
 

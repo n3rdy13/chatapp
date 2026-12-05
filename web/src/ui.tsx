@@ -295,14 +295,18 @@ export function PasswordPrompt() {
   );
 }
 
-// Renders roleplay text: *actions* in italics, line breaks kept.
+// Renders roleplay text: *actions* in italics, **bold**, ((out of character)) dimmed,
+// line breaks kept.
 export function StoryText({ text }: { text: string }) {
-  const parts = text.split(/(\*[^*\n]+\*)/g);
+  const parts = text.split(/(\*\*[^*\n]+\*\*|\*[^*\n]+\*|\(\([^\n]*?\)\))/g);
   return (
     <>
-      {parts.map((p, i) =>
-        p.length > 2 && p.startsWith('*') && p.endsWith('*') ? <em key={i}>{p.slice(1, -1)}</em> : p,
-      )}
+      {parts.map((p, i) => {
+        if (p.length > 4 && p.startsWith('**') && p.endsWith('**')) return <strong key={i}>{p.slice(2, -2)}</strong>;
+        if (p.length > 2 && p.startsWith('*') && p.endsWith('*')) return <em key={i}>{p.slice(1, -1)}</em>;
+        if (p.length > 4 && p.startsWith('((') && p.endsWith('))')) return <span key={i} className="ooc">{p}</span>;
+        return p;
+      })}
     </>
   );
 }

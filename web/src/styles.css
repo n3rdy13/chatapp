@@ -963,3 +963,245 @@ button.row:hover:not(:disabled) {
 .group .footnote.top {
   margin: 0 4px;
 }
+
+/* ---------- library ---------- */
+
+.segments {
+  display: flex;
+  gap: 4px;
+  padding: 8px 12px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  max-width: 760px;
+  margin: 0 auto;
+  width: 100%;
+}
+.segments::-webkit-scrollbar {
+  display: none;
+}
+.segments a,
+.segments button {
+  flex: 1 0 auto;
+  text-align: center;
+  padding: 7px 12px;
+  border-radius: 999px;
+  border: 0;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.segments a.current,
+.segments button.current {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.segments.in-sheet {
+  padding: 0 0 12px;
+}
+
+.checklist {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  max-height: 260px;
+  overflow-y: auto;
+}
+.checklist li + li {
+  border-top: 1px solid var(--line);
+}
+.checklist label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+}
+.checklist input {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--accent);
+  flex-shrink: 0;
+}
+.checklist-sub {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+}
+.checklist .order {
+  min-width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+}
+
+.entries-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 6px;
+}
+.entries-head h3 {
+  margin: 0;
+  font-size: 17px;
+}
+.entries {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.entry {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.entry.off {
+  opacity: 0.6;
+}
+.entry-summary {
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: none;
+  color: inherit;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.entry-edit {
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* ---------- chat: formatting and dice ---------- */
+
+.format-bar {
+  max-width: 736px;
+  margin: 0 auto 6px;
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.format-bar::-webkit-scrollbar {
+  display: none;
+}
+.format-bar button {
+  flex-shrink: 0;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 13px;
+  font-family: var(--story-font);
+}
+.format-bar button:active {
+  background: var(--accent-soft);
+}
+.roll-asks {
+  max-width: 736px;
+  margin: 0 auto 6px;
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ooc {
+  color: var(--muted);
+  font-family: var(--ui-font);
+  font-size: 0.9em;
+}
+
+.msg-extras {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+.msg-note.as-link {
+  border: 0;
+  background: none;
+  padding: 0;
+  text-decoration: underline dotted;
+  cursor: pointer;
+}
+.lore-used {
+  margin: 4px 4px 0;
+  padding: 8px 12px 8px 26px;
+  font-size: 13px;
+  background: var(--surface-2);
+  border-radius: 10px;
+}
+
+.dice-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+.dice {
+  padding: 14px 0;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 700;
+  font-size: 16px;
+}
+.dice.current {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+.dice-steppers {
+  justify-content: space-between;
+}
+.stepper {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.stepper > div {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.stepper button {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 0;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 20px;
+  font-weight: 700;
+}
+.stepper output {
+  min-width: 40px;
+  text-align: center;
+  font-size: 18px;
+  color: var(--ink);
+}
+.dice-expr {
+  text-align: center;
+  font-size: 32px;
+  font-weight: 700;
+  font-family: var(--story-font);
+}

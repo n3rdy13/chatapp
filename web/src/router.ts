@@ -1,16 +1,24 @@
 import { useEffect, useState } from 'react';
 
+export type LibrarySection = 'characters' | 'scenarios' | 'lorebooks' | 'rulebooks';
+const sections: LibrarySection[] = ['characters', 'scenarios', 'lorebooks', 'rulebooks'];
+
 // Routes live after the # (e.g. #/chats/abc), so the server only ever serves "/".
 export type Route =
   | { name: 'chats' }
   | { name: 'chat'; id: string }
-  | { name: 'characters' }
+  | { name: 'library'; section: LibrarySection }
   | { name: 'settings' };
 
 function parse(hash: string): Route {
   const parts = hash.replace(/^#\/?/, '').split('/').filter(Boolean);
   if (parts[0] === 'chats' && parts[1]) return { name: 'chat', id: decodeURIComponent(parts[1]) };
-  if (parts[0] === 'characters') return { name: 'characters' };
+  // #/characters is the old address of the Library tab.
+  if (parts[0] === 'characters') return { name: 'library', section: 'characters' };
+  if (parts[0] === 'library') {
+    const section = sections.find((s) => s === parts[1]) ?? 'characters';
+    return { name: 'library', section };
+  }
   if (parts[0] === 'settings') return { name: 'settings' };
   return { name: 'chats' };
 }

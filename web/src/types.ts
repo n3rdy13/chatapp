@@ -16,6 +16,7 @@ export interface StoryCharacter {
   example_dialogue: string;
   voice_id: string | null;
   adult: boolean;
+  lorebook_ids: string[];
 }
 
 export type CharacterDraft = Omit<StoryCharacter, 'id'>;
@@ -29,18 +30,21 @@ export const emptyDraft = (): CharacterDraft => ({
   example_dialogue: '',
   voice_id: null,
   adult: false,
+  lorebook_ids: [],
 });
 
 export type ImportedCard = Pick<
   StoryCharacter,
   'name' | 'description' | 'personality' | 'scenario' | 'first_message' | 'example_dialogue'
->;
+> & { lorebook?: LorebookDraft };
 
 export interface Chat {
   id: string;
   title: string;
-  character_id: string;
-  character_name?: string;
+  character_id: string | null;
+  character_name?: string | null;
+  scenario_id?: string | null;
+  scenario_name?: string | null;
   adult: boolean;
   active_leaf: string | null;
   updated_at?: string;
@@ -55,12 +59,90 @@ export interface Message {
   branch_count?: number;
   model?: string | null;
   used_backup?: boolean;
+  rolls?: { player?: Roll; ai?: { d20: number[]; d100: number } } | null;
+  lore_used?: { title: string; reason: string }[] | null;
+}
+
+export interface Roll {
+  expr: string;
+  dice: { sides: number; results: number[] }[];
+  modifier: number;
+  total: number;
 }
 
 export interface ChatDetail {
   chat: Chat;
   messages: Message[];
+  cast: { id: string; name: string; voice_id: string | null }[];
+  scenario: { id: string; name: string } | null;
+  rulebook: { id: string; name: string; player_dice: boolean; ai_dice: boolean } | null;
 }
+
+// ---- library: lorebooks, rulebooks, scenarios ----
+
+export interface LoreEntry {
+  id?: string; // missing until saved
+  title: string;
+  keys: string[];
+  content: string;
+  always_on: boolean;
+  enabled: boolean;
+  priority: number;
+}
+
+export interface Lorebook {
+  id: string;
+  name: string;
+  description: string;
+  scan_depth: number;
+  budget: number;
+  adult: boolean;
+  entry_count?: number;
+  entries?: LoreEntry[];
+}
+
+export type LorebookDraft = Omit<Lorebook, 'id' | 'entry_count' | 'entries' | 'adult'> & {
+  adult?: boolean;
+  entries: LoreEntry[];
+};
+
+export const emptyEntry = (): LoreEntry => ({ title: '', keys: [], content: '', always_on: false, enabled: true, priority: 0 });
+export const emptyLorebook = (): LorebookDraft => ({ name: '', description: '', scan_depth: 4, budget: 4000, adult: false, entries: [] });
+
+export interface Rulebook {
+  id: string;
+  name: string;
+  rules: string;
+  player_dice: boolean;
+  ai_dice: boolean;
+  adult: boolean;
+}
+export type RulebookDraft = Omit<Rulebook, 'id'>;
+export const emptyRulebook = (): RulebookDraft => ({ name: '', rules: '', player_dice: true, ai_dice: false, adult: false });
+
+export interface Scenario {
+  id: string;
+  name: string;
+  premise: string;
+  opening: string;
+  rulebook_id: string | null;
+  adult: boolean;
+  character_ids: string[];
+  characters: { id: string; name: string }[];
+  lorebook_ids: string[];
+  lorebooks: { id: string; name: string }[];
+  rulebook: { id: string; name: string } | null;
+}
+export type ScenarioDraft = Pick<Scenario, 'name' | 'premise' | 'opening' | 'rulebook_id' | 'adult' | 'character_ids' | 'lorebook_ids'>;
+export const emptyScenario = (): ScenarioDraft => ({
+  name: '',
+  premise: '',
+  opening: '',
+  rulebook_id: null,
+  adult: false,
+  character_ids: [],
+  lorebook_ids: [],
+});
 
 export interface Memory {
   id: string;

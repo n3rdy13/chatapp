@@ -11,7 +11,20 @@ export interface Message {
   created_at: string;
   model?: string | null;
   used_backup?: boolean;
+  rolls?: any; // dice rolled for this message: { player?: Roll, ai?: { d20, d100 } }
+  lore_used?: { title: string; reason: string }[] | null;
 }
+
+// rolls and lore_used are stored as JSON text.
+const json = (v: unknown) => {
+  if (typeof v !== 'string') return v ?? null;
+  try {
+    return JSON.parse(v);
+  } catch {
+    return null;
+  }
+};
+const decode = (m: any): Message => ({ ...m, rolls: json(m.rolls), lore_used: json(m.lore_used) });
 
 export async function addMessage(
   db: Db,
@@ -23,16 +36,29 @@ export async function addMessage(
     content: string;
     model?: string | null;
     usedBackup?: boolean;
+    rolls?: unknown;
+    loreUsed?: unknown;
   },
 ): Promise<Message> {
   const id = newId();
   const rows = await db.query<Message>(
-    `INSERT INTO messages (id, chat_id, parent_id, role, author_id, content, model, used_backup)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
-    [id, m.chatId, m.parentId, m.role, m.authorId ?? null, m.content, m.model ?? null, m.usedBackup ?? false],
+    `INSERT INTO messages (id, chat_id, parent_id, role, author_id, content, model, used_backup, rolls, lore_used)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+    [
+      id,
+      m.chatId,
+      m.parentId,
+      m.role,
+      m.authorId ?? null,
+      m.content,
+      m.model ?? null,
+      m.usedBackup ?? false,
+      m.rolls === undefined ? null : JSON.stringify(m.rolls),
+      m.loreUsed === undefined ? null : JSON.stringify(m.loreUsed),
+    ],
   );
   await db.query('UPDATE chats SET active_leaf = $1, updated_at = now() WHERE id = $2', [id, m.chatId]);
-  return rows[0];
+  return decode(rows[0]);
 }
 
 // The conversation the player is currently reading: root -> ... -> leaf.
@@ -44,23 +70,24 @@ export async function pathTo(db: Db, leafId: string | null): Promise<Message[]> 
        UNION ALL
        SELECT m.*, p.depth + 1 FROM messages m JOIN path p ON m.id = p.parent_id
      )
-     SELECT id, chat_id, parent_id, role, author_id, content, created_at, model, used_backup
+     SELECT id, chat_id, parent_id, role, author_id, content, created_at, model, used_backup, rolls, lore_used
      FROM path ORDER BY depth DESC`,
     [leafId],
   );
-  return rows;
+  return rows.map(decode);
 }
 
 // Alternatives to a message: everything sharing its parent, oldest first.
 export async function siblings(db: Db, messageId: string): Promise<Message[]> {
   const me = (await db.query<Message>('SELECT * FROM messages WHERE id = $1', [messageId]))[0];
   if (!me) return [];
-  return db.query<Message>(
+  const rows = await db.query<Message>(
     `SELECT * FROM messages
      WHERE chat_id = $1 AND parent_id IS NOT DISTINCT FROM $2
      ORDER BY created_at, id`,
     [me.chat_id, me.parent_id],
   );
+  return rows.map(decode);
 }
 
 // Walk down from a message to the newest leaf so switching branches lands on the end of that branch.

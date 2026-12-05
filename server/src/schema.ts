@@ -78,4 +78,83 @@ CREATE TABLE IF NOT EXISTS settings (
 -- Which model wrote each reply, and whether it was a backup.
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS model TEXT;
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS used_backup BOOLEAN NOT NULL DEFAULT false;
+
+-- ---- Library: lorebooks, rulebooks, scenarios (shared by both users) ----
+
+CREATE TABLE IF NOT EXISTS lorebooks (
+  id          TEXT PRIMARY KEY,
+  created_by  TEXT NOT NULL REFERENCES users(id),
+  name        TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  scan_depth  INTEGER NOT NULL DEFAULT 4,
+  budget      INTEGER NOT NULL DEFAULT 4000,
+  adult       BOOLEAN NOT NULL DEFAULT false,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- keys is a JSON array of trigger words.
+CREATE TABLE IF NOT EXISTS lore_entries (
+  id          TEXT PRIMARY KEY,
+  lorebook_id TEXT NOT NULL REFERENCES lorebooks(id) ON DELETE CASCADE,
+  title       TEXT NOT NULL DEFAULT '',
+  keys        TEXT NOT NULL DEFAULT '[]',
+  content     TEXT NOT NULL DEFAULT '',
+  always_on   BOOLEAN NOT NULL DEFAULT false,
+  enabled     BOOLEAN NOT NULL DEFAULT true,
+  priority    INTEGER NOT NULL DEFAULT 0,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS lore_entries_book_idx ON lore_entries(lorebook_id);
+
+CREATE TABLE IF NOT EXISTS rulebooks (
+  id          TEXT PRIMARY KEY,
+  created_by  TEXT NOT NULL REFERENCES users(id),
+  name        TEXT NOT NULL,
+  rules       TEXT NOT NULL DEFAULT '',
+  player_dice BOOLEAN NOT NULL DEFAULT true,
+  ai_dice     BOOLEAN NOT NULL DEFAULT false,
+  adult       BOOLEAN NOT NULL DEFAULT false,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS scenarios (
+  id          TEXT PRIMARY KEY,
+  created_by  TEXT NOT NULL REFERENCES users(id),
+  name        TEXT NOT NULL,
+  premise     TEXT NOT NULL DEFAULT '',
+  opening     TEXT NOT NULL DEFAULT '',
+  rulebook_id TEXT REFERENCES rulebooks(id) ON DELETE SET NULL,
+  adult       BOOLEAN NOT NULL DEFAULT false,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS scenario_characters (
+  scenario_id  TEXT NOT NULL REFERENCES scenarios(id) ON DELETE CASCADE,
+  character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+  position     INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (scenario_id, character_id)
+);
+
+CREATE TABLE IF NOT EXISTS scenario_lorebooks (
+  scenario_id TEXT NOT NULL REFERENCES scenarios(id) ON DELETE CASCADE,
+  lorebook_id TEXT NOT NULL REFERENCES lorebooks(id) ON DELETE CASCADE,
+  PRIMARY KEY (scenario_id, lorebook_id)
+);
+
+CREATE TABLE IF NOT EXISTS character_lorebooks (
+  character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+  lorebook_id  TEXT NOT NULL REFERENCES lorebooks(id) ON DELETE CASCADE,
+  PRIMARY KEY (character_id, lorebook_id)
+);
+
+-- A chat starts from either a character or a scenario.
+ALTER TABLE chats ADD COLUMN IF NOT EXISTS scenario_id TEXT REFERENCES scenarios(id);
+ALTER TABLE chats ALTER COLUMN character_id DROP NOT NULL;
+
+-- Dice rolled for a message (yours, or the AI's dice) and the lore notes used for a reply.
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS rolls TEXT;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS lore_used TEXT;
 `;

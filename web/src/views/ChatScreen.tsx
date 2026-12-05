@@ -3,7 +3,7 @@ import { api, ApiError, errorText } from '../api';
 import { go } from '../router';
 import { useApp } from '../state';
 import { settings, speaker, speechSupported, useSpeakingId, useSpeechError } from '../speech';
-import type { Chat, Memory, Message, StoryCharacter } from '../types';
+import type { Chat, ChatDetail, Memory, Message } from '../types';
 import { AdultBadge, ErrorBanner, Header, Icon, IconButton, Sheet, StoryText } from '../ui';
 
 const STREAMING = 'streaming';
@@ -15,7 +15,9 @@ export function ChatScreen({ id }: { id: string }) {
   const speakingId = useSpeakingId();
   const speechError = useSpeechError();
   const [chat, setChat] = useState<Chat | null>(null);
-  const [character, setCharacter] = useState<StoryCharacter | null>(null);
+  const [cast, setCast] = useState<ChatDetail['cast']>([]);
+  const [rulebook, setRulebook] = useState<ChatDetail['rulebook']>(null);
+  const [showDice, setShowDice] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
   const [missing, setMissing] = useState(false);
   const [input, setInput] = useState('');
@@ -29,9 +31,15 @@ export function ChatScreen({ id }: { id: string }) {
   const stickToBottom = useRef(true);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const abort = useRef<AbortController | null>(null);
+  // Replies are read in the character's voice when there's one character; otherwise the narrator's.
+  const voiceId = cast.length === 1 ? cast[0].voice_id : null;
   // Read inside async callbacks, so keep the latest values in refs too.
-  const characterRef = useRef(character);
-  characterRef.current = character;
+  const voiceRef = useRef(voiceId);
+  voiceRef.current = voiceId;
+  // Where the cursor was in the text box, so the format buttons work even after it loses focus.
+  const lastSelection = useRef({ start: 0, end: 0 });
+  // Where to put the cursor once the text box shows new text from a button.
+  const pendingCursor = useRef<number | null>(null);
   const autoReadRef = useRef(autoRead);
   autoReadRef.current = autoRead;
 
@@ -40,6 +48,8 @@ export function ChatScreen({ id }: { id: string }) {
     const detail = await api.chatDetail(id);
     setChat(detail.chat);
     setMessages(detail.messages);
+    setCast(detail.cast);
+    setRulebook(detail.rulebook);
     return detail.messages;
   }, [id]);
 
@@ -58,7 +68,8 @@ export function ChatScreen({ id }: { id: string }) {
         if (!live) return;
         setChat(detail.chat);
         setMessages(detail.messages);
-        setCharacter(await api.character(detail.chat.character_id));
+        setCast(detail.cast);
+        setRulebook(detail.rulebook);
       } catch (e) {
         if (!live) return;
         if (e instanceof ApiError && e.status === 404) setMissing(true);
@@ -95,6 +106,11 @@ export function ChatScreen({ id }: { id: string }) {
   useLayoutEffect(() => {
     const el = textarea.current;
     if (!el) return;
+    if (pendingCursor.current !== null) {
+      el.focus();
+      el.setSelectionRange(pendingCursor.current, pendingCursor.current);
+      pendingCursor.current = null;
+    }
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
   }, [input]);
@@ -106,7 +122,7 @@ export function ChatScreen({ id }: { id: string }) {
   const readLastReplyIfWanted = (ms: Message[]) => {
     const last = ms[ms.length - 1];
     if (autoReadRef.current && last?.role === 'assistant') {
-      speaker.speak(last.content, last.id, characterRef.current?.voice_id);
+      speaker.speak(last.content, last.id, voiceRef.current);
     }
   };
 
@@ -126,8 +142,8 @@ export function ChatScreen({ id }: { id: string }) {
     }
   };
 
-  const send = async () => {
-    const text = input.trim();
+  const send = async (override?: string) => {
+    const text = (override ?? input).trim();
     if (!text || sending) return;
     const editing = editingFrom;
     setInput('');
@@ -183,7 +199,7 @@ export function ChatScreen({ id }: { id: string }) {
   // ---- reading aloud ----
   const toggleSpeak = (m: Message) => {
     if (speakingId === m.id) speaker.stop();
-    else speaker.speak(m.content, m.id, m.role === 'assistant' ? character?.voice_id : null);
+    else speaker.speak(m.content, m.id, m.role === 'assistant' ? voiceId : null);
   };
 
   const toggleAutoRead = () => {
@@ -193,6 +209,49 @@ export function ChatScreen({ id }: { id: string }) {
     if (next) speaker.prime();
     else speaker.stop();
   };
+
+  // ---- format buttons ----
+  const rememberSelection = () => {
+    const el = textarea.current;
+    if (el) lastSelection.current = { start: el.selectionStart, end: el.selectionEnd };
+  };
+
+  // Wraps the selected words (or puts an empty pair at the cursor) in e.g. *…*.
+  const wrap = (open: string, close: string) => {
+    const el = textarea.current;
+    const value = input;
+    let { start, end } = lastSelection.current;
+    if (start > value.length || end > value.length) start = end = value.length;
+    const selected = value.slice(start, end);
+    const before = value.slice(0, start);
+    const space = before && !/\s$/.test(before) ? ' ' : '';
+    const next = before + space + open + selected + close + value.slice(end);
+    const cursor = start + space.length + open.length + selected.length + (selected ? close.length : 0);
+    lastSelection.current = { start: cursor, end: cursor };
+    pendingCursor.current = cursor;
+    setInput(next);
+    if (next === input) el?.focus();
+  };
+
+  // Puts "/roll 1d20 " at the start of your message (replacing any earlier roll).
+  const pickDice = (expr: string, sendNow = false) => {
+    const rest = input.replace(/^\/r(?:oll)?\s+\S+\s*/i, '');
+    const next = `/roll ${expr} ${rest}`;
+    setShowDice(false);
+    if (sendNow) {
+      void send(next);
+      return;
+    }
+    lastSelection.current = { start: next.length, end: next.length };
+    pendingCursor.current = next.length;
+    setInput(next);
+  };
+
+  // Dice the AI just asked for ("Roll 1d20 for Stealth"), offered as one-tap buttons.
+  const last = messages[messages.length - 1];
+  const asked =
+    rulebook?.player_dice && last?.role === 'assistant' && last.id !== STREAMING ? diceIn(last.content) : [];
+  const pendingRoll = /^\/r(?:oll)?\s+(\S+)/i.exec(input)?.[1];
 
   if (missing) {
     return (
@@ -251,7 +310,7 @@ export function ChatScreen({ id }: { id: string }) {
         </div>
       </div>
 
-      <SelectionBar voiceId={character?.voice_id ?? null} />
+      <SelectionBar voiceId={voiceId} />
 
       <form
         className="composer"
@@ -275,13 +334,52 @@ export function ChatScreen({ id }: { id: string }) {
             </button>
           </div>
         )}
+        {asked.length > 0 && !pendingRoll && (
+          <div className="roll-asks">
+            {asked.map((d) => (
+              <button key={d} type="button" className="pill" onMouseDown={(e) => e.preventDefault()} onClick={() => pickDice(d)}>
+                🎲 Roll {d}
+              </button>
+            ))}
+          </div>
+        )}
+        {pendingRoll && (
+          <div className="composer-note">
+            <span>🎲 The server will roll {pendingRoll} when you send.</span>
+          </div>
+        )}
+        <div className="format-bar" role="toolbar" aria-label="Formatting">
+          <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => wrap('*', '*')} title="Action: wraps in *asterisks*">
+            <em>*Action*</em>
+          </button>
+          <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => wrap('"', '"')} title="Speech: wraps in quotes">
+            "Speech"
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => wrap('((', '))')}
+            title="Out of character: a note to the AI, not part of the story"
+          >
+            ((OOC))
+          </button>
+          <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => setShowDice(true)} title="Roll dice">
+            🎲 Dice
+          </button>
+        </div>
         <div className="composer-row">
           <textarea
             ref={textarea}
+            onSelect={rememberSelection}
+            onKeyUp={rememberSelection}
+            onClick={rememberSelection}
             rows={1}
             placeholder="Say something…"
             value={input}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={(e) => {
+              setInput(e.target.value);
+              lastSelection.current = { start: e.target.selectionStart, end: e.target.selectionEnd };
+            }}
             onKeyDown={(e) => {
               // On a keyboard, Enter sends and Shift+Enter adds a line. On a phone, use the button.
               if (e.key === 'Enter' && !e.shiftKey && !touch && !e.nativeEvent.isComposing) {
@@ -297,6 +395,7 @@ export function ChatScreen({ id }: { id: string }) {
       </form>
 
       {showMemory && <MemorySheet chatId={id} onClose={() => setShowMemory(false)} />}
+      {showDice && <DiceSheet onClose={() => setShowDice(false)} onUse={pickDice} hasText={!!input.trim()} />}
     </div>
   );
 }
@@ -327,6 +426,7 @@ function MessageBubble({
       <div className="bubble" data-selectable="true">
         {message.content ? <StoryText text={message.content} /> : <span className="typing" aria-label="Writing">•••</span>}
       </div>
+      {!local && <MessageExtras message={message} />}
       {!local && message.used_backup && (
         <div className="msg-note">Answered by a backup model{message.model ? ` · ${message.model.split('/').pop()}` : ''}</div>
       )}
@@ -487,5 +587,127 @@ function MemoryRow({
       />
       <IconButton icon="trash" label="Delete" onClick={onDelete} size={18} />
     </li>
+  );
+}
+
+// Finds dice like "1d20" or "2d6+1" in a message (at most 3, no repeats).
+export function diceIn(text: string): string[] {
+  const found = new Set<string>();
+  for (const m of text.matchAll(/\b(\d{0,2}d(?:4|6|8|10|12|20|100))(\s*[+-]\s*\d{1,2})?\b/gi)) {
+    const expr = (m[1] + (m[2] ?? '')).replace(/\s+/g, '').toLowerCase();
+    found.add(expr.startsWith('d') ? `1${expr}` : expr);
+    if (found.size === 3) break;
+  }
+  return [...found];
+}
+
+// Under a reply: the dice the server rolled for the AI, and which lore notes it was given.
+function MessageExtras({ message }: { message: Message }) {
+  const [showLore, setShowLore] = useState(false);
+  const ai = message.rolls?.ai;
+  const lore = message.lore_used ?? [];
+  if (!ai && !lore.length) return null;
+  return (
+    <div className="msg-extras">
+      {ai && (
+        <div className="msg-note">
+          🎲 AI dice: d20 {ai.d20.join(', ')} · d100 {ai.d100}
+        </div>
+      )}
+      {lore.length > 0 && (
+        <>
+          <button type="button" className="msg-note as-link" onClick={() => setShowLore((v) => !v)} aria-expanded={showLore}>
+            📖 {lore.length} lore {lore.length === 1 ? 'note' : 'notes'} used
+          </button>
+          {showLore && (
+            <ul className="lore-used">
+              {lore.map((l, i) => (
+                <li key={i}>
+                  <strong>{l.title}</strong> <span className="muted">· {l.reason === 'always on' ? 'always on' : `“${l.reason}” came up`}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+const DICE = [4, 6, 8, 10, 12, 20, 100];
+
+function DiceSheet({
+  onClose,
+  onUse,
+  hasText,
+}: {
+  onClose: () => void;
+  onUse: (expr: string, sendNow?: boolean) => void;
+  hasText: boolean;
+}) {
+  const [count, setCount] = useState(1);
+  const [sides, setSides] = useState(20);
+  const [mod, setMod] = useState(0);
+  const expr = `${count}d${sides}${mod ? (mod > 0 ? `+${mod}` : mod) : ''}`;
+  return (
+    <Sheet title="Roll dice" onClose={onClose}>
+      <div className="form">
+        <div className="dice-grid">
+          {DICE.map((d) => (
+            <button key={d} type="button" className={`dice${d === sides ? ' current' : ''}`} onClick={() => setSides(d)}>
+              d{d}
+            </button>
+          ))}
+        </div>
+        <div className="inline dice-steppers">
+          <Stepper label="How many" value={count} min={1} max={20} onChange={setCount} />
+          <Stepper label="Add" value={mod} min={-20} max={20} onChange={setMod} signed />
+        </div>
+        <div className="dice-expr" aria-live="polite">
+          {expr}
+        </div>
+        <button type="button" className="primary" onClick={() => onUse(expr, true)}>
+          🎲 Roll {expr} now{hasText ? ' with my message' : ''}
+        </button>
+        <button type="button" className="secondary" onClick={() => onUse(expr)}>
+          Add to my message first
+        </button>
+        <p className="hint">
+          The server rolls the dice when you send, and the result is added to your message for the story to use. You can also
+          type it yourself: <code>/roll 1d20+3 I try to pick the lock</code>
+        </p>
+      </div>
+    </Sheet>
+  );
+}
+
+function Stepper({
+  label,
+  value,
+  min,
+  max,
+  onChange,
+  signed,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  onChange: (v: number) => void;
+  signed?: boolean;
+}) {
+  return (
+    <div className="stepper">
+      <span>{label}</span>
+      <div>
+        <button type="button" aria-label={`${label}: less`} disabled={value <= min} onClick={() => onChange(value - 1)}>
+          −
+        </button>
+        <output>{signed && value > 0 ? `+${value}` : value}</output>
+        <button type="button" aria-label={`${label}: more`} disabled={value >= max} onClick={() => onChange(value + 1)}>
+          +
+        </button>
+      </div>
+    </div>
   );
 }

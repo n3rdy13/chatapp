@@ -13,26 +13,106 @@ export interface ChatMsg {
   content: string;
 }
 
-// Builds the exact messages sent to the model. This is the heart of the app:
-// later phases add lore entries, rulebook text and rolled outcomes at the marked spots.
-export function buildPrompt(opts: {
-  character: PromptCharacter;
+export interface PromptScenario {
+  name: string;
+  premise: string;
+}
+
+export interface PromptRulebook {
+  name: string;
+  rules: string;
+  player_dice: boolean;
+}
+
+export interface PromptOpts {
+  // Who the AI plays. A character chat has one; a scenario has zero or more.
+  cast: PromptCharacter[];
+  scenario?: PromptScenario | null;
+  lore?: { title: string; content: string }[];
+  rulebook?: PromptRulebook | null;
+  // Dice the server rolled for the AI this turn, if the rulebook asks for them.
+  aiDice?: { d20: number[]; d100: number } | null;
   memories: string[];
   path: Message[];
   playerName: string;
-}): ChatMsg[] {
-  const { character: c, memories, path, playerName } = opts;
+}
+
+function characterBlock(c: PromptCharacter, heading: string): string {
   const parts: string[] = [];
+  if (c.description.trim()) parts.push(c.description.trim());
+  if (c.personality.trim()) parts.push(`Personality: ${c.personality.trim()}`);
+  if (c.scenario.trim()) parts.push(`Setting: ${c.scenario.trim()}`);
+  return `${heading}\n${parts.join('\n\n') || '(no details yet)'}`;
+}
+
+// Builds the exact messages sent to the model. This is the heart of the app.
+export function buildPrompt(opts: PromptOpts): ChatMsg[] {
+  const { cast, scenario, lore = [], rulebook, aiDice, memories, path, playerName } = opts;
+  const parts: string[] = [];
+  const solo = !scenario && cast.length === 1 ? cast[0] : null;
+
+  if (solo) {
+    // A one-on-one chat with a character.
+    parts.push(
+      `You are playing ${solo.name} in an ongoing story with ${playerName}. Stay in character, move the story forward, and never speak or act for ${playerName}.`,
+    );
+    if (solo.description.trim()) parts.push(`## About ${solo.name}\n${solo.description.trim()}`);
+    if (solo.personality.trim()) parts.push(`## Personality\n${solo.personality.trim()}`);
+    if (solo.scenario.trim()) parts.push(`## Setting\n${solo.scenario.trim()}`);
+  } else {
+    // A scenario: the AI narrates and plays everyone except the player.
+    const names = cast.map((c) => c.name);
+    parts.push(
+      `You are the narrator of an ongoing interactive story with ${playerName}. ` +
+        (names.length
+          ? `You voice ${names.length === 1 ? names[0] : `all of these characters: ${names.join(', ')}`}, plus anyone else in the world. `
+          : 'You describe the world and voice everyone in it. ') +
+        `Move the story forward, keep each character true to themselves, and never speak or act for ${playerName}.`,
+    );
+    if (scenario?.premise.trim()) parts.push(`## Scenario: ${scenario.name}\n${scenario.premise.trim()}`);
+    else if (scenario) parts.push(`## Scenario: ${scenario.name}`);
+    if (cast.length) parts.push(`## Characters\n\n${cast.map((c) => characterBlock(c, `### ${c.name}`)).join('\n\n')}`);
+  }
+
+  if (lore.length) {
+    parts.push(
+      `## World notes\nBackground that matters right now. Use it naturally; don't recite it.\n\n${lore
+        .map((l) => `### ${l.title}\n${l.content.trim()}`)
+        .join('\n\n')}`,
+    );
+  }
+
+  if (rulebook) {
+    const ruleParts: string[] = [];
+    if (rulebook.rules.trim()) ruleParts.push(rulebook.rules.trim());
+    if (rulebook.player_dice) {
+      ruleParts.push(
+        `Dice: when ${playerName} tries something risky or uncertain, don't decide the outcome yourself. Stop and ask them to roll, naming the dice and what it's for, e.g. "Roll 1d20 for Stealth." Their roll arrives in their next message as "🎲 Rolled …", made by the server. Respect the result.`,
+      );
+    }
+    parts.push(`## Rules (${rulebook.name})\nFollow these rules at all times.\n\n${ruleParts.join('\n\n')}`);
+  }
+  if (aiDice) {
+    parts.push(
+      `## Your dice for this reply\nThe server rolled these for you. When a character you play acts and the result is uncertain, use them in order instead of choosing an outcome: d20: ${aiDice.d20.join(', ')}; d100: ${aiDice.d100}. Don't mention the numbers unless it fits the story.`,
+    );
+  }
+
+  // Matches the formatting buttons in the chat box.
   parts.push(
-    `You are playing ${c.name} in an ongoing story with ${playerName}. Stay in character, move the story forward, and never speak or act for ${playerName}.`,
+    `## How ${playerName} writes\n*Text in asterisks* is an action, "text in quotes" is speech, and ((text in double brackets)) is an out-of-character note to you. Follow those notes; if one asks you something, answer briefly out of character in ((double brackets)), then carry on with the story.`,
   );
-  if (c.description.trim()) parts.push(`## About ${c.name}\n${c.description.trim()}`);
-  if (c.personality.trim()) parts.push(`## Personality\n${c.personality.trim()}`);
-  if (c.scenario.trim()) parts.push(`## Setting\n${c.scenario.trim()}`);
-  // Phase 2: lore entries retrieved for this turn go here.
-  // Phase 2: rulebook text and server-rolled outcomes go here.
+
   if (memories.length) parts.push(`## Things to remember\n${memories.map((m) => `- ${m}`).join('\n')}`);
-  if (c.example_dialogue.trim()) parts.push(`## Example dialogue\n${c.example_dialogue.trim()}`);
+
+  const examples = cast.filter((c) => c.example_dialogue.trim());
+  if (examples.length) {
+    parts.push(
+      examples.length === 1 && solo
+        ? `## Example dialogue\n${examples[0].example_dialogue.trim()}`
+        : `## Example dialogue\n${examples.map((c) => `### ${c.name}\n${c.example_dialogue.trim()}`).join('\n\n')}`,
+    );
+  }
 
   const messages: ChatMsg[] = [{ role: 'system', content: parts.join('\n\n') }];
   for (const m of path) {

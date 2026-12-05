@@ -4,12 +4,12 @@ import { Icon, PasswordPrompt } from './ui';
 import { Login } from './views/Login';
 import { Chats } from './views/Chats';
 import { ChatScreen } from './views/ChatScreen';
-import { Characters } from './views/Characters';
+import { Library } from './views/Library';
 import { Settings } from './views/Settings';
 
 const tabs: { route: Route['name']; href: string; label: string; icon: 'chats' | 'people' | 'gear' }[] = [
   { route: 'chats', href: '#/chats', label: 'Chats', icon: 'chats' },
-  { route: 'characters', href: '#/characters', label: 'Characters', icon: 'people' },
+  { route: 'library', href: '#/library', label: 'Library', icon: 'people' },
   { route: 'settings', href: '#/settings', label: 'Settings', icon: 'gear' },
 ];
 
@@ -27,7 +27,7 @@ export function App() {
         <div className="shell-content">
           {route.name === 'chats' && <Chats />}
           {route.name === 'chat' && <ChatScreen id={route.id} />}
-          {route.name === 'characters' && <Characters />}
+          {route.name === 'library' && <Library section={route.section} />}
           {route.name === 'settings' && <Settings />}
         </div>
         {!inChat && (
