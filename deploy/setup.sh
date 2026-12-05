@@ -8,6 +8,15 @@
 #   BRANCH   the git branch to run    (default main)
 set -euo pipefail
 
+# The app can take several seconds to start on a small server; wait up to 30s.
+wait_for_app() {
+  for _ in $(seq 1 30); do
+    curl -fsS http://127.0.0.1:8787/health >/dev/null 2>&1 && return 0
+    sleep 1
+  done
+  return 1
+}
+
 DOMAIN="${DOMAIN:-stories.drumcoach.guru}"
 BRANCH="${BRANCH:-main}"
 REPO="git@github.com:n3rdy13/chatapp.git"
@@ -168,8 +177,8 @@ if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
 fi
 
 # ---- 7. Check ----
-sleep 3
-if curl -fsS http://127.0.0.1:8787/health >/dev/null; then
+echo "Waiting for the app to start..."
+if wait_for_app; then
   say "Done! Open https://$DOMAIN"
   echo "The first visit can take up to a minute while the certificate is issued."
   echo
