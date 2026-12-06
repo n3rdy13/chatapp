@@ -170,3 +170,25 @@ test('adult conversations: need unlock, use the adult model, see adult items, hi
   assert.equal((await call('DELETE', `/assistant/threads/${t.id}`, LOCKED)).statusCode, 404);
   assert.equal((await call('DELETE', `/assistant/threads/${t.id}`, UNLOCKED)).statusCode, 204);
 });
+
+test('assistant conversations are private to the person who started them', async () => {
+  await app.inject({ method: 'POST', url: '/auth/setup', payload: { name: 'stacey', password: 'password456', setupKey: 'k' } });
+  const stacey = (await app.inject({ method: 'POST', url: '/auth/login', payload: { name: 'stacey', password: 'password456' } })).json().token;
+  const as = (method: string, url: string, payload?: unknown) =>
+    app.inject({ method: method as any, url, headers: { authorization: `Bearer ${stacey}`, ...UNLOCKED }, payload: payload as any });
+
+  assert.ok((await call('GET', '/assistant/threads')).json().length > 0, 'james has conversations');
+  assert.equal((await as('GET', '/assistant/threads')).json().length, 0, 'stacey sees none of them');
+  assert.equal((await as('GET', `/assistant/threads/${threadId}`)).statusCode, 404);
+  assert.equal((await as('POST', `/assistant/threads/${threadId}/messages`, { content: 'hi' })).statusCode, 404);
+  assert.equal((await as('POST', `/assistant/threads/${threadId}/retry`)).statusCode, 404);
+  assert.equal((await as('PUT', `/assistant/messages/${draftMsgId}/drafts/0`, { saved_id: 'x' })).statusCode, 404);
+  assert.equal((await as('DELETE', `/assistant/threads/${threadId}`)).statusCode, 404);
+  assert.equal((await call('GET', `/assistant/threads/${threadId}`)).statusCode, 200, 'still there for james');
+
+  // Stacey's own conversation is hers alone.
+  const mine = (await as('POST', '/assistant/threads', {})).json().id;
+  assert.equal((await as('GET', '/assistant/threads')).json().length, 1);
+  assert.equal((await call('GET', `/assistant/threads/${mine}`)).statusCode, 404);
+  assert.ok(!(await call('GET', '/assistant/threads')).json().some((t: any) => t.id === mine));
+});
