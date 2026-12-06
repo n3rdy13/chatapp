@@ -12,7 +12,7 @@ import {
   type Draft,
   type LoreEntry,
 } from '../types';
-import { AdultBadge, AdultLockButton, Empty, ErrorBanner, Header, Icon, IconButton, StoryText } from '../ui';
+import { AdultBadge, Empty, ErrorBanner, Header, Icon, IconButton, StoryText } from '../ui';
 import { timeAgo } from './Chats';
 import { CharacterEditor, type Editing as CharacterEditing } from './Characters';
 import { LorebookEditor, type Editing as LorebookEditing } from './Lorebooks';
@@ -56,7 +56,6 @@ export function AssistantList() {
     <>
       <Header
         title="Story Assistant"
-        left={<AdultLockButton />}
         right={
           adultUnlocked ? (
             <div className="menu-wrap">
@@ -274,7 +273,7 @@ export function AssistantThreadScreen({ id }: { id: string }) {
       <>
         <Header title="Assistant" left={<IconButton icon="back" label="Back" onClick={() => go('/assistant')} />} />
         <main className="page">
-          <Empty title="Conversation not found">It may have been deleted, or it's hidden while the adult profile is locked.</Empty>
+          <Empty title="Conversation not found">It may have been deleted, or it's hidden while Adult mode is off.</Empty>
         </main>
       </>
     );

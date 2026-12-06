@@ -63,6 +63,27 @@ declare module 'fastify' {
   }
 }
 
+export async function endSession(db: Db, token: string) {
+  await db.query('DELETE FROM sessions WHERE token_hash = $1', [hashToken(token)]);
+}
+
+// A copy of the login kept in a cookie the page's scripts can't read. Phones sometimes
+// clear a web app's saved data; the cookie lets the app sign itself back in.
+export const LOGIN_COOKIE = 'story_login';
+
+export function loginCookie(token: string | null): string {
+  const base = `${LOGIN_COOKIE}=${token ?? ''}; Path=/auth; HttpOnly; Secure; SameSite=Strict`;
+  return token ? `${base}; Max-Age=${400 * 24 * 3600}` : `${base}; Max-Age=0`;
+}
+
+export function cookieToken(req: FastifyRequest): string {
+  for (const part of (req.headers.cookie ?? '').split(';')) {
+    const [k, ...v] = part.trim().split('=');
+    if (k === LOGIN_COOKIE) return v.join('=');
+  }
+  return '';
+}
+
 export function requireAuth(db: Db) {
   return async (req: FastifyRequest, reply: FastifyReply) => {
     const header = req.headers.authorization ?? '';

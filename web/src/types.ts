@@ -18,6 +18,7 @@ export interface StoryCharacter {
   adult: boolean;
   lorebook_ids: string[];
   appearance: string;
+  system_prompt: string;
   portrait_id?: string | null;
 }
 
@@ -34,11 +35,12 @@ export const emptyDraft = (): CharacterDraft => ({
   adult: false,
   lorebook_ids: [],
   appearance: '',
+  system_prompt: '',
 });
 
 export type ImportedCard = Pick<
   StoryCharacter,
-  'name' | 'description' | 'personality' | 'scenario' | 'first_message' | 'example_dialogue'
+  'name' | 'description' | 'personality' | 'scenario' | 'first_message' | 'example_dialogue' | 'system_prompt'
 > & { lorebook?: LorebookDraft };
 
 export interface Chat {
@@ -50,6 +52,7 @@ export interface Chat {
   scenario_name?: string | null;
   adult: boolean;
   auto_picture?: boolean;
+  system_prompt?: string;
   active_leaf: string | null;
   updated_at?: string;
 }
@@ -79,6 +82,7 @@ export interface ChatDetail {
   messages: Message[];
   cast: { id: string; name: string; voice_id: string | null; portrait_id?: string | null }[];
   pictures: Picture[];
+  videos: Video[];
   scenario: { id: string; name: string } | null;
   rulebook: { id: string; name: string; player_dice: boolean; ai_dice: boolean } | null;
 }
@@ -160,7 +164,17 @@ export type Source = 'app' | 'server' | 'default' | null;
 
 export interface AppSettings {
   keys: Record<string, { set: boolean; hint?: string; source: Source }>;
-  options: { elevenlabs_model: string; image_model: string; image_model_adult?: string; picture_style: string };
+  options: {
+    elevenlabs_model: string;
+    image_model: string;
+    image_model_adult?: string;
+    picture_style: string;
+    system_prompt: string;
+    system_prompt_adult?: string;
+    system_prompt_replace: '' | '1';
+    video_model: string;
+    video_model_adult?: string;
+  };
   models: {
     normal: { list: string[]; source: Source };
     adult?: { list: string[]; source: Source };
@@ -174,6 +188,11 @@ export interface SettingsUpdate {
     image_model?: string | null;
     image_model_adult?: string | null;
     picture_style?: string | null;
+    system_prompt?: string | null;
+    system_prompt_adult?: string | null;
+    system_prompt_replace?: '' | '1' | null;
+    video_model?: string | null;
+    video_model_adult?: string | null;
   };
   models?: { normal?: string[] | null; adult?: string[] | null };
 }
@@ -240,6 +259,47 @@ export interface ImageModel {
   name: string;
   detail?: string;
   uncensored?: boolean;
+}
+
+export interface Video {
+  id: string;
+  chat_id: string;
+  message_id: string | null;
+  picture_id: string | null;
+  prompt: string;
+  model: string;
+  status: 'working' | 'done' | 'failed';
+  progress: number | null;
+  error: string | null;
+  duration: number | null;
+  cost: number | null;
+  created_at?: string;
+}
+
+export interface VideoModel {
+  id: string;
+  name: string;
+  detail?: string;
+  kind: 'text' | 'image' | 'both';
+  durations: number[];
+  uncensored?: boolean;
+}
+
+export interface VideoModels {
+  providers: Record<'openrouter' | 'venice', { configured: boolean; models: VideoModel[]; error?: string }>;
+  auto: { normal: string | null; adult?: string | null };
+}
+
+export interface VideoQuote {
+  model: string;
+  name: string;
+  durations: number[];
+  duration: number;
+  audio: boolean;
+  audioOptional: boolean;
+  usd: number | null;
+  estimated: boolean;
+  priceError?: string;
 }
 
 export interface ImageModels {

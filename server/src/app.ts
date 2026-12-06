@@ -7,12 +7,12 @@ import { join, resolve } from 'node:path';
 import { z } from 'zod';
 import type { Db } from './db.js';
 import { newId } from './db.js';
-import { createUser, login, requireAuth, verifyPassword } from './auth.js';
+import { cookieToken, createUser, endSession, login, loginCookie, requireAuth, userFromToken, verifyPassword } from './auth.js';
 import { parseCard } from './cards.js';
-import { addMessage, newestLeafUnder, pathTo, siblings } from './tree.js';
-import { buildPrompt } from './prompt.js';
+import { addMessage, editMessage, newestLeafUnder, pathTo, siblings } from './tree.js';
+import { buildPrompt, fillNames } from './prompt.js';
 import { DEFAULT_MODEL, completeWithFallback, type Completer, type FallbackResult } from './llm.js';
-import { KEY_NAMES, OPTION_DEFAULTS, Settings, hint, type KeyName, type ModelKind, type OptionName } from './settings.js';
+import { ADULT_ONLY_OPTIONS, KEY_NAMES, OPTION_DEFAULTS, Settings, hint, type KeyName, type ModelKind, type OptionName } from './settings.js';
 import { defaultVoiceServices, parseVoice, type VoiceOption, type VoiceProvider, type VoiceService } from './voices.js';
 import { fetchOpenRouterModels, type ModelInfo } from './models.js';
 import { entryFromRow, isUnlocked, registerLibrary, spreadAdult } from './library.js';
@@ -20,6 +20,8 @@ import { chooseLore, type Lorebook } from './lore.js';
 import { aiDice as rollAiDice, applyRollCommand } from './dice.js';
 import { registerAssistant } from './assistant.js';
 import { registerPictures } from './pictures.js';
+import { registerVideos } from './videos.js';
+import { defaultVideoServices, type VideoProvider, type VideoService } from './videoServices.js';
 import { defaultImageServices, type ImageProvider, type ImageService } from './images.js';
 
 const characterBody = z.object({
@@ -30,6 +32,8 @@ const characterBody = z.object({
   first_message: z.string().default(''),
   example_dialogue: z.string().default(''),
   appearance: z.string().max(5000).default(''),
+  // Extra instructions for the AI whenever it plays this character.
+  system_prompt: z.string().max(20_000).default(''),
   voice_id: z.string().nullable().optional(),
   adult: z.boolean().default(false),
   // Lorebooks that come along whenever this character is in a chat.
@@ -49,6 +53,9 @@ export function buildApp(opts: {
   firstTokenMs?: number;
   voiceServices?: Record<VoiceProvider, VoiceService>;
   imageServices?: Record<ImageProvider, ImageService>;
+  videoServices?: Record<VideoProvider, VideoService>;
+  // How often running video jobs are checked (milliseconds).
+  videoPollMs?: number;
   // Where made audio (and later pictures) is kept. Unset: nothing is kept.
   mediaDir?: string;
 }) {
@@ -78,6 +85,14 @@ export function buildApp(opts: {
     mediaDir: opts.mediaDir,
     chatFor,
     chatContext,
+  });
+  const videos = registerVideos(app, db, auth, {
+    settings,
+    videoServices: opts.videoServices ?? defaultVideoServices,
+    mediaDir: opts.mediaDir,
+    pollMs: opts.videoPollMs,
+    pictures,
+    chatFor,
   });
 
   // Adds lorebook_ids to character rows.
@@ -144,7 +159,24 @@ export function buildApp(opts: {
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
     const result = await login(db, body.data.name, body.data.password);
     if (!result) return reply.code(401).send({ error: 'wrong name or password' });
+    reply.header('Set-Cookie', loginCookie(result.token));
     return result;
+  });
+
+  // Signs the app back in from the login cookie (see auth.ts).
+  app.post('/auth/restore', async (req, reply) => {
+    const token = cookieToken(req);
+    if (!token || !(await userFromToken(db, token))) return reply.code(404).send({ error: 'no saved login' });
+    return { token };
+  });
+
+  app.post('/auth/logout', async (req, reply) => {
+    const header = req.headers.authorization ?? '';
+    for (const token of [header.startsWith('Bearer ') ? header.slice(7) : '', cookieToken(req)]) {
+      if (token) await endSession(db, token);
+    }
+    reply.header('Set-Cookie', loginCookie(null));
+    return reply.code(204).send();
   });
 
   app.get('/me', { preHandler: auth }, async (req) => ({ ...req.user, adult_model_configured: await adultReady() }));
@@ -162,7 +194,7 @@ export function buildApp(opts: {
     if (isUnlocked(req)) models.adult = await settings.models('adult');
     const options: Record<string, string> = {};
     for (const name of Object.keys(OPTION_DEFAULTS) as OptionName[]) {
-      if (name === 'image_model_adult' && !isUnlocked(req)) continue;
+      if (ADULT_ONLY_OPTIONS.includes(name) && !isUnlocked(req)) continue;
       options[name] = await settings.option(name);
     }
     return { keys, models, options };
@@ -186,13 +218,19 @@ export function buildApp(opts: {
             image_model: z.string().max(300).nullable().optional(),
             image_model_adult: z.string().max(300).nullable().optional(),
             picture_style: z.string().max(300).nullable().optional(),
+            system_prompt: z.string().max(20_000).nullable().optional(),
+            system_prompt_adult: z.string().max(20_000).nullable().optional(),
+            system_prompt_replace: z.enum(['', '1']).nullable().optional(),
+            video_model: z.string().max(300).nullable().optional(),
+            video_model_adult: z.string().max(300).nullable().optional(),
           })
           .optional(),
       })
       .safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
-    if ((body.data.models?.adult !== undefined || body.data.options?.image_model_adult !== undefined) && !isUnlocked(req)) {
-      return reply.code(403).send({ error: 'unlock adult profile first' });
+    const adultOption = ADULT_ONLY_OPTIONS.some((n) => (body.data.options as any)?.[n] !== undefined);
+    if ((body.data.models?.adult !== undefined || adultOption) && !isUnlocked(req)) {
+      return reply.code(403).send({ error: 'turn on Adult mode in Settings first' });
     }
     for (const [name, value] of Object.entries(body.data.keys ?? {})) await settings.setKey(name as KeyName, value ?? null);
     for (const kind of ['normal', 'adult'] as ModelKind[]) {
@@ -305,11 +343,11 @@ export function buildApp(opts: {
     const body = characterBody.safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
     const c = body.data;
-    if (c.adult && !isUnlocked(req)) return reply.code(403).send({ error: 'unlock adult profile first' });
+    if (c.adult && !isUnlocked(req)) return reply.code(403).send({ error: 'turn on Adult mode in Settings first' });
     const rows = await db.query(
-      `INSERT INTO characters (id, created_by, name, description, personality, scenario, first_message, example_dialogue, voice_id, adult, appearance)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
-      [newId(), req.user!.id, c.name, c.description, c.personality, c.scenario, c.first_message, c.example_dialogue, c.voice_id ?? null, c.adult, c.appearance],
+      `INSERT INTO characters (id, created_by, name, description, personality, scenario, first_message, example_dialogue, voice_id, adult, appearance, system_prompt)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
+      [newId(), req.user!.id, c.name, c.description, c.personality, c.scenario, c.first_message, c.example_dialogue, c.voice_id ?? null, c.adult, c.appearance, c.system_prompt],
     );
     if (!(await setCharacterLorebooks(req, (rows[0] as any).id, c.lorebook_ids))) {
       return reply.code(400).send({ error: 'a chosen lorebook was not found' });
@@ -334,9 +372,9 @@ export function buildApp(opts: {
     }
     const rows = await db.query(
       `UPDATE characters SET name=$2, description=$3, personality=$4, scenario=$5,
-         first_message=$6, example_dialogue=$7, voice_id=$8, adult=$9, appearance=$10, updated_at=now()
+         first_message=$6, example_dialogue=$7, voice_id=$8, adult=$9, appearance=$10, system_prompt=$11, updated_at=now()
        WHERE id=$1 RETURNING *`,
-      [(req.params as any).id, c.name, c.description, c.personality, c.scenario, c.first_message, c.example_dialogue, c.voice_id ?? null, c.adult, c.appearance],
+      [(req.params as any).id, c.name, c.description, c.personality, c.scenario, c.first_message, c.example_dialogue, c.voice_id ?? null, c.adult, c.appearance, c.system_prompt],
     );
     if (!(await setCharacterLorebooks(req, (req.params as any).id, c.lorebook_ids))) {
       return reply.code(400).send({ error: 'a chosen lorebook was not found' });
@@ -405,7 +443,10 @@ export function buildApp(opts: {
       if (!opening && view.character_ids.length === 1) {
         opening = ((await db.query<any>('SELECT first_message FROM characters WHERE id = $1', [view.character_ids[0]]))[0]?.first_message ?? '').trim();
       }
-      if (opening) await addMessage(db, { chatId, parentId: null, role: 'assistant', content: opening });
+      if (opening) {
+        const names = view.character_ids.length === 1 ? (await db.query<any>('SELECT name FROM characters WHERE id = $1', [view.character_ids[0]]))[0]?.name : '';
+        await addMessage(db, { chatId, parentId: null, role: 'assistant', content: fillNames(opening, names || 'the narrator', req.user!.name) });
+      }
       return reply.code(201).send((await db.query('SELECT * FROM chats WHERE id = $1', [chatId]))[0]);
     }
 
@@ -418,7 +459,7 @@ export function buildApp(opts: {
       [chatId, req.user!.id, ch.id, body.data.title ?? `Chat with ${ch.name}`, body.data.model ?? null, ch.adult],
     );
     if (ch.first_message.trim()) {
-      await addMessage(db, { chatId, parentId: null, role: 'assistant', content: ch.first_message });
+      await addMessage(db, { chatId, parentId: null, role: 'assistant', content: fillNames(ch.first_message, ch.name, req.user!.name) });
     }
     return reply.code(201).send((await db.query('SELECT * FROM chats WHERE id = $1', [chatId]))[0]);
   });
@@ -440,6 +481,7 @@ export function buildApp(opts: {
       // Who's in it (for voices) and the scenario's dice settings (for the 🎲 button).
       cast: ctx.cast.map((c: any) => ({ id: c.id, name: c.name, voice_id: c.voice_id, portrait_id: c.portrait_id })),
       pictures: await pictures.picturesOf(chat.id),
+      videos: await videos.videosOf(chat.id, isUnlocked(req)),
       scenario: ctx.scenario ? { id: ctx.scenario.id, name: ctx.scenario.name } : null,
       rulebook: ctx.rulebook
         ? { id: ctx.rulebook.id, name: ctx.rulebook.name, player_dice: ctx.rulebook.player_dice, ai_dice: ctx.rulebook.ai_dice }
@@ -491,6 +533,26 @@ export function buildApp(opts: {
     return siblings(db, (req.params as any).id);
   });
 
+  // Instructions for the AI that only apply to this chat.
+  app.put('/chats/:id/instructions', { preHandler: auth }, async (req, reply) => {
+    const body = z.object({ system_prompt: z.string().max(20_000) }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    const chat = await chatFor(req, reply, (req.params as any).id);
+    if (!chat) return;
+    const rows = await db.query('UPDATE chats SET system_prompt = $1 WHERE id = $2 RETURNING *', [body.data.system_prompt.trim(), chat.id]);
+    return rows[0];
+  });
+
+  // Fix the words of any message, yours or a character's.
+  app.put('/messages/:id', { preHandler: auth }, async (req, reply) => {
+    const body = z.object({ content: z.string().trim().min(1).max(50_000) }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'a message needs some words' });
+    const id = (req.params as any).id;
+    const msg = (await db.query<any>('SELECT chat_id FROM messages WHERE id = $1', [id]))[0];
+    if (!msg || (await chatIsHidden(req, msg.chat_id))) return reply.code(404).send({ error: 'not found' });
+    return editMessage(db, id, body.data.content);
+  });
+
   // Switch to another branch: jump to the newest leaf below the chosen message.
   app.put('/chats/:id/branch', { preHandler: auth }, async (req, reply) => {
     const body = z.object({ messageId: z.string() }).safeParse(req.body);
@@ -528,6 +590,14 @@ export function buildApp(opts: {
       memories,
       path,
       playerName: req.user.name,
+      instructions: {
+        own: [await settings.option('system_prompt'), chat.adult ? await settings.option('system_prompt_adult') : '']
+          .map((t) => t.trim())
+          .filter(Boolean)
+          .join('\n\n'),
+        replaceBuiltIn: (await settings.option('system_prompt_replace')) === '1',
+        chat: chat.system_prompt ?? '',
+      },
     });
     // Adult chats always use the adult list; normal chats put their own model (if any) first.
     let models: string[];

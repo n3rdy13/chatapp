@@ -10,7 +10,7 @@ The app you use in the browser. It talks to the server in `../server`, which als
   - Scenarios: a premise, an opening scene, any number of characters, lorebooks and a rulebook. The AI narrates and plays everyone but you
   - Lorebooks: notes about your world that reach the AI only when their trigger words come up (whole words, any case). Import SillyTavern World Info files. Link them to characters or scenarios
   - Rulebooks: written rules, plus dice. You roll with the 🎲 button (or type `/roll 1d20+3 …`) and the server does the rolling. The AI can be given server-rolled dice each reply too
-- Story Assistant tab: talk with an AI that builds characters, scenarios, lorebooks and rulebooks with you. It drafts them as cards; tap one to open it in the normal editor, change anything, and Save. It can see your Library, so you can ask it to change things already there. Adult conversations (when unlocked) use your adult models and can see adult items
+- Story Assistant tab: talk with an AI that builds characters, scenarios, lorebooks and rulebooks with you. It drafts them as cards; tap one to open it in the normal editor, change anything, and Save. It can see your Library, so you can ask it to change things already there. Adult conversations (when Adult mode is on) use your adult models and can see adult items
 - Pictures: tap the picture button on a reply (or at the top of a chat). The app writes a description of the moment from the story and the characters' Appearance; edit it if you like, pick Tall/Square/Wide, and it's drawn while you keep chatting. Optional picture after every reply. Normal chats use an OpenRouter picture model; adult chats use Venice's uncensored models. Choose models and an art style in Settings › Pictures
 - Character portraits: make one from the character's Appearance, or upload your own
 - Under each reply: which lore notes were used and why, and the AI's dice
@@ -21,9 +21,13 @@ The app you use in the browser. It talks to the server in `../server`, which als
 - Select any words in a message, then Speak or Copy them
 - Speaker button on every message, plus an auto-read switch for new replies
 - Per-character voices and a narrator voice: the device's own voices, or online voices from ElevenLabs and Venice (add a key in Settings › Voices). Online voices play a few sentences at a time so they start quickly, and fall back to a device voice if the service fails
-- Adult profile: hidden until you unlock with Face ID (via a passkey on the device) or, where that isn't available, your account password. It locks again when you leave the app or switch tabs, and the screen is blanked in the app switcher.
+- Videos: tap the film button on a reply, or open a picture and tap Animate. The app writes what the video shows (or how the picture moves); pick the shape, length and sound, see the exact price, then it's made in the background (usually 1 to 5 minutes) and plays in the chat. Adult chats use Venice's uncensored video models. Choose models in Settings › Videos
+- Edit any message, yours or a character's, in place (the pencil button). Your own messages can also be saved and sent again for a new reply, keeping the old version
+- System prompts: your own instructions for every chat (and extra ones for adult chats) in Settings › System prompt, optionally replacing the app's built-in opening instruction; instructions per character (imported from card files too) and per chat (brain button). {{char}} and {{user}} are filled in
+- Stays signed in: the login is kept on the device, with a backup cookie on the server in case the phone clears the app's data
+- Adult mode: a switch in Settings. Turning it on asks for Face ID (via a passkey on the device) or your account password, once; it then stays on, on that device, until you turn it off. While it's on, the screen is blanked in the app switcher.
 
-Not yet: video, hands-free voice mode, shared live play.
+Not yet: hands-free voice mode, shared live play.
 
 ## Develop
 

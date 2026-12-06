@@ -3,7 +3,7 @@ import { api, errorText } from '../api';
 import { go } from '../router';
 import { useApp } from '../state';
 import type { Chat, Scenario, StoryCharacter } from '../types';
-import { AdultBadge, AdultLockButton, Empty, ErrorBanner, Header, IconButton, Sheet } from '../ui';
+import { AdultBadge, Empty, ErrorBanner, Header, IconButton, Sheet } from '../ui';
 
 export function timeAgo(iso?: string) {
   if (!iso) return '';
@@ -37,7 +37,6 @@ export function Chats() {
     <>
       <Header
         title="Chats"
-        left={<AdultLockButton />}
         right={<IconButton icon="plus" label="New chat" onClick={() => setPicking(true)} />}
       />
       <main className="page">

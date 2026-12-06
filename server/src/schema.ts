@@ -198,4 +198,29 @@ CREATE INDEX IF NOT EXISTS pictures_chat_idx ON pictures(chat_id);
 ALTER TABLE characters ADD COLUMN IF NOT EXISTS appearance TEXT NOT NULL DEFAULT '';
 ALTER TABLE characters ADD COLUMN IF NOT EXISTS portrait_id TEXT;
 ALTER TABLE chats ADD COLUMN IF NOT EXISTS auto_picture BOOLEAN NOT NULL DEFAULT false;
+
+ALTER TABLE characters ADD COLUMN IF NOT EXISTS system_prompt TEXT NOT NULL DEFAULT '';
+ALTER TABLE chats ADD COLUMN IF NOT EXISTS system_prompt TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS videos (
+  id           TEXT PRIMARY KEY,
+  created_by   TEXT REFERENCES users(id),
+  chat_id      TEXT REFERENCES chats(id) ON DELETE CASCADE,
+  message_id   TEXT,
+  picture_id   TEXT,
+  prompt       TEXT NOT NULL DEFAULT '',
+  provider     TEXT NOT NULL,
+  model        TEXT NOT NULL,
+  job_id       TEXT NOT NULL,
+  status       TEXT NOT NULL DEFAULT 'working',
+  progress     REAL,
+  error        TEXT,
+  mime         TEXT,
+  duration     INTEGER,
+  cost         REAL,
+  adult        BOOLEAN NOT NULL DEFAULT false,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  finished_at  TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS videos_chat_idx ON videos(chat_id);
 `;

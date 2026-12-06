@@ -438,7 +438,7 @@ export function registerAssistant(
   app.post('/assistant/threads', { preHandler: auth }, async (req, reply) => {
     const body = z.object({ adult: z.boolean().default(false) }).safeParse(req.body ?? {});
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
-    if (body.data.adult && !isUnlocked(req)) return reply.code(403).send({ error: 'unlock adult profile first' });
+    if (body.data.adult && !isUnlocked(req)) return reply.code(403).send({ error: 'turn on Adult mode in Settings first' });
     if (body.data.adult && !(await deps.adultReady())) return reply.code(409).send({ error: deps.noAdultModel });
     const rows = await db.query(
       'INSERT INTO assistant_threads (id, created_by, adult) VALUES ($1,$2,$3) RETURNING *',

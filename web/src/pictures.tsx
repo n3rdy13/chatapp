@@ -3,7 +3,7 @@ import { api, errorText } from './api';
 import { Icon, IconButton } from './ui';
 
 // Pictures are fetched with your login (so links can't be shared), then kept in memory as
-// object URLs. Locking the adult profile throws them all away.
+// object URLs. Turning Adult mode off throws them all away.
 const cache = new Map<string, Promise<string>>();
 let generation = 0;
 
@@ -70,11 +70,13 @@ export function PictureViewer({
   prompt,
   onClose,
   onDelete,
+  onAnimate,
 }: {
   id: string;
   prompt?: string;
   onClose: () => void;
   onDelete?: () => void;
+  onAnimate?: () => void;
 }) {
   const { url } = usePictureUrl(id);
   const [showPrompt, setShowPrompt] = useState(false);
@@ -91,6 +93,11 @@ export function PictureViewer({
         {prompt && (
           <button type="button" className="text-btn viewer-text" onClick={() => setShowPrompt((v) => !v)}>
             {showPrompt ? 'Hide description' : 'Description'}
+          </button>
+        )}
+        {onAnimate && (
+          <button type="button" className="text-btn viewer-text" onClick={onAnimate}>
+            🎬 Animate
           </button>
         )}
         {url && (

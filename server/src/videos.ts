@@ -1,0 +1,360 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest, preHandlerHookHandler } from 'fastify';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { z } from 'zod';
+import type { Db } from './db.js';
+import { newId } from './db.js';
+import type { Settings } from './settings.js';
+import { isUnlocked } from './library.js';
+import {
+  VIDEO_PROVIDERS,
+  autoPickVideo,
+  parseVideoModel,
+  pickDuration,
+  type VideoModel,
+  type VideoProvider,
+  type VideoService,
+} from './videoServices.js';
+
+// Short videos in chats: from a message (the app writes the description) or by bringing
+// one of the chat's pictures to life. They take a few minutes, so the server starts the job,
+// checks on it in the background, and saves the file when it's ready.
+
+const EXT: Record<string, string> = { 'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov' };
+const shapeSchema = z.enum(['portrait', 'square', 'landscape']).default('portrait');
+// A job that isn't finished after this long is given up on.
+const GIVE_UP_MS = 45 * 60_000;
+
+const VIEW = 'id, chat_id, message_id, picture_id, prompt, model, status, progress, error, duration, cost, adult, created_at';
+
+class VideoError extends Error {
+  constructor(
+    message: string,
+    readonly status = 409,
+  ) {
+    super(message);
+  }
+}
+
+export interface PictureHelpers {
+  writeVideoPrompt: (req: FastifyRequest, chat: any, messageId: string | null) => Promise<string>;
+  writeMotionPrompt: (req: FastifyRequest, chat: any, picture: { prompt: string; message_id: string | null }) => Promise<string>;
+  pictureFile: (req: FastifyRequest, id: string) => Promise<{ row: any; data: Buffer } | null>;
+}
+
+export function registerVideos(
+  app: FastifyInstance,
+  db: Db,
+  auth: preHandlerHookHandler,
+  deps: {
+    settings: Settings;
+    videoServices: Record<VideoProvider, VideoService>;
+    mediaDir?: string;
+    pollMs?: number;
+    pictures: PictureHelpers;
+    chatFor: (req: FastifyRequest, reply: FastifyReply, id: string) => Promise<any>;
+  },
+) {
+  const { settings, videoServices, pictures } = deps;
+  const dir = deps.mediaDir ? join(deps.mediaDir, 'videos') : null;
+  if (dir) mkdirSync(dir, { recursive: true });
+  const fileOf = (v: { id: string; mime: string | null }) => join(dir!, `${v.id}.${EXT[v.mime ?? ''] ?? 'mp4'}`);
+
+  // ---------- which video model ----------
+  const listCache = new Map<VideoProvider, { at: number; key: string; list: VideoModel[] }>();
+  async function listFor(provider: VideoProvider): Promise<{ configured: boolean; models: VideoModel[]; error?: string }> {
+    const key = (await settings.key(provider)).value;
+    if (!key) return { configured: false, models: [] };
+    const cached = listCache.get(provider);
+    if (cached && cached.key === key && Date.now() - cached.at < 3_600_000) return { configured: true, models: cached.list };
+    try {
+      const list = await videoServices[provider].list(key);
+      listCache.set(provider, { at: Date.now(), key, list });
+      return { configured: true, models: list };
+    } catch (e: any) {
+      return { configured: true, models: [], error: e.message };
+    }
+  }
+
+  async function lists() {
+    const out: Partial<Record<VideoProvider, VideoModel[]>> = {};
+    for (const p of VIDEO_PROVIDERS) out[p] = (await listFor(p)).models;
+    return out;
+  }
+
+  // The chosen model if it can do the job (for Venice, a text-to-video choice brings along its
+  // picture-to-video twin), otherwise an automatic pick.
+  async function modelFor(adult: boolean, needImage: boolean): Promise<{ provider: VideoProvider; model: VideoModel; key: string }> {
+    const all = await lists();
+    const fits = (m: VideoModel) => (needImage ? m.kind !== 'text' : m.kind !== 'image');
+    const find = (p: VideoProvider, id: string) => all[p]?.find((m) => m.id === id);
+    let pick: { provider: VideoProvider; model: VideoModel } | null = null;
+    const chosen = parseVideoModel(await settings.option(adult ? 'video_model_adult' : 'video_model'));
+    if (chosen) {
+      const m = find(chosen.provider, chosen.model);
+      if (m && fits(m)) pick = { provider: chosen.provider, model: m };
+      else if (m && chosen.provider === 'venice') {
+        const twin = needImage ? m.id.replace('text-to-video', 'image-to-video') : m.id.replace('image-to-video', 'text-to-video');
+        const t = find('venice', twin);
+        if (t) pick = { provider: 'venice', model: t };
+      }
+    }
+    if (!pick) {
+      const auto = autoPickVideo(adult, needImage, all);
+      const m = auto && find(auto.provider, auto.model);
+      if (auto && m) pick = { provider: auto.provider, model: m };
+    }
+    if (!pick) {
+      throw new VideoError(
+        adult
+          ? 'Adult videos need a Venice key. Add it in Settings › Venice.'
+          : needImage
+            ? 'No video model that can animate pictures is available. Add an OpenRouter or Venice key in Settings.'
+            : 'Videos need an OpenRouter or Venice key. Add one in Settings.',
+      );
+    }
+    const key = (await settings.key(pick.provider)).value;
+    if (!key) throw new VideoError(`The chosen video model uses ${pick.provider === 'venice' ? 'Venice' : 'OpenRouter'}, but there's no key for it.`);
+    return { ...pick, key };
+  }
+
+  const send = (reply: FastifyReply, e: unknown) => {
+    if (e instanceof VideoError) return reply.code(e.status).send({ error: e.message });
+    throw e;
+  };
+
+  async function pictureFor(req: FastifyRequest, chat: any, pictureId: string | undefined) {
+    if (!pictureId) return null;
+    const pic = await pictures.pictureFile(req, pictureId);
+    if (!pic || (pic.row.chat_id && pic.row.chat_id !== chat.id)) throw new VideoError('picture not found', 404);
+    return pic;
+  }
+
+  async function messageIn(chat: any, messageId: string | undefined | null) {
+    if (!messageId) return null;
+    const m = (await db.query<any>('SELECT chat_id FROM messages WHERE id = $1', [messageId]))[0];
+    if (!m || m.chat_id !== chat.id) throw new VideoError('message not found', 404);
+    return messageId;
+  }
+
+  // ---------- routes ----------
+
+  app.get('/video-models', { preHandler: auth }, async (req) => {
+    const providers: Record<string, unknown> = {};
+    for (const p of VIDEO_PROVIDERS) providers[p] = await listFor(p);
+    const all = await lists();
+    const fmt = (c: { provider: string; model: string } | null) => (c ? `${c.provider}:${c.model}` : null);
+    return {
+      providers,
+      auto: {
+        normal: fmt(autoPickVideo(false, false, all)),
+        ...(isUnlocked(req) ? { adult: fmt(autoPickVideo(true, false, all)) } : {}),
+      },
+    };
+  });
+
+  // The description for a new video: of a message's moment, or the movement for a picture.
+  app.post('/chats/:id/video-prompt', { preHandler: auth }, async (req, reply) => {
+    const body = z.object({ messageId: z.string().optional(), pictureId: z.string().optional() }).safeParse(req.body ?? {});
+    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    const chat = await deps.chatFor(req, reply, (req.params as any).id);
+    if (!chat) return reply;
+    try {
+      const pic = await pictureFor(req, chat, body.data.pictureId);
+      if (pic) return { prompt: await pictures.writeMotionPrompt(req, chat, pic.row) };
+      const messageId = await messageIn(chat, body.data.messageId);
+      return { prompt: await pictures.writeVideoPrompt(req, chat, messageId) };
+    } catch (e: any) {
+      if (e instanceof VideoError) return send(reply, e);
+      return reply.code(e?.status ?? 502).send({ error: e?.message ?? 'Could not write the description.' });
+    }
+  });
+
+  // Which model will be used, what lengths it can make, and the price, before you commit.
+  app.post('/chats/:id/video-quote', { preHandler: auth }, async (req, reply) => {
+    const body = z
+      .object({ pictureId: z.string().optional(), duration: z.number().int().min(1).max(60).default(5), shape: shapeSchema, audio: z.boolean().default(true) })
+      .safeParse(req.body ?? {});
+    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    const chat = await deps.chatFor(req, reply, (req.params as any).id);
+    if (!chat) return reply;
+    try {
+      const m = await modelFor(chat.adult, !!body.data.pictureId);
+      const duration = pickDuration(body.data.duration, m.model.durations);
+      const audio = body.data.audio && m.model.audio;
+      let price: { usd: number | null; estimated: boolean } = { usd: null, estimated: true };
+      let priceError: string | undefined;
+      try {
+        price = await videoServices[m.provider].quote(m.key, m.model, { duration, shape: body.data.shape, audio, image: null });
+      } catch (e: any) {
+        priceError = e.message;
+      }
+      return {
+        model: `${m.provider}:${m.model.id}`,
+        name: m.model.name,
+        durations: m.model.durations,
+        duration,
+        audio: m.model.audio,
+        audioOptional: !!m.model.audioOptional,
+        usd: price.usd,
+        estimated: price.estimated,
+        priceError,
+      };
+    } catch (e) {
+      return send(reply, e);
+    }
+  });
+
+  // Start making a video. It shows up in the chat straight away as "making…".
+  app.post('/chats/:id/videos', { preHandler: auth }, async (req, reply) => {
+    const body = z
+      .object({
+        messageId: z.string().optional(),
+        pictureId: z.string().optional(),
+        prompt: z.string().trim().min(1).max(4000),
+        duration: z.number().int().min(1).max(60).default(5),
+        shape: shapeSchema,
+        audio: z.boolean().default(true),
+      })
+      .safeParse(req.body ?? {});
+    if (!body.success) return reply.code(400).send({ error: 'A video needs a description.' });
+    const chat = await deps.chatFor(req, reply, (req.params as any).id);
+    if (!chat) return reply;
+    if (!dir) return reply.code(503).send({ error: 'Videos need a media folder on the server.' });
+    try {
+      const pic = await pictureFor(req, chat, body.data.pictureId);
+      const messageId = (await messageIn(chat, body.data.messageId ?? pic?.row.message_id ?? chat.active_leaf)) ?? null;
+      const m = await modelFor(chat.adult, !!pic);
+      const duration = pickDuration(body.data.duration, m.model.durations);
+      let jobId: string;
+      try {
+        jobId = await videoServices[m.provider].start(m.key, m.model, {
+          prompt: body.data.prompt,
+          duration,
+          shape: body.data.shape,
+          audio: body.data.audio && m.model.audio,
+          image: pic ? { data: pic.data, mime: pic.row.mime } : null,
+        });
+      } catch (e: any) {
+        throw new VideoError(e.message, 502);
+      }
+      const rows = await db.query(
+        `INSERT INTO videos (id, created_by, chat_id, message_id, picture_id, prompt, provider, model, job_id, status, duration, adult)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'working',$10,$11) RETURNING ${VIEW}`,
+        [newId(), req.user!.id, chat.id, messageId, pic?.row.id ?? null, body.data.prompt, m.provider, m.model.id, jobId, duration, chat.adult],
+      );
+      kick();
+      return reply.code(202).send(rows[0]);
+    } catch (e) {
+      return send(reply, e);
+    }
+  });
+
+  async function visibleVideo(req: FastifyRequest, id: string) {
+    const v = (await db.query<any>('SELECT * FROM videos WHERE id = $1', [id]))[0];
+    return v && (!v.adult || isUnlocked(req)) ? v : null;
+  }
+
+  app.get('/videos/:id', { preHandler: auth }, async (req, reply) => {
+    const v = await visibleVideo(req, (req.params as any).id);
+    if (!v) return reply.code(404).send({ error: 'not found' });
+    const { job_id: _job, provider: _p, mime: _m, created_by: _c, finished_at: _f, ...view } = v;
+    return view;
+  });
+
+  // The video itself, fetched with your login like pictures. Supports seeking (Range).
+  app.get('/videos/:id/file', { preHandler: auth }, async (req, reply) => {
+    const v = await visibleVideo(req, (req.params as any).id);
+    if (!v || v.status !== 'done' || !dir || !existsSync(fileOf(v))) return reply.code(404).send({ error: 'not found' });
+    const data = readFileSync(fileOf(v));
+    reply.header('Content-Type', v.mime).header('Cache-Control', 'private, max-age=31536000, immutable').header('Accept-Ranges', 'bytes');
+    const range = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range ?? ''));
+    if (range && (range[1] || range[2])) {
+      const start = range[1] ? Number(range[1]) : Math.max(0, data.length - Number(range[2]));
+      const end = range[1] && range[2] ? Math.min(Number(range[2]), data.length - 1) : data.length - 1;
+      if (start >= data.length || start > end) return reply.code(416).header('Content-Range', `bytes */${data.length}`).send();
+      return reply.code(206).header('Content-Range', `bytes ${start}-${end}/${data.length}`).send(data.subarray(start, end + 1));
+    }
+    return reply.send(data);
+  });
+
+  app.delete('/videos/:id', { preHandler: auth }, async (req, reply) => {
+    const v = await visibleVideo(req, (req.params as any).id);
+    if (!v) return reply.code(404).send({ error: 'not found' });
+    await db.query('DELETE FROM videos WHERE id = $1', [v.id]);
+    if (dir) rmSync(fileOf(v), { force: true });
+    return reply.code(204).send();
+  });
+
+  // ---------- checking on jobs in the background ----------
+  let running = false;
+  async function poll() {
+    if (running) return;
+    running = true;
+    try {
+      const jobs = await db.query<any>("SELECT * FROM videos WHERE status = 'working' ORDER BY created_at");
+      if (!jobs.length && timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+      for (const v of jobs) {
+        if (Date.now() - new Date(v.created_at).getTime() > GIVE_UP_MS) {
+          await finish(v.id, { status: 'failed', error: 'The video took too long and was given up on.' });
+          continue;
+        }
+        const key = (await settings.key(v.provider)).value;
+        if (!key) {
+          await finish(v.id, { status: 'failed', error: 'The API key for this video was removed.' });
+          continue;
+        }
+        let result;
+        try {
+          result = await videoServices[v.provider as VideoProvider].check(key, v.model, v.job_id);
+        } catch {
+          continue; // network trouble: try again next time
+        }
+        if (result.state === 'working') {
+          if (result.progress !== undefined) await db.query('UPDATE videos SET progress = $2 WHERE id = $1', [v.id, result.progress]);
+        } else if (result.state === 'failed') {
+          await finish(v.id, { status: 'failed', error: result.error });
+        } else if (dir) {
+          const mime = result.mime.startsWith('video/') ? result.mime : 'video/mp4';
+          writeFileSync(fileOf({ id: v.id, mime }), result.data);
+          await finish(v.id, { status: 'done', mime, cost: result.cost ?? null });
+        }
+      }
+    } catch (e) {
+      app.log.error(e, 'checking videos failed');
+    } finally {
+      running = false;
+    }
+  }
+
+  async function finish(id: string, f: { status: string; error?: string; mime?: string; cost?: number | null }) {
+    await db.query(
+      `UPDATE videos SET status = $2, error = $3, mime = COALESCE($4, mime), cost = COALESCE($5, cost), progress = CASE WHEN $2 = 'done' THEN 1 ELSE progress END, finished_at = now() WHERE id = $1`,
+      [id, f.status, f.error ?? null, f.mime ?? null, f.cost ?? null],
+    );
+  }
+
+  const every = deps.pollMs ?? 8000;
+  let timer: NodeJS.Timeout | null = null;
+  const kick = () => {
+    if (!timer) timer = setInterval(() => void poll(), every);
+  };
+  app.addHook('onReady', async () => {
+    // Jobs that were running when the server restarted carry on.
+    const left = await db.query("SELECT 1 FROM videos WHERE status = 'working' LIMIT 1");
+    if (left.length) kick();
+  });
+  app.addHook('onClose', async () => {
+    if (timer) clearInterval(timer);
+    timer = null;
+  });
+
+  return {
+    videosOf: (chatId: string, adultOk: boolean) =>
+      db.query(`SELECT ${VIEW} FROM videos WHERE chat_id = $1 AND ($2::boolean OR adult = false) ORDER BY created_at`, [chatId, adultOk]),
+    poll,
+  };
+}

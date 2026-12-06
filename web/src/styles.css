@@ -734,6 +734,31 @@ button.row:hover:not(:disabled) {
   }
 }
 
+.edit-box {
+  width: min(100%, 620px);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.edit-box textarea {
+  width: 100%;
+  min-height: 80px;
+  padding: 11px 14px;
+  border-radius: 14px;
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--story-font);
+  font-size: 16px;
+  line-height: 1.45;
+  resize: none;
+}
+.edit-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .msg-actions {
   display: flex;
   align-items: center;
@@ -1470,4 +1495,97 @@ button.row:hover:not(:disabled) {
   align-items: flex-start;
   gap: 4px;
   min-width: 0;
+}
+
+.saved-note {
+  margin-left: 8px;
+  color: var(--accent);
+  font-weight: 600;
+  font-size: 13px;
+}
+.sheet-subhead {
+  margin: 18px 0 4px;
+  font-size: 15px;
+}
+
+/* ---- videos ---- */
+.msg-videos {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+  width: min(100%, 420px);
+}
+.video-card {
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.video-card.working,
+.video-card.failed {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+}
+.video-card.failed {
+  border-color: var(--danger);
+  align-items: flex-start;
+}
+.video-card video {
+  display: block;
+  width: 100%;
+  max-height: 70vh;
+  background: #000;
+}
+.video-loading {
+  width: 100%;
+  aspect-ratio: 9 / 16;
+  max-height: 50vh;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+}
+.video-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px 2px 10px;
+  color: var(--muted);
+}
+.video-bar .icon-btn {
+  width: 34px;
+  height: 34px;
+  color: var(--muted);
+  display: grid;
+  place-items: center;
+}
+.video-prompt {
+  margin: 0;
+  padding: 0 12px 10px;
+  color: var(--muted);
+}
+.video-progress {
+  display: block;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--accent-soft);
+  overflow: hidden;
+  margin-top: 4px;
+}
+.video-progress span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.6s ease;
+}
+.video-price {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--accent-soft);
 }

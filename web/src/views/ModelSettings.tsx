@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api, errorText } from '../api';
-import type { AppSettings, ImageModels, ModelInfo, Source } from '../types';
+import type { AppSettings, ImageModels, ModelInfo, Source, VideoModels } from '../types';
 import { ErrorBanner, Icon, IconButton, Sheet } from '../ui';
 import { refreshOnlineVoices } from '../speech';
 
@@ -132,7 +132,11 @@ export function ModelSettings({ adultUnlocked }: { adultUnlocked: boolean }) {
         onSave={(value) => save({ keys: { venice: value } })}
       />
 
+      <InstructionSettings settings={settings} adultUnlocked={adultUnlocked} save={save} />
+
       <PictureSettings settings={settings} adultUnlocked={adultUnlocked} save={save} />
+
+      <VideoSettings settings={settings} adultUnlocked={adultUnlocked} save={save} />
 
       {adultUnlocked && settings.models.adult && (
         <ModelChain
@@ -148,6 +152,70 @@ export function ModelSettings({ adultUnlocked }: { adultUnlocked: boolean }) {
         />
       )}
     </>
+  );
+}
+
+// Your own system prompt: instructions the AI gets in every chat.
+function InstructionSettings({
+  settings,
+  adultUnlocked,
+  save,
+}: {
+  settings: AppSettings;
+  adultUnlocked: boolean;
+  save: (update: Parameters<typeof api.saveSettings>[0]) => Promise<void>;
+}) {
+  const [main, setMain] = useState(settings.options.system_prompt);
+  const [adult, setAdult] = useState(settings.options.system_prompt_adult ?? '');
+  useEffect(() => setMain(settings.options.system_prompt), [settings.options.system_prompt]);
+  useEffect(() => setAdult(settings.options.system_prompt_adult ?? ''), [settings.options.system_prompt_adult]);
+  const replace = settings.options.system_prompt_replace === '1';
+  return (
+    <section className="group">
+      <h2>System prompt</h2>
+      <div className="card">
+        <label className="card-row stack">
+          <span>Instructions for every chat</span>
+          <textarea
+            rows={5}
+            value={main}
+            placeholder="e.g. Write in the second person, present tense. Keep replies under 200 words. Describe smells and sounds."
+            onChange={(e) => setMain(e.target.value)}
+            onBlur={() => main !== settings.options.system_prompt && void save({ options: { system_prompt: main.trim() || null } })}
+          />
+        </label>
+        <label className="card-row toggle-row">
+          <span>Replace the app's built-in instruction</span>
+          <input
+            type="checkbox"
+            className="switch"
+            checked={replace}
+            onChange={(e) => void save({ options: { system_prompt_replace: e.target.checked ? '1' : null } })}
+          />
+        </label>
+        {adultUnlocked && settings.options.system_prompt_adult !== undefined && (
+          <label className="card-row stack">
+            <span>Extra instructions for adult chats</span>
+            <textarea
+              rows={4}
+              value={adult}
+              placeholder="Only added to adult chats."
+              onChange={(e) => setAdult(e.target.value)}
+              onBlur={() =>
+                adult !== settings.options.system_prompt_adult && void save({ options: { system_prompt_adult: adult.trim() || null } })
+              }
+            />
+          </label>
+        )}
+      </div>
+      <p className="footnote">
+        Sent to the AI at the start of every chat. Write <code>{'{{char}}'}</code> for the character's name and{' '}
+        <code>{'{{user}}'}</code> for yours. The app normally opens with "You are playing [character]… never speak or act for
+        you"; turn on Replace to use your instructions instead of that line. The character, story, rules and memories are
+        still included. Characters and single chats can have their own instructions too (in the character editor, and in a
+        chat under the brain button).
+      </p>
+    </section>
   );
 }
 
@@ -366,6 +434,79 @@ function ModelPicker({
       </ul>
       {results.length === 80 && <p className="hint center">Showing the first 80. Search to narrow it down.</p>}
     </Sheet>
+  );
+}
+
+function VideoSettings({
+  settings,
+  adultUnlocked,
+  save,
+}: {
+  settings: AppSettings;
+  adultUnlocked: boolean;
+  save: (update: Parameters<typeof api.saveSettings>[0]) => Promise<void>;
+}) {
+  const [models, setModels] = useState<VideoModels | null>(null);
+  const keysSet = `${settings.keys.openrouter?.set}${settings.keys.venice?.set}`;
+  useEffect(() => {
+    api.videoModels().then(setModels, () => setModels(null));
+  }, [keysSet, adultUnlocked]);
+
+  const label = (p: string) => (p === 'venice' ? 'Venice' : 'OpenRouter');
+  const nameOf = (value: string | null | undefined) => {
+    if (!value) return 'none available';
+    const [provider, ...rest] = value.split(':');
+    const id = rest.join(':');
+    const m = models?.providers[provider as 'openrouter' | 'venice']?.models.find((x) => x.id === id);
+    return `${m?.name ?? id} (${label(provider)})`;
+  };
+  // Venice lists text and picture versions separately; pick the text one and the app uses its twin to animate.
+  const choices = (p: 'openrouter' | 'venice') => (models?.providers[p]?.models ?? []).filter((m) => m.kind !== 'image');
+
+  const picker = (title: string, value: string, auto: string | null | undefined, onChange: (v: string | null) => void) => (
+    <label className="card-row stack">
+      <span>{title}</span>
+      <select value={value} onChange={(e) => onChange(e.target.value || null)}>
+        <option value="">Automatic: {nameOf(auto)}</option>
+        {(['openrouter', 'venice'] as const).map((p) =>
+          choices(p).length ? (
+            <optgroup key={p} label={label(p)}>
+              {choices(p).map((m) => (
+                <option key={m.id} value={`${p}:${m.id}`}>
+                  {m.name}
+                  {m.detail ? ` · ${m.detail}` : ''}
+                </option>
+              ))}
+            </optgroup>
+          ) : null,
+        )}
+        {value && !choices(value.split(':')[0] as 'openrouter' | 'venice').some((m) => `${value.split(':')[0]}:${m.id}` === value) && (
+          <option value={value}>{value}</option>
+        )}
+      </select>
+    </label>
+  );
+
+  const errors = models ? Object.entries(models.providers).filter(([, v]) => v.error) : [];
+  return (
+    <section className="group">
+      <h2>Videos</h2>
+      <div className="card">
+        {picker('Video model', settings.options.video_model, models?.auto.normal, (v) => void save({ options: { video_model: v } }))}
+        {adultUnlocked &&
+          settings.options.video_model_adult !== undefined &&
+          picker('Adult video model', settings.options.video_model_adult, models?.auto.adult, (v) => void save({ options: { video_model_adult: v } }))}
+      </div>
+      <p className="footnote">
+        Make a short video from any reply (the film button), or open a picture and tap Animate. You always see the price before
+        it's made; a 5-second video costs from a few cents to a couple of dollars, depending on the model. Adult chats use Venice's uncensored models.
+      </p>
+      {errors.map(([p, v]) => (
+        <p key={p} className="form-error">
+          {label(p)}: {v.error}
+        </p>
+      ))}
+    </section>
   );
 }
 

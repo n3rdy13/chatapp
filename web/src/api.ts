@@ -8,6 +8,9 @@ import type {
   ImageModels,
   Picture,
   PictureShape,
+  Video,
+  VideoModels,
+  VideoQuote,
   LoreEntry,
   Lorebook,
   LorebookDraft,
@@ -87,6 +90,9 @@ class Api {
     this.json<{ id: string; name: string }>('POST', '/auth/setup', { name, password, setupKey });
   me = () => this.json<Me>('GET', '/me');
   verifyPassword = (password: string) => this.json<{ ok: true }>('POST', '/auth/verify', { password });
+  // Brings back the login from the server's long-lived cookie, if the phone forgot it.
+  restore = () => this.json<{ token: string }>('POST', '/auth/restore', {});
+  logout = () => this.json<void>('POST', '/auth/logout', {});
 
   // ---- characters ----
   characters = () => this.json<StoryCharacter[]>('GET', '/characters');
@@ -130,6 +136,9 @@ class Api {
   updateScenario = (id: string, d: ScenarioDraft) => this.json<Scenario>('PUT', `/scenarios/${id}`, d);
   deleteScenario = (id: string) => this.json<void>('DELETE', `/scenarios/${id}`);
   chatDetail = (id: string) => this.json<ChatDetail>('GET', `/chats/${id}`);
+  setChatInstructions = (chatId: string, systemPrompt: string) =>
+    this.json<Chat>('PUT', `/chats/${chatId}/instructions`, { system_prompt: systemPrompt });
+  editMessage = (id: string, content: string) => this.json<Message>('PUT', `/messages/${id}`, { content });
   siblings = (messageId: string) => this.json<Message[]>('GET', `/messages/${messageId}/siblings`);
   setBranch = (chatId: string, messageId: string) =>
     this.json<{ active_leaf: string }>('PUT', `/chats/${chatId}/branch`, { messageId });
@@ -172,6 +181,21 @@ class Api {
   deletePicture = (id: string) => this.json<void>('DELETE', `/pictures/${id}`);
   async pictureBlob(id: string): Promise<Blob> {
     return (await this.request('GET', `/pictures/${id}/file`)).blob();
+  }
+  // ---- videos ----
+  videoModels = () => this.json<VideoModels>('GET', '/video-models');
+  videoPrompt = (chatId: string, body: { messageId?: string; pictureId?: string }) =>
+    this.json<{ prompt: string }>('POST', `/chats/${chatId}/video-prompt`, body);
+  videoQuote = (chatId: string, body: { pictureId?: string; duration: number; shape: PictureShape; audio: boolean }) =>
+    this.json<VideoQuote>('POST', `/chats/${chatId}/video-quote`, body);
+  makeVideo = (
+    chatId: string,
+    body: { messageId?: string; pictureId?: string; prompt: string; duration: number; shape: PictureShape; audio: boolean },
+  ) => this.json<Video>('POST', `/chats/${chatId}/videos`, body);
+  video = (id: string) => this.json<Video>('GET', `/videos/${id}`);
+  deleteVideo = (id: string) => this.json<void>('DELETE', `/videos/${id}`);
+  async videoBlob(id: string): Promise<Blob> {
+    return (await this.request('GET', `/videos/${id}/file`)).blob();
   }
   portraitPrompt = (characterId: string) => this.json<{ prompt: string }>('POST', `/characters/${characterId}/portrait-prompt`, {});
   makePortrait = (characterId: string, prompt?: string) =>

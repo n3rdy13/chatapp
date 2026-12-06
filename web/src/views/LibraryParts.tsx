@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { useApp } from '../state';
 import type { LibrarySection } from '../router';
-import { AdultBadge, AdultLockButton, Header, Icon, IconButton } from '../ui';
+import { AdultBadge, Header, Icon, IconButton } from '../ui';
 
 const sectionNames: Record<LibrarySection, string> = {
   characters: 'Characters',
@@ -45,7 +45,7 @@ export function LibraryHeader({ section, add }: { section: LibrarySection; add: 
     );
   return (
     <>
-      <Header title="Library" left={<AdultLockButton />} right={right} />
+      <Header title="Library" right={right} />
       <nav className="segments" aria-label="Library sections">
         {(Object.keys(sectionNames) as LibrarySection[]).map((s) => (
           <a key={s} href={`#/library/${s}`} className={s === section ? 'current' : ''} aria-current={s === section ? 'page' : undefined}>
@@ -108,8 +108,8 @@ export function AdultToggle({ checked, onChange, what }: { checked: boolean; onC
       </label>
       <p className="hint">
         {adultUnlocked
-          ? `Adult ${what}s stay hidden whenever the adult profile is locked.`
-          : `Unlock the adult profile (lock icon at the top) to make an adult ${what}.`}
+          ? `Adult ${what}s stay hidden whenever Adult mode is off.`
+          : `Turn on Adult mode in Settings to make an adult ${what}.`}
       </p>
     </>
   );

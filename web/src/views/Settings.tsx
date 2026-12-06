@@ -37,15 +37,17 @@ export function Settings() {
         <ModelSettings adultUnlocked={adultUnlocked} />
 
         <section className="group">
-          <h2>Adult profile</h2>
+          <h2>Adult mode</h2>
           <div className="card">
-            <button
-              type="button"
-              className="card-row link"
-              onClick={() => (adultUnlocked ? lockAdult() : void unlockAdult())}
-            >
-              {adultUnlocked ? 'Lock now' : faceId ? 'Unlock with Face ID' : 'Unlock with password'}
-            </button>
+            <label className="card-row toggle-row">
+              <span>Adult mode</span>
+              <input
+                type="checkbox"
+                className="switch"
+                checked={adultUnlocked}
+                onChange={(e) => (e.target.checked ? void unlockAdult() : lockAdult())}
+              />
+            </label>
             {hasPasskey && me && (
               <button
                 type="button"
@@ -60,8 +62,9 @@ export function Settings() {
             )}
           </div>
           <p className="footnote">
-            Adult characters and chats stay hidden until you unlock. It locks again whenever you leave the app or switch
-            tabs. {adultUnlocked && 'Choose the models for adult chats under Adult models above.'}
+            When on, adult characters, chats and pictures show up everywhere in the app. It stays on, on this device, until
+            you turn it off here. Turning it on asks for {faceId ? 'Face ID' : 'your password'} once.{' '}
+            {adultUnlocked && 'Choose the models for adult chats under Adult models above.'}
           </p>
         </section>
 

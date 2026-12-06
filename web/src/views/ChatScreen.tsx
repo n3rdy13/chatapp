@@ -3,7 +3,8 @@ import { api, ApiError, errorText } from '../api';
 import { go } from '../router';
 import { useApp } from '../state';
 import { settings, speaker, speechSupported, useSpeakingId, useSpeechError } from '../speech';
-import type { Chat, ChatDetail, Memory, Message, Picture, PictureShape } from '../types';
+import type { Chat, ChatDetail, Memory, Message, Picture, PictureShape, Video } from '../types';
+import { VideoCard, VideoSheet } from '../videos';
 import { PictureImg, PictureViewer } from '../pictures';
 import { AdultBadge, ErrorBanner, Header, Icon, IconButton, Sheet, StoryText } from '../ui';
 
@@ -23,7 +24,7 @@ export function ChatScreen({ id }: { id: string }) {
   const [missing, setMissing] = useState(false);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
-  const [editingFrom, setEditingFrom] = useState<Message | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [autoRead, setAutoRead] = useState(settings.autoRead);
   const [showMemory, setShowMemory] = useState(false);
@@ -32,6 +33,8 @@ export function ChatScreen({ id }: { id: string }) {
   const [painting, setPainting] = useState<Record<string, number>>({});
   const [pictureFor, setPictureFor] = useState<Message | null>(null);
   const [viewing, setViewing] = useState<Picture | null>(null);
+  const [videos, setVideos] = useState<Video[]>([]);
+  const [videoFor, setVideoFor] = useState<{ messageId?: string; pictureId?: string } | null>(null);
 
   const scroller = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
@@ -57,6 +60,7 @@ export function ChatScreen({ id }: { id: string }) {
     setCast(detail.cast);
     setRulebook(detail.rulebook);
     setPictures(detail.pictures ?? []);
+    setVideos(detail.videos ?? []);
     return detail.messages;
   }, [id]);
 
@@ -78,6 +82,7 @@ export function ChatScreen({ id }: { id: string }) {
         setCast(detail.cast);
         setRulebook(detail.rulebook);
         setPictures(detail.pictures ?? []);
+        setVideos(detail.videos ?? []);
       } catch (e) {
         if (!live) return;
         if (e instanceof ApiError && e.status === 404) setMissing(true);
@@ -167,6 +172,33 @@ export function ChatScreen({ id }: { id: string }) {
     }
   };
 
+  // ---- videos: made in the background on the server; check on unfinished ones ----
+  const working = videos.filter((v) => v.status === 'working').map((v) => v.id).join(',');
+  useEffect(() => {
+    if (!working) return;
+    const timer = setInterval(async () => {
+      for (const vid of working.split(',')) {
+        try {
+          const fresh = await api.video(vid);
+          setVideos((vs) => vs.map((v) => (v.id === vid ? fresh : v)));
+        } catch (e) {
+          if (e instanceof ApiError && e.status === 404) setVideos((vs) => vs.filter((v) => v.id !== vid));
+        }
+      }
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [working]);
+
+  const deleteVideo = async (video: Video) => {
+    if (video.status === 'done' && !confirm('Delete this video?')) return;
+    try {
+      await api.deleteVideo(video.id);
+      setVideos((vs) => vs.filter((v) => v.id !== video.id));
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+
   const deletePicture = async (pic: Picture) => {
     if (!confirm('Delete this picture?')) return;
     try {
@@ -186,12 +218,12 @@ export function ChatScreen({ id }: { id: string }) {
     }
   };
 
-  const send = async (override?: string) => {
+  // `editing`: one of your earlier messages, changed and sent again (that makes a new branch).
+  const send = async (override?: string, editing: Message | null = null) => {
     const text = (override ?? input).trim();
     if (!text || sending) return;
-    const editing = editingFrom;
-    setInput('');
-    setEditingFrom(null);
+    if (!editing) setInput('');
+    setEditingId(null);
     speaker.stop();
 
     // Show your message and an empty reply right away; the reply fills in as it streams.
@@ -219,10 +251,15 @@ export function ChatScreen({ id }: { id: string }) {
     await runStream(`/chats/${id}/regenerate`, { messageId: message.id });
   };
 
-  const beginEdit = (message: Message) => {
-    setEditingFrom(message);
-    setInput(message.content);
-    setTimeout(() => textarea.current?.focus(), 0);
+  // Change a message's words in place. Nothing is re-sent.
+  const saveEdit = async (message: Message, text: string) => {
+    try {
+      const saved = await api.editMessage(message.id, text);
+      setMessages((ms) => ms.map((m) => (m.id === message.id ? { ...m, content: saved.content } : m)));
+      setEditingId(null);
+    } catch (e) {
+      setError(errorText(e));
+    }
   };
 
   // step is -1 for the previous alternative, +1 for the next.
@@ -304,7 +341,7 @@ export function ChatScreen({ id }: { id: string }) {
         <main className="page">
           <div className="empty">
             <h2>Chat not found</h2>
-            <p>It may have been removed, or it's hidden while the adult profile is locked.</p>
+            <p>It may have been removed, or it's hidden while Adult mode is off.</p>
           </div>
         </main>
       </>
@@ -331,7 +368,7 @@ export function ChatScreen({ id }: { id: string }) {
                 if (target) setPictureFor(target);
               }}
             />
-            <IconButton icon="brain" label="Memory" onClick={() => setShowMemory(true)} />
+            <IconButton icon="brain" label="Memory and instructions" onClick={() => setShowMemory(true)} />
             {speechSupported && (
               <IconButton
                 icon={autoRead ? 'speaker' : 'mute'}
@@ -356,12 +393,19 @@ export function ChatScreen({ id }: { id: string }) {
               busy={sending}
               onSpeak={() => toggleSpeak(m)}
               onRegenerate={() => void regenerate(m)}
-              onEdit={() => beginEdit(m)}
+              editing={editingId === m.id}
+              onEdit={() => setEditingId(m.id)}
+              onCancelEdit={() => setEditingId(null)}
+              onSaveEdit={(text) => saveEdit(m, text)}
+              onResendEdit={(text) => void send(text, m)}
               onBranch={(step) => void switchBranch(m, step)}
               pictures={pictures.filter((p) => p.message_id === m.id)}
               painting={painting[m.id] ?? 0}
               onPicture={() => setPictureFor(m)}
               onOpenPicture={setViewing}
+              videos={videos.filter((v) => v.message_id === m.id)}
+              onVideo={() => setVideoFor({ messageId: m.id })}
+              onDeleteVideo={(v) => void deleteVideo(v)}
             />
           ))}
         </div>
@@ -376,21 +420,6 @@ export function ChatScreen({ id }: { id: string }) {
           void send();
         }}
       >
-        {editingFrom && (
-          <div className="composer-note">
-            <span>Editing an earlier message. The original stays as another version.</span>
-            <button
-              type="button"
-              className="text-btn small"
-              onClick={() => {
-                setEditingFrom(null);
-                setInput('');
-              }}
-            >
-              Cancel
-            </button>
-          </div>
-        )}
         {asked.length > 0 && !pendingRoll && (
           <div className="roll-asks">
             {asked.map((d) => (
@@ -451,7 +480,9 @@ export function ChatScreen({ id }: { id: string }) {
         </div>
       </form>
 
-      {showMemory && <MemorySheet chatId={id} onClose={() => setShowMemory(false)} />}
+      {showMemory && chat && (
+        <MemorySheet chat={chat} onChatChange={setChat} onClose={() => setShowMemory(false)} />
+      )}
       {pictureFor && (
         <PictureSheet
           chatId={id}
@@ -467,7 +498,28 @@ export function ChatScreen({ id }: { id: string }) {
         />
       )}
       {viewing && (
-        <PictureViewer id={viewing.id} prompt={viewing.prompt} onClose={() => setViewing(null)} onDelete={() => void deletePicture(viewing)} />
+        <PictureViewer
+          id={viewing.id}
+          prompt={viewing.prompt}
+          onClose={() => setViewing(null)}
+          onDelete={() => void deletePicture(viewing)}
+          onAnimate={() => {
+            setVideoFor({ pictureId: viewing.id });
+            setViewing(null);
+          }}
+        />
+      )}
+      {videoFor && (
+        <VideoSheet
+          chatId={id}
+          messageId={videoFor.messageId}
+          pictureId={videoFor.pictureId}
+          onStarted={(v) => {
+            setVideos((vs) => [...vs, v]);
+            setVideoFor(null);
+          }}
+          onClose={() => setVideoFor(null)}
+        />
       )}
       {showDice && <DiceSheet onClose={() => setShowDice(false)} onUse={pickDice} hasText={!!input.trim()} />}
     </div>
@@ -480,24 +532,38 @@ function MessageBubble({
   busy,
   onSpeak,
   onRegenerate,
+  editing,
   onEdit,
+  onCancelEdit,
+  onSaveEdit,
+  onResendEdit,
   onBranch,
   pictures,
   painting,
   onPicture,
   onOpenPicture,
+  videos,
+  onVideo,
+  onDeleteVideo,
 }: {
   message: Message;
   speaking: boolean;
   busy: boolean;
   onSpeak: () => void;
   onRegenerate: () => void;
+  editing: boolean;
   onEdit: () => void;
+  onCancelEdit: () => void;
+  onSaveEdit: (text: string) => Promise<void>;
+  onResendEdit: (text: string) => void;
   onBranch: (step: number) => void;
   pictures: Picture[];
   painting: number;
   onPicture: () => void;
   onOpenPicture: (p: Picture) => void;
+  videos: Video[];
+  onVideo: () => void;
+  onDeleteVideo: (v: Video) => void;
 }) {
   const isUser = message.role === 'user';
   const local = message.id === STREAMING || message.id === LOCAL_USER;
@@ -505,9 +571,20 @@ function MessageBubble({
   const index = message.branch_index ?? 0;
   return (
     <div className={`msg ${isUser ? 'user' : 'assistant'}`}>
-      <div className="bubble" data-selectable="true">
-        {message.content ? <StoryText text={message.content} /> : <span className="typing" aria-label="Writing">•••</span>}
-      </div>
+      {editing ? (
+        <EditBox
+          initial={message.content}
+          isUser={isUser}
+          busy={busy}
+          onCancel={onCancelEdit}
+          onSave={onSaveEdit}
+          onResend={onResendEdit}
+        />
+      ) : (
+        <div className="bubble" data-selectable="true">
+          {message.content ? <StoryText text={message.content} /> : <span className="typing" aria-label="Writing">•••</span>}
+        </div>
+      )}
       {(pictures.length > 0 || painting > 0) && (
         <div className="msg-pictures">
           {pictures.map((p) => (
@@ -520,11 +597,18 @@ function MessageBubble({
           ))}
         </div>
       )}
+      {videos.length > 0 && (
+        <div className="msg-videos">
+          {videos.map((v) => (
+            <VideoCard key={v.id} video={v} onDelete={() => onDeleteVideo(v)} />
+          ))}
+        </div>
+      )}
       {!local && <MessageExtras message={message} />}
       {!local && message.used_backup && (
         <div className="msg-note">Answered by a backup model{message.model ? ` · ${message.model.split('/').pop()}` : ''}</div>
       )}
-      {!local && (
+      {!local && !editing && (
         <div className="msg-actions">
           {speechSupported && (
             <IconButton
@@ -550,13 +634,80 @@ function MessageBubble({
             </span>
           )}
           {!isUser && <IconButton icon="image" label="Picture this" onClick={onPicture} size={18} />}
-          {isUser ? (
-            <IconButton icon="edit" label="Edit and resend" onClick={onEdit} disabled={busy} size={18} />
-          ) : (
-            message.parent_id && <IconButton icon="retry" label="Try again" onClick={onRegenerate} disabled={busy} size={18} />
+          {!isUser && <IconButton icon="film" label="Make a video" onClick={onVideo} size={18} />}
+          <IconButton icon="edit" label="Edit message" onClick={onEdit} disabled={busy} size={18} />
+          {!isUser && message.parent_id && (
+            <IconButton icon="retry" label="Try again" onClick={onRegenerate} disabled={busy} size={18} />
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+// Editing a message in place. Your own messages can also be sent again for a new reply.
+function EditBox({
+  initial,
+  isUser,
+  busy,
+  onCancel,
+  onSave,
+  onResend,
+}: {
+  initial: string;
+  isUser: boolean;
+  busy: boolean;
+  onCancel: () => void;
+  onSave: (text: string) => Promise<void>;
+  onResend: (text: string) => void;
+}) {
+  const [text, setText] = useState(initial);
+  const [saving, setSaving] = useState(false);
+  const box = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight + 2, window.innerHeight * 0.6)}px`;
+  }, [text]);
+  useEffect(() => {
+    const el = box.current;
+    el?.focus();
+    el?.setSelectionRange(el.value.length, el.value.length);
+  }, []);
+  const changed = text.trim() && text.trim() !== initial.trim();
+  return (
+    <div className="edit-box">
+      <textarea ref={box} value={text} onChange={(e) => setText(e.target.value)} aria-label="Edit message" />
+      <div className="edit-actions">
+        <button type="button" className="text-btn small" onClick={onCancel}>
+          Cancel
+        </button>
+        <div className="grow" />
+        {isUser && (
+          <button
+            type="button"
+            className="text-btn small"
+            disabled={!text.trim() || busy}
+            onClick={() => onResend(text)}
+            title="Keeps the old version and gets a new reply to this one"
+          >
+            Save &amp; new reply
+          </button>
+        )}
+        <button
+          type="button"
+          className="text-btn small strong"
+          disabled={!changed || saving}
+          onClick={async () => {
+            setSaving(true);
+            await onSave(text.trim());
+            setSaving(false);
+          }}
+        >
+          Save
+        </button>
+      </div>
     </div>
   );
 }
@@ -595,10 +746,24 @@ function SelectionBar({ voiceId }: { voiceId: string | null }) {
 }
 
 // Facts the story should remember. Pinned ones go first in the prompt.
-function MemorySheet({ chatId, onClose }: { chatId: string; onClose: () => void }) {
+function MemorySheet({ chat, onChatChange, onClose }: { chat: Chat; onChatChange: (c: Chat) => void; onClose: () => void }) {
+  const chatId = chat.id;
   const [items, setItems] = useState<Memory[] | null>(null);
   const [draft, setDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [instructions, setInstructions] = useState(chat.system_prompt ?? '');
+  const [savedNote, setSavedNote] = useState(false);
+
+  const saveInstructions = async () => {
+    if (instructions.trim() === (chat.system_prompt ?? '')) return;
+    try {
+      onChatChange(await api.setChatInstructions(chatId, instructions));
+      setSavedNote(true);
+      setTimeout(() => setSavedNote(false), 1500);
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
 
   const load = useCallback(async () => {
     try {
@@ -621,9 +786,35 @@ function MemorySheet({ chatId, onClose }: { chatId: string; onClose: () => void 
   };
 
   return (
-    <Sheet title="Memory" onClose={onClose}>
-      <p className="hint">Facts the story should always remember. Pinned facts come first.</p>
+    <Sheet
+      title="Memory & instructions"
+      onClose={onClose}
+      actions={
+        <button
+          type="button"
+          className="text-btn strong"
+          onClick={async () => {
+            await saveInstructions();
+            onClose();
+          }}
+        >
+          Done
+        </button>
+      }
+    >
       <ErrorBanner error={error} onClose={() => setError(null)} />
+      <label className="field">
+        <span>Instructions for this chat {savedNote && <span className="saved-note">Saved</span>}</span>
+        <textarea
+          rows={3}
+          value={instructions}
+          placeholder="Only for this chat, e.g. Keep it slow-burn. It's always night."
+          onChange={(e) => setInstructions(e.target.value)}
+          onBlur={() => void saveInstructions()}
+        />
+      </label>
+      <h3 className="sheet-subhead">Memory</h3>
+      <p className="hint">Facts the story should always remember. Pinned facts come first.</p>
       <form
         className="memory-add"
         onSubmit={(e) => {

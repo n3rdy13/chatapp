@@ -143,7 +143,7 @@ test('a chosen model is used; without a prompt one is written first; failures ex
   assert.equal(made.at(-1)!.provider, 'venice');
   assert.equal(made.at(-1)!.prompt, 'A tall woman with silver hair stands at a misty gate.');
   assert.equal(made.at(-1)!.shape, 'portrait');
-  assert.match(lastWriter!.messages[0].content, /Art style: watercolor/);
+  assert.match(lastWriter!.messages[0].content, /Visual style: watercolor/);
 
   const bad = await call('POST', `/chats/${chatId}/pictures`, LOCKED, { prompt: 'FAIL please' });
   assert.equal(bad.statusCode, 502);

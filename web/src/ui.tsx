@@ -106,6 +106,12 @@ const paths: Record<string, ReactNode> = {
       <path d="M20.5 16l-5-5-8.5 8.5" />
     </>
   ),
+  film: (
+    <>
+      <rect x="3.5" y="5.5" width="17" height="13" rx="2" />
+      <path d="M10 9.5v5l4.5-2.5z" />
+    </>
+  ),
   download: (
     <>
       <path d="M12 4v11M7.5 10.5L12 15l4.5-4.5" />
@@ -177,19 +183,6 @@ export function IconButton({
 }
 
 export const AdultBadge = () => <span className="badge-adult">18+</span>;
-
-// Lock icon in the headers. Tap to unlock (Face ID) or lock again.
-export function AdultLockButton() {
-  const { adultUnlocked, unlockAdult, lockAdult } = useApp();
-  return (
-    <IconButton
-      icon={adultUnlocked ? 'unlock' : 'lock'}
-      label={adultUnlocked ? 'Lock adult profile' : 'Unlock adult profile'}
-      active={adultUnlocked}
-      onClick={() => (adultUnlocked ? lockAdult() : void unlockAdult())}
-    />
-  );
-}
 
 export function Header({ title, left, right }: { title: ReactNode; left?: ReactNode; right?: ReactNode }) {
   return (
@@ -281,11 +274,11 @@ export function PasswordPrompt() {
   };
   return (
     <Sheet
-      title="Unlock adult profile"
+      title="Turn on Adult mode"
       onClose={cancelPasswordPrompt}
       actions={
         <button type="submit" form="pw-form" className="text-btn strong" disabled={!password || working}>
-          Unlock
+          Turn on
         </button>
       }
     >

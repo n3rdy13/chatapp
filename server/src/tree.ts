@@ -78,6 +78,12 @@ export async function pathTo(db: Db, leafId: string | null): Promise<Message[]> 
 }
 
 // Alternatives to a message: everything sharing its parent, oldest first.
+// Change a message's words in place (the branch stays as it is).
+export async function editMessage(db: Db, messageId: string, content: string): Promise<Message | null> {
+  const rows = await db.query<Message>('UPDATE messages SET content = $1 WHERE id = $2 RETURNING *', [content, messageId]);
+  return rows[0] ? decode(rows[0]) : null;
+}
+
 export async function siblings(db: Db, messageId: string): Promise<Message[]> {
   const me = (await db.query<Message>('SELECT * FROM messages WHERE id = $1', [messageId]))[0];
   if (!me) return [];

@@ -7,6 +7,8 @@ export interface PromptCharacter {
   scenario: string;
   example_dialogue: string;
   appearance?: string;
+  // The character's own instructions for the AI.
+  system_prompt?: string;
 }
 
 export interface ChatMsg {
@@ -36,6 +38,14 @@ export interface PromptOpts {
   memories: string[];
   path: Message[];
   playerName: string;
+  // Your own instructions: `own` from Settings (it can replace the built-in opening line),
+  // `chat` for this chat only.
+  instructions?: { own?: string; replaceBuiltIn?: boolean; chat?: string };
+}
+
+// {{char}} and {{user}}, as used in community character cards.
+export function fillNames(text: string, char: string, user: string): string {
+  return text.replace(/\{\{char\}\}|<BOT>/gi, char).replace(/\{\{user\}\}|<USER>/gi, user);
 }
 
 function characterBlock(c: PromptCharacter, heading: string): string {
@@ -49,15 +59,23 @@ function characterBlock(c: PromptCharacter, heading: string): string {
 
 // Builds the exact messages sent to the model. This is the heart of the app.
 export function buildPrompt(opts: PromptOpts): ChatMsg[] {
-  const { cast, scenario, lore = [], rulebook, aiDice, memories, path, playerName } = opts;
+  const { cast, scenario, lore = [], rulebook, aiDice, memories, path, playerName, instructions = {} } = opts;
   const parts: string[] = [];
   const solo = !scenario && cast.length === 1 ? cast[0] : null;
+  const own = instructions.own?.trim() ?? '';
+  const replace = !!own && !!instructions.replaceBuiltIn;
+  // The opening instruction: the app's own, or yours in its place.
+  const opening = (builtIn: string) => {
+    parts.push(replace ? own : builtIn);
+    if (own && !replace) parts.push(`## Instructions\n${own}`);
+  };
 
   if (solo) {
     // A one-on-one chat with a character.
-    parts.push(
+    opening(
       `You are playing ${solo.name} in an ongoing story with ${playerName}. Stay in character, move the story forward, and never speak or act for ${playerName}.`,
     );
+    if (solo.system_prompt?.trim()) parts.push(`## How to play ${solo.name}\n${solo.system_prompt.trim()}`);
     if (solo.description.trim()) parts.push(`## About ${solo.name}\n${solo.description.trim()}`);
     if (solo.appearance?.trim()) parts.push(`## Appearance\n${solo.appearance.trim()}`);
     if (solo.personality.trim()) parts.push(`## Personality\n${solo.personality.trim()}`);
@@ -65,7 +83,7 @@ export function buildPrompt(opts: PromptOpts): ChatMsg[] {
   } else {
     // A scenario: the AI narrates and plays everyone except the player.
     const names = cast.map((c) => c.name);
-    parts.push(
+    opening(
       `You are the narrator of an ongoing interactive story with ${playerName}. ` +
         (names.length
           ? `You voice ${names.length === 1 ? names[0] : `all of these characters: ${names.join(', ')}`}, plus anyone else in the world. `
@@ -75,6 +93,10 @@ export function buildPrompt(opts: PromptOpts): ChatMsg[] {
     if (scenario?.premise.trim()) parts.push(`## Scenario: ${scenario.name}\n${scenario.premise.trim()}`);
     else if (scenario) parts.push(`## Scenario: ${scenario.name}`);
     if (cast.length) parts.push(`## Characters\n\n${cast.map((c) => characterBlock(c, `### ${c.name}`)).join('\n\n')}`);
+    const notes = cast.filter((c) => c.system_prompt?.trim());
+    if (notes.length) {
+      parts.push(`## How to play them\n${notes.map((c) => `### ${c.name}\n${c.system_prompt!.trim()}`).join('\n\n')}`);
+    }
   }
 
   if (lore.length) {
@@ -106,6 +128,8 @@ export function buildPrompt(opts: PromptOpts): ChatMsg[] {
     `## How ${playerName} writes\n*Text in asterisks* is an action, "text in quotes" is speech, and ((text in double brackets)) is an out-of-character note to you. Follow those notes; if one asks you something, answer briefly out of character in ((double brackets)), then carry on with the story.`,
   );
 
+  if (instructions.chat?.trim()) parts.push(`## Instructions for this chat\n${instructions.chat.trim()}`);
+
   if (memories.length) parts.push(`## Things to remember\n${memories.map((m) => `- ${m}`).join('\n')}`);
 
   const examples = cast.filter((c) => c.example_dialogue.trim());
@@ -117,10 +141,12 @@ export function buildPrompt(opts: PromptOpts): ChatMsg[] {
     );
   }
 
-  const messages: ChatMsg[] = [{ role: 'system', content: parts.join('\n\n') }];
+  const charName = solo?.name ?? (cast.length === 1 ? cast[0].name : 'the narrator');
+  const fill = (t: string) => fillNames(t, charName, playerName);
+  const messages: ChatMsg[] = [{ role: 'system', content: fill(parts.join('\n\n')) }];
   for (const m of path) {
     if (m.role === 'system') continue;
-    messages.push({ role: m.role, content: m.content });
+    messages.push({ role: m.role, content: fill(m.content) });
   }
   return messages;
 }

@@ -116,7 +116,7 @@ export function registerLibrary(app: FastifyInstance, db: Db, auth: preHandlerHo
     const body = lorebookBody.extend({ entries: z.array(entryBody).max(2000).default([]) }).safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
     const b = body.data;
-    if (b.adult && !isUnlocked(req)) return reply.code(403).send({ error: 'unlock adult profile first' });
+    if (b.adult && !isUnlocked(req)) return reply.code(403).send({ error: 'turn on Adult mode in Settings first' });
     const bookId = newId();
     await db.query(
       'INSERT INTO lorebooks (id, created_by, name, description, scan_depth, budget, adult) VALUES ($1,$2,$3,$4,$5,$6,$7)',
@@ -219,7 +219,7 @@ export function registerLibrary(app: FastifyInstance, db: Db, auth: preHandlerHo
     const body = rulebookBody.safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
     const r = body.data;
-    if (r.adult && !isUnlocked(req)) return reply.code(403).send({ error: 'unlock adult profile first' });
+    if (r.adult && !isUnlocked(req)) return reply.code(403).send({ error: 'turn on Adult mode in Settings first' });
     const rows = await db.query(
       `INSERT INTO rulebooks (id, created_by, name, rules, player_dice, ai_dice, adult)
        VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
@@ -306,7 +306,7 @@ export function registerLibrary(app: FastifyInstance, db: Db, auth: preHandlerHo
     }
     const adult = s.adult || chars.rows.some((c) => c.adult) || books.rows.some((b) => b.adult) || !!rulebook?.adult;
     if (adult && !isUnlocked(req)) {
-      reply.code(403).send({ error: 'unlock adult profile first' });
+      reply.code(403).send({ error: 'turn on Adult mode in Settings first' });
       return null;
     }
     return { ...s, adult, character_ids: chars.rows.map((c) => c.id), lorebook_ids: books.rows.map((b) => b.id) };

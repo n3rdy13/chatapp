@@ -101,18 +101,42 @@ export function registerPictures(
   }
 
   // ---------- writing the prompt ----------
-  async function writePrompt(adult: boolean, task: string, material: string): Promise<string> {
+  // kind: a still picture, a short video, or the movement to add to an existing picture.
+  type PromptKind = 'picture' | 'video' | 'motion';
+  async function writePrompt(adult: boolean, task: string, material: string, kind: PromptKind = 'picture'): Promise<string> {
     const style = (await settings.option('picture_style')).trim();
+    const opening = {
+      picture:
+        'You write prompts for an AI image generator. Output only the prompt: one paragraph of 40–110 words of plain, concrete visual description in the present tense.',
+      video:
+        'You write prompts for an AI video generator. Output only the prompt: one paragraph of 50–120 words describing one continuous shot of a few seconds, in the present tense.',
+      motion:
+        'You write prompts for an AI video generator that brings an existing picture to life. Output only the prompt: 25–70 words in the present tense.',
+    }[kind];
+    const how = {
+      picture:
+        'Describe each person shown using their appearance notes exactly (age, build, hair, eyes, skin, clothing, distinguishing features), plus pose and expression. Then the setting, lighting, mood and camera framing.',
+      video:
+        'Describe each person shown using their appearance notes exactly (age, build, hair, eyes, skin, clothing), then what they do and how they move, how the camera moves (e.g. slow push in, pan, handheld), the setting, lighting and mood. Keep the action simple enough for a few seconds.',
+      motion:
+        'The picture already shows who and where. Describe only what moves and how: body movement, expressions, hair and clothes, things in the scene (wind, fire, water, light), and the camera movement. Keep it subtle and natural, a few seconds long.',
+    }[kind];
     const system = [
-      'You write prompts for an AI image generator. Output only the prompt: one paragraph of 40–110 words of plain, concrete visual description in the present tense.',
+      opening,
       task,
-      'Describe each person shown using their appearance notes exactly (age, build, hair, eyes, skin, clothing, distinguishing features), plus pose and expression. Then the setting, lighting, mood and camera framing.',
-      'No names (the generator doesn\'t know them), no dialogue, no words or captions in the picture, no story summary, no lists.',
-      style ? `Art style: ${style}. Say it in the prompt.` : 'Choose an art style that suits the story and say it in the prompt.',
+      how,
+      `No names (the generator doesn't know them), no words or captions on screen, no story summary, no lists.${kind === 'picture' ? ' No dialogue.' : ''}`,
+      kind === 'motion'
+        ? ''
+        : style
+          ? `Visual style: ${style}. Say it in the prompt.`
+          : 'Choose a visual style that suits the story and say it in the prompt.',
       adult
         ? 'This is for an adult (18+) story: nudity and explicit content between adults are allowed when the scene calls for it. Everyone shown must be clearly adult.'
         : 'Keep it non-explicit: no nudity or sexual content.',
-    ].join('\n');
+    ]
+      .filter(Boolean)
+      .join('\n');
     const models = (await settings.models(adult ? 'adult' : 'normal')).list;
     const result: FallbackResult = { usedBackup: false, failures: [] };
     let text = '';
@@ -133,21 +157,21 @@ export function registerPictures(
         text += piece;
       }
     } catch (e: any) {
-      throw new PictureError(`Couldn't write the picture description: ${e.message}`, 502);
+      throw new PictureError(`Couldn't write the ${kind === 'picture' ? 'picture' : 'video'} description: ${e.message}`, 502);
     }
     const prompt = text
       .replace(/^```\w*|```$/g, '')
-      .replace(/^\s*(prompt|image prompt)\s*:\s*/i, '')
+      .replace(/^\s*(prompt|image prompt|video prompt)\s*:\s*/i, '')
       .replace(/^["“]|["”]$/g, '')
       .trim();
-    if (!prompt) throw new PictureError("Couldn't write the picture description. Try again.", 502);
+    if (!prompt) throw new PictureError(`Couldn't write the ${kind === 'picture' ? 'picture' : 'video'} description. Try again.`, 502);
     return prompt.slice(0, 2000);
   }
 
   const appearanceOf = (c: any) =>
     c.appearance?.trim() ? `Appearance: ${clip(c.appearance, 800)}` : c.description?.trim() ? `Appearance (from their description): ${clip(c.description, 500)}` : 'Appearance: not described';
 
-  async function promptForChat(req: FastifyRequest, chat: any, messageId: string | null) {
+  async function promptForChat(req: FastifyRequest, chat: any, messageId: string | null, kind: PromptKind = 'picture') {
     const ctx = await deps.chatContext(chat);
     const leaf = messageId ?? chat.active_leaf;
     const path = await pathTo(db, leaf);
@@ -161,12 +185,15 @@ export function registerPictures(
     if (setting?.trim()) parts.push(`## Setting\n${clip(setting, 800)}`);
     parts.push(`## The story so far (most recent last)\n${recent.map((m) => `${speaker(m)}: ${clip(m.content, 1200)}`).join('\n\n')}`);
     parts.push(
-      `${req.user!.name} is the player; only show them if the moment needs it. Describe the single moment at the very end of the last message as one picture.`,
+      kind === 'picture'
+        ? `${req.user!.name} is the player; only show them if the moment needs it. Describe the single moment at the very end of the last message as one picture.`
+        : `${req.user!.name} is the player; only show them if the moment needs it. Describe the moment at the very end of the last message as one short video shot.`,
     );
     return writePrompt(
       chat.adult,
-      'You turn a moment from an interactive story into a picture.',
+      kind === 'picture' ? 'You turn a moment from an interactive story into a picture.' : 'You turn a moment from an interactive story into a short video clip.',
       parts.join('\n\n'),
+      kind,
     );
   }
 
@@ -368,6 +395,25 @@ export function registerPictures(
   });
 
   return {
+    // For videos (videos.ts): the same writer, and the saved picture files.
+    writeVideoPrompt: (req: FastifyRequest, chat: any, messageId: string | null) => promptForChat(req, chat, messageId, 'video'),
+    async writeMotionPrompt(req: FastifyRequest, chat: any, picture: { prompt: string; message_id: string | null }) {
+      const ctx = await deps.chatContext(chat);
+      const recent = picture.message_id ? (await pathTo(db, picture.message_id)).slice(-2) : [];
+      const material = [
+        picture.prompt ? `## The picture shows\n${clip(picture.prompt, 1500)}` : '## The picture\nNo description saved.',
+        recent.length ? `## What is happening in the story\n${recent.map((m) => clip(m.content, 800)).join('\n\n')}` : '',
+        ctx.cast.length ? `## Who may be in it\n${ctx.cast.map((c: any) => `${c.name}: ${appearanceOf(c)}`).join('\n')}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+      return writePrompt(chat.adult, 'You bring a picture from an interactive story to life.', material, 'motion');
+    },
+    async pictureFile(req: FastifyRequest, id: string): Promise<{ row: any; data: Buffer } | null> {
+      const p = await visiblePicture(req, id);
+      if (!p || !dir || !existsSync(fileOf(p))) return null;
+      return { row: p, data: readFileSync(fileOf(p)) };
+    },
     // Chat pictures for GET /chats/:id.
     picturesOf: (chatId: string) =>
       db.query('SELECT id, message_id, prompt, model, created_at FROM pictures WHERE chat_id = $1 ORDER BY created_at', [chatId]),

@@ -159,6 +159,7 @@ export function CharacterEditor({
         first_message: draft.first_message,
         example_dialogue: draft.example_dialogue,
         appearance: draft.appearance ?? '',
+        system_prompt: draft.system_prompt ?? '',
         voice_id: draft.voice_id || null,
         adult: draft.adult,
         lorebook_ids: lorebookIds,
@@ -216,6 +217,12 @@ export function CharacterEditor({
         {area('scenario', 'Setting', 'Where and when the story starts', 3)}
         {area('first_message', 'Opening message', 'The first thing they say or do')}
         {area('example_dialogue', 'Example dialogue (optional)', 'A sample of how they talk', 3)}
+        {area(
+          'system_prompt',
+          'Instructions for the AI (optional)',
+          'How the AI should play them, e.g. "Never break character. {{char}} only speaks in rhymes." Added to every chat with them.',
+          3,
+        )}
 
         {speechSupported && (
           <div className="field">

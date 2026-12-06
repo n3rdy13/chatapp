@@ -11,6 +11,7 @@ export interface CharacterFields {
   scenario: string;
   first_message: string;
   example_dialogue: string;
+  system_prompt: string;
 }
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -53,6 +54,9 @@ export function normalizeCard(raw: any): CharacterFields {
     scenario: str(d.scenario),
     first_message: str(d.first_mes ?? d.first_message),
     example_dialogue: str(d.mes_example ?? d.example_dialogue),
+    // The card author's instructions for the AI (SillyTavern's "{{original}}" means the
+    // app's own instructions, which are always kept here, so it is dropped).
+    system_prompt: str(d.system_prompt).replace(/\{\{original\}\}/gi, '').trim(),
   };
 }
 

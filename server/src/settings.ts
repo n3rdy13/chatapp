@@ -15,8 +15,18 @@ export const OPTION_DEFAULTS = {
   image_model_adult: '',
   // Added to every picture description, e.g. "watercolor illustration".
   picture_style: '',
+  // Your own instructions for the AI: one for every chat, one only for adult chats.
+  system_prompt: '',
+  system_prompt_adult: '',
+  // '1' means your instructions replace the app's built-in opening instruction.
+  system_prompt_replace: '',
+  // Video models, like the picture ones; empty means pick automatically.
+  video_model: '',
+  video_model_adult: '',
 };
 export type OptionName = keyof typeof OPTION_DEFAULTS;
+// Only shown and changed while Adult mode is on.
+export const ADULT_ONLY_OPTIONS: OptionName[] = ['image_model_adult', 'system_prompt_adult', 'video_model_adult'];
 
 export interface EnvDefaults {
   keys: Partial<Record<KeyName, string>>;
