@@ -5,6 +5,7 @@ import { api, ApiError } from './api';
 import { deviceUnlockAvailable, hasDevicePasskey, setUpDevicePasskey, unlockWithDevice } from './lock';
 import type { Me } from './types';
 import { speaker } from './speech';
+import { forgetDevice } from './notifications';
 
 interface AppState {
   me: Me | null;
@@ -84,6 +85,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(() => {
     setAdult(false);
     speaker.stop();
+    forgetDevice();
     void api.logout().catch(() => {});
     api.token = null;
     store.remove('token');

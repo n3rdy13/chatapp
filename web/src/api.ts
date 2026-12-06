@@ -129,6 +129,14 @@ class Api {
     this.json<Message>('POST', `/chats/${chatId}/messages`, { content, reply: false, stream: false });
   typing = (chatId: string) => this.json<void>('POST', `/chats/${chatId}/typing`);
 
+  // ---- notifications ----
+  pushKey = () => this.json<{ publicKey: string }>('GET', '/push/key');
+  pushStatus = (endpoint: string) => this.json<{ on: boolean; together?: boolean; videos?: boolean }>('POST', '/push/status', { endpoint });
+  savePush = (subscription: PushSubscriptionJSON, prefs: { together: boolean; videos: boolean }) =>
+    this.json<{ on: true; together: boolean; videos: boolean }>('PUT', '/push/subscription', { subscription, ...prefs });
+  deletePush = (endpoint: string) => this.json<void>('DELETE', '/push/subscription', { endpoint });
+  testPush = (endpoint: string) => this.json<{ ok: true }>('POST', '/push/test', { endpoint });
+
   // ---- backups ----
   backups = () => this.json<Backups>('GET', '/backups');
   startBackup = () => this.json<{ running: boolean }>('POST', '/backups');

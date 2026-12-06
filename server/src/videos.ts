@@ -57,6 +57,8 @@ export function registerVideos(
     chatIsHidden: (req: FastifyRequest, chatId: string | null) => Promise<boolean>;
     // Tells the chat's screens that a video finished.
     onChange?: (chatId: string) => void;
+    // A video finished (or failed): tells the person who asked for it.
+    onFinished?: (video: { id: string; chat_id: string; created_by: string; status: string; adult: boolean }) => void;
   },
 ) {
   const { settings, videoServices, pictures } = deps;
@@ -341,12 +343,15 @@ export function registerVideos(
   }
 
   async function finish(id: string, f: { status: string; error?: string; mime?: string; cost?: number | null }) {
-    const row = (await db.query<any>('SELECT chat_id FROM videos WHERE id = $1', [id]))[0];
-    if (row?.chat_id) deps.onChange?.(row.chat_id);
     await db.query(
       `UPDATE videos SET status = $2, error = $3, mime = COALESCE($4, mime), cost = COALESCE($5, cost), progress = CASE WHEN $2 = 'done' THEN 1 ELSE progress END, finished_at = now() WHERE id = $1`,
       [id, f.status, f.error ?? null, f.mime ?? null, f.cost ?? null],
     );
+    const row = (await db.query<any>('SELECT id, chat_id, created_by, status, adult FROM videos WHERE id = $1', [id]))[0];
+    if (row?.chat_id) {
+      deps.onChange?.(row.chat_id);
+      deps.onFinished?.(row);
+    }
   }
 
   const every = deps.pollMs ?? 8000;

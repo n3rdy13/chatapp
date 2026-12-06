@@ -33,8 +33,10 @@ import { SCHEMA } from './schema.js';
 
 const run = promisify(execFile);
 
-// Every table, parents before children. Sign-ins aren't backed up, so nobody is signed out by a restore.
-export const BACKUP_TABLES = [...SCHEMA.matchAll(/CREATE TABLE IF NOT EXISTS (\w+)/g)].map((m) => m[1]).filter((t) => t !== 'sessions');
+// Every table, parents before children. Sign-ins and phones that get notifications aren't backed up,
+// so a restore doesn't sign anyone out or stop their notifications.
+const DEVICE_TABLES = ['sessions', 'push_subscriptions'];
+export const BACKUP_TABLES = [...SCHEMA.matchAll(/CREATE TABLE IF NOT EXISTS (\w+)/g)].map((m) => m[1]).filter((t) => !DEVICE_TABLES.includes(t));
 
 export const KEEP = 5;
 export type BackupKind = 'nightly' | 'manual' | 'before-restore';
@@ -184,6 +186,7 @@ export async function restoreBackup(db: Db, file: string, opts: { backupDir: str
       }
       // Sign-ins for accounts that aren't in the backup no longer work.
       await q('DELETE FROM sessions WHERE user_id NOT IN (SELECT id FROM users)');
+      await q('DELETE FROM push_subscriptions WHERE user_id NOT IN (SELECT id FROM users)');
     });
 
     const restored = join(work, opts.mediaDir ? basename(opts.mediaDir) : 'media');

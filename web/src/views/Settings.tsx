@@ -6,6 +6,7 @@ import { VoicePicker } from '../VoicePicker';
 import { ErrorBanner, Header } from '../ui';
 import { ModelSettings } from './ModelSettings';
 import { BackupSettings } from './BackupSettings';
+import { NotificationSettings } from './NotificationSettings';
 
 export function Settings() {
   const { me, adultUnlocked, unlockAdult, lockAdult, logout } = useApp();
@@ -128,6 +129,8 @@ export function Settings() {
             </p>
           </section>
         )}
+
+        <NotificationSettings />
 
         <BackupSettings />
 

@@ -126,8 +126,11 @@ export function ChatScreen({ id }: { id: string }) {
   // ---- playing together: live updates from the other player ----
   const together = !!chat?.together;
   const [liveRound, setLiveRound] = useState(0);
+  // The live connection is closed while the app is in the background, so the server knows
+  // you're not looking and sends a notification instead.
+  const [visible, setVisible] = useState(() => document.visibilityState === 'visible');
   useEffect(() => {
-    if (!together) {
+    if (!together || !visible) {
       setPresent([]);
       return;
     }
@@ -180,7 +183,7 @@ export function ChatScreen({ id }: { id: string }) {
       let first = true;
       while (!ctrl.signal.aborted) {
         try {
-          if (!first) await reload();
+          if (!first || liveRound > 0) await reload();
           first = false;
           await api.live(id, onEvent, ctrl.signal);
           wait = 1000;
@@ -199,14 +202,18 @@ export function ChatScreen({ id }: { id: string }) {
       setRemote(null);
       setTypingName(null);
     };
-  }, [id, together, me?.id, reload, liveRound]);
+  }, [id, together, me?.id, reload, liveRound, visible]);
 
-  // Phones drop connections in the background: start fresh when the app comes back.
+  // Back from the background: reconnect and catch up on anything missed.
   useEffect(() => {
     if (!together) return;
-    const onVisible = () => document.visibilityState === 'visible' && setLiveRound((n) => n + 1);
-    document.addEventListener('visibilitychange', onVisible);
-    return () => document.removeEventListener('visibilitychange', onVisible);
+    const onChange = () => {
+      const now = document.visibilityState === 'visible';
+      setVisible(now);
+      if (now) setLiveRound((n) => n + 1);
+    };
+    document.addEventListener('visibilitychange', onChange);
+    return () => document.removeEventListener('visibilitychange', onChange);
   }, [together]);
 
   const nameOf = (authorId?: string | null) => players.find((p) => p.id === authorId)?.name ?? null;

@@ -225,4 +225,16 @@ CREATE TABLE IF NOT EXISTS videos (
 );
 CREATE INDEX IF NOT EXISTS videos_chat_idx ON videos(chat_id);
 ALTER TABLE videos ADD COLUMN IF NOT EXISTS key_name TEXT;
+
+-- Phones (or browsers) that get notifications, and which kinds.
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id               TEXT PRIMARY KEY,
+  user_id          TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  endpoint         TEXT NOT NULL UNIQUE,
+  p256dh           TEXT NOT NULL,
+  auth             TEXT NOT NULL,
+  notify_together  BOOLEAN NOT NULL DEFAULT true,
+  notify_videos    BOOLEAN NOT NULL DEFAULT true,
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 `;

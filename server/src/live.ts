@@ -55,6 +55,11 @@ export class LiveHub {
     }
   }
 
+  // Who has this chat open right now.
+  present(chatId: string): Set<string> {
+    return new Set([...(this.rooms.get(chatId) ?? [])].map((s) => s.userId));
+  }
+
   private presence(chatId: string) {
     const users = new Map<string, string>();
     for (const s of this.rooms.get(chatId) ?? []) users.set(s.userId, s.name);

@@ -26,6 +26,7 @@ import { defaultVideoServices, type VideoProvider, type VideoService } from './v
 import { defaultImageServices, type ImageProvider, type ImageService } from './images.js';
 import { tryKeys } from './keys.js';
 import { registerBackups } from './backups.js';
+import { preview, registerPush, type PushSender } from './push.js';
 
 const characterBody = z.object({
   name: z.string().min(1),
@@ -65,6 +66,8 @@ export function buildApp(opts: {
   backupDir?: string;
   // false turns off the nightly backup (tests).
   backupSchedule?: boolean;
+  // Sends phone notifications (tests pass a fake).
+  pushSender?: PushSender;
 }) {
   const { db, completer, setupKey, webDir, firstTokenMs } = opts;
   const settings = new Settings(db, {
@@ -103,7 +106,34 @@ export function buildApp(opts: {
     chatFor,
     chatIsHidden,
     onChange: (chatId) => hub.emit(chatId, { type: 'changed' }),
+    onFinished: (v) => {
+      if (hub.present(v.chat_id).has(v.created_by)) return;
+      void (async () => {
+        const chat = (await db.query<any>('SELECT title FROM chats WHERE id = $1', [v.chat_id]))[0];
+        await push.notify([v.created_by], 'videos', {
+          title: v.status === 'done' ? 'Your video is ready' : "Your video couldn't be made",
+          body: v.adult ? 'Open the app to see it.' : (chat?.title ?? ''),
+          url: `#/chats/${v.chat_id}`,
+          tag: `video-${v.id}`,
+        });
+      })();
+    },
   });
+  const push = registerPush(app, db, auth, { sender: opts.pushSender });
+
+  // Tells the people in a chat played together that something happened, unless they're
+  // looking at it right now (or are the one who did it).
+  function notifyPlayers(chat: any, players: { id: string }[], exceptUser: string | null, title: string, text: string) {
+    if (!chat.together) return;
+    const here = hub.present(chat.id);
+    const to = players.map((p) => p.id).filter((id) => id !== exceptUser && !here.has(id));
+    void push.notify(to, 'together', {
+      title,
+      body: chat.adult ? 'Open the app to see it.' : preview(text),
+      url: `#/chats/${chat.id}`,
+      tag: `chat-${chat.id}`,
+    });
+  }
   registerBackups(app, db, auth, {
     backupDir: opts.backupDir,
     mediaDir: opts.mediaDir,
@@ -770,6 +800,8 @@ export function buildApp(opts: {
       hub.emit(chat.id, { type: 'streaming', parentId: leafId, text }, sender);
     };
     const finished = () => hub.emit(chat.id, { type: 'changed' }, sender);
+    // In a chat played together, whoever isn't looking hears that the story moved on.
+    const announce = () => notifyPlayers(chat, players, null, chat.title, text);
     if (stream) {
       reply.raw.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
       try {
@@ -779,6 +811,7 @@ export function buildApp(opts: {
           showLive();
         }
         const saved = await save();
+        announce();
         reply.raw.write(`data: ${JSON.stringify({ done: true, message: saved })}\n\n`);
       } catch (e: any) {
         reply.raw.write(`data: ${JSON.stringify({ error: e.message })}\n\n`);
@@ -797,6 +830,7 @@ export function buildApp(opts: {
       return reply.code(502).send({ error: e.message });
     }
     const saved = await save();
+    announce();
     finished();
     return reply.code(201).send(saved);
   }
@@ -835,6 +869,7 @@ export function buildApp(opts: {
       content: rolled ? rolled.content : body.data.content,
       rolls: rolled ? { player: rolled.roll } : undefined,
     });
+    if (chat.together) notifyPlayers(chat, await playersOf(chat), req.user!.id, `${req.user!.name} · ${chat.title}`, userMsg.content);
     if (!body.data.reply) return reply.code(201).send(userMsg);
     return replyTo(req, reply, chat, userMsg.id, body.data.stream);
     });
