@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import type { Db } from './db.js';
 import { newId } from './db.js';
-import type { Settings } from './settings.js';
+import type { KeyName, Settings } from './settings.js';
+import { tryKeys, type NamedKey } from './keys.js';
 import { isUnlocked } from './library.js';
 import {
   VIDEO_PROVIDERS,
@@ -66,12 +67,13 @@ export function registerVideos(
   // ---------- which video model ----------
   const listCache = new Map<VideoProvider, { at: number; key: string; list: VideoModel[] }>();
   async function listFor(provider: VideoProvider): Promise<{ configured: boolean; models: VideoModel[]; error?: string }> {
-    const key = (await settings.key(provider)).value;
-    if (!key) return { configured: false, models: [] };
+    const keys = await settings.keys(provider);
+    if (!keys.length) return { configured: false, models: [] };
+    const key = keys.map((k) => k.value).join('|');
     const cached = listCache.get(provider);
     if (cached && cached.key === key && Date.now() - cached.at < 3_600_000) return { configured: true, models: cached.list };
     try {
-      const list = await videoServices[provider].list(key);
+      const list = await tryKeys(keys, (k) => videoServices[provider].list(k));
       listCache.set(provider, { at: Date.now(), key, list });
       return { configured: true, models: list };
     } catch (e: any) {
@@ -87,7 +89,7 @@ export function registerVideos(
 
   // The chosen model if it can do the job (for Venice, a text-to-video choice brings along its
   // picture-to-video twin), otherwise an automatic pick.
-  async function modelFor(adult: boolean, needImage: boolean): Promise<{ provider: VideoProvider; model: VideoModel; key: string }> {
+  async function modelFor(adult: boolean, needImage: boolean): Promise<{ provider: VideoProvider; model: VideoModel; keys: NamedKey[] }> {
     const all = await lists();
     const fits = (m: VideoModel) => (needImage ? m.kind !== 'text' : m.kind !== 'image');
     const find = (p: VideoProvider, id: string) => all[p]?.find((m) => m.id === id);
@@ -116,9 +118,9 @@ export function registerVideos(
             : 'Videos need an OpenRouter or Venice key. Add one in Settings.',
       );
     }
-    const key = (await settings.key(pick.provider)).value;
-    if (!key) throw new VideoError(`The chosen video model uses ${pick.provider === 'venice' ? 'Venice' : 'OpenRouter'}, but there's no key for it.`);
-    return { ...pick, key };
+    const keys = await settings.keys(pick.provider);
+    if (!keys.length) throw new VideoError(`The chosen video model uses ${pick.provider === 'venice' ? 'Venice' : 'OpenRouter'}, but there's no key for it.`);
+    return { ...pick, keys };
   }
 
   const send = (reply: FastifyReply, e: unknown) => {
@@ -188,7 +190,7 @@ export function registerVideos(
       let price: { usd: number | null; estimated: boolean } = { usd: null, estimated: true };
       let priceError: string | undefined;
       try {
-        price = await videoServices[m.provider].quote(m.key, m.model, { duration, shape: body.data.shape, audio, image: null });
+        price = await tryKeys(m.keys, (k) => videoServices[m.provider].quote(k, m.model, { duration, shape: body.data.shape, audio, image: null }));
       } catch (e: any) {
         priceError = e.message;
       }
@@ -229,22 +231,26 @@ export function registerVideos(
       const messageId = (await messageIn(chat, body.data.messageId ?? pic?.row.message_id ?? chat.active_leaf)) ?? null;
       const m = await modelFor(chat.adult, !!pic);
       const duration = pickDuration(body.data.duration, m.model.durations);
-      let jobId: string;
+      let started: { jobId: string; keyName: string };
       try {
-        jobId = await videoServices[m.provider].start(m.key, m.model, {
-          prompt: body.data.prompt,
-          duration,
-          shape: body.data.shape,
-          audio: body.data.audio && m.model.audio,
-          image: pic ? { data: pic.data, mime: pic.row.mime } : null,
-        });
+        started = await tryKeys(m.keys, async (k, keyName) => ({
+          keyName,
+          jobId: await videoServices[m.provider].start(k, m.model, {
+            prompt: body.data.prompt,
+            duration,
+            shape: body.data.shape,
+            audio: body.data.audio && m.model.audio,
+            image: pic ? { data: pic.data, mime: pic.row.mime } : null,
+          }),
+        }));
       } catch (e: any) {
         throw new VideoError(e.message, 502);
       }
+      // The job is checked with the same key that started it.
       const rows = await db.query(
-        `INSERT INTO videos (id, created_by, chat_id, message_id, picture_id, prompt, provider, model, job_id, status, duration, adult)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'working',$10,$11) RETURNING ${VIEW}`,
-        [newId(), req.user!.id, chat.id, messageId, pic?.row.id ?? null, body.data.prompt, m.provider, m.model.id, jobId, duration, chat.adult],
+        `INSERT INTO videos (id, created_by, chat_id, message_id, picture_id, prompt, provider, model, job_id, status, duration, adult, key_name)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'working',$10,$11,$12) RETURNING ${VIEW}`,
+        [newId(), req.user!.id, chat.id, messageId, pic?.row.id ?? null, body.data.prompt, m.provider, m.model.id, started.jobId, duration, chat.adult, started.keyName],
       );
       kick();
       return reply.code(202).send(rows[0]);
@@ -306,7 +312,7 @@ export function registerVideos(
           await finish(v.id, { status: 'failed', error: 'The video took too long and was given up on.' });
           continue;
         }
-        const key = (await settings.key(v.provider)).value;
+        const key = (await settings.key((v.key_name || v.provider) as KeyName)).value;
         if (!key) {
           await finish(v.id, { status: 'failed', error: 'The API key for this video was removed.' });
           continue;

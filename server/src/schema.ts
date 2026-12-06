@@ -224,4 +224,5 @@ CREATE TABLE IF NOT EXISTS videos (
   finished_at  TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS videos_chat_idx ON videos(chat_id);
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS key_name TEXT;
 `;

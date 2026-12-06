@@ -4,6 +4,7 @@
 // A video model is stored as one string:  openrouter:<model id>  or  venice:<model id>
 
 import type { ImageShape } from './images.js';
+import { withStatus } from './keys.js';
 
 export type VideoProvider = 'openrouter' | 'venice';
 export const VIDEO_PROVIDERS: VideoProvider[] = ['openrouter', 'venice'];
@@ -85,9 +86,10 @@ async function failure(service: string, res: Response): Promise<Error> {
   } catch {
     // not JSON
   }
-  if (res.status === 401 || res.status === 403) return new Error(`${service} didn't accept the API key.`);
-  if (res.status === 402) return new Error(`${service} says there isn't enough credit on the account.`);
-  return new Error(`${service} couldn't make the video${detail ? `: ${detail}` : ` (error ${res.status})`}.`);
+  const err = (m: string) => withStatus(new Error(m), res.status);
+  if (res.status === 401 || res.status === 403) return err(`${service} didn't accept the API key.`);
+  if (res.status === 402) return err(`${service} says there isn't enough credit on the account.`);
+  return err(`${service} couldn't make the video${detail ? `: ${detail}` : ` (error ${res.status})`}.`);
 }
 
 const dataUrl = (img: { data: Buffer; mime: string }) => `data:${img.mime};base64,${img.data.toString('base64')}`;

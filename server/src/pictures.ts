@@ -6,6 +6,7 @@ import type { Db } from './db.js';
 import { newId } from './db.js';
 import { completeWithFallback, type Completer, type FallbackResult } from './llm.js';
 import type { Settings } from './settings.js';
+import { tryKeys, type NamedKey } from './keys.js';
 import { isUnlocked } from './library.js';
 import { pathTo } from './tree.js';
 import {
@@ -63,12 +64,13 @@ export function registerPictures(
   // ---------- which picture model ----------
   const listCache = new Map<ImageProvider, { at: number; key: string; list: ImageModel[] }>();
   async function listFor(provider: ImageProvider): Promise<{ configured: boolean; models: ImageModel[]; error?: string }> {
-    const key = (await settings.key(provider)).value;
-    if (!key) return { configured: false, models: [] };
+    const keys = await settings.keys(provider);
+    if (!keys.length) return { configured: false, models: [] };
+    const key = keys.map((k) => k.value).join('|');
     const cached = listCache.get(provider);
     if (cached && cached.key === key && Date.now() - cached.at < 3_600_000) return { configured: true, models: cached.list };
     try {
-      const list = await imageServices[provider].list(key);
+      const list = await tryKeys(keys, (k) => imageServices[provider].list(k));
       listCache.set(provider, { at: Date.now(), key, list });
       return { configured: true, models: list };
     } catch (e: any) {
@@ -82,7 +84,7 @@ export function registerPictures(
     return autoPick(adult, lists);
   }
 
-  async function modelFor(adult: boolean): Promise<{ provider: ImageProvider; model: string; key: string }> {
+  async function modelFor(adult: boolean): Promise<{ provider: ImageProvider; model: string; keys: NamedKey[] }> {
     const chosen = parseImageModel(await settings.option(adult ? 'image_model_adult' : 'image_model'));
     const pick = chosen ?? (await autoChoice(adult));
     if (!pick) {
@@ -92,13 +94,13 @@ export function registerPictures(
           : 'Pictures need an OpenRouter or Venice key. Add one in Settings.',
       );
     }
-    const key = (await settings.key(pick.provider)).value;
-    if (!key) {
+    const keys = await settings.keys(pick.provider);
+    if (!keys.length) {
       throw new PictureError(
         `The chosen picture model uses ${pick.provider === 'venice' ? 'Venice' : 'OpenRouter'}, but there's no key for it. Add one in Settings.`,
       );
     }
-    return { ...pick, key };
+    return { ...pick, keys };
   }
 
   // ---------- writing the prompt ----------
@@ -225,7 +227,7 @@ export function registerPictures(
     const m = await modelFor(opts.adult);
     let img;
     try {
-      img = await imageServices[m.provider].make(m.key, m.model, opts.prompt, opts.shape, { adult: opts.adult });
+      img = await tryKeys(m.keys, (k) => imageServices[m.provider].make(k, m.model, opts.prompt, opts.shape, { adult: opts.adult }));
     } catch (e: any) {
       throw new PictureError(e.message, 502);
     }

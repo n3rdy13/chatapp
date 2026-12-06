@@ -4,8 +4,10 @@ import type { Db } from './db.js';
 // win over the server file (/etc/story.env); the file is the fallback.
 
 export type ModelKind = 'normal' | 'adult';
-export type KeyName = 'openrouter' | 'elevenlabs' | 'venice';
-export const KEY_NAMES: KeyName[] = ['openrouter', 'elevenlabs', 'venice'];
+export type KeyName = 'openrouter' | 'elevenlabs' | 'venice' | 'venice_backup';
+export const KEY_NAMES: KeyName[] = ['openrouter', 'elevenlabs', 'venice', 'venice_backup'];
+// A second key tried when the main one is refused or out of credit.
+export const BACKUP_KEY: Partial<Record<KeyName, KeyName>> = { venice: 'venice_backup' };
 
 // Simple choices saved from the app, with their defaults.
 export const OPTION_DEFAULTS = {
@@ -75,6 +77,16 @@ export class Settings {
     const fromEnv = this.env.keys[name];
     if (fromEnv) return { value: fromEnv, source: 'server' };
     return { source: null };
+  }
+
+  // The main key, then the backup key (if the service has one), skipping any not set.
+  async keys(name: KeyName): Promise<{ name: KeyName; value: string }[]> {
+    const out: { name: KeyName; value: string }[] = [];
+    for (const n of [name, BACKUP_KEY[name]].filter(Boolean) as KeyName[]) {
+      const v = (await this.key(n)).value;
+      if (v && !out.some((k) => k.value === v)) out.push({ name: n, value: v });
+    }
+    return out;
   }
 
   // null removes the app's value (the server file's value, if any, applies again).

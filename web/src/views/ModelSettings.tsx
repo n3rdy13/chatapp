@@ -131,6 +131,20 @@ export function ModelSettings({ adultUnlocked }: { adultUnlocked: boolean }) {
         }
         onSave={(value) => save({ keys: { venice: value } })}
       />
+      {(settings.keys.venice?.set || settings.keys.venice_backup?.set) && (
+        <KeyEditor
+          title="Venice backup key"
+          state={settings.keys.venice_backup}
+          placeholder="A second Venice API key"
+          help={
+            <>
+              Optional. If Venice refuses the main key (for example, it runs out of credit), the same request is tried again
+              with this one, so pictures, videos and voices keep working.
+            </>
+          }
+          onSave={(value) => save({ keys: { venice_backup: value } })}
+        />
+      )}
 
       <InstructionSettings settings={settings} adultUnlocked={adultUnlocked} save={save} />
 
@@ -447,7 +461,7 @@ function VideoSettings({
   save: (update: Parameters<typeof api.saveSettings>[0]) => Promise<void>;
 }) {
   const [models, setModels] = useState<VideoModels | null>(null);
-  const keysSet = `${settings.keys.openrouter?.set}${settings.keys.venice?.set}`;
+  const keysSet = `${settings.keys.openrouter?.set}${settings.keys.venice?.set}${settings.keys.venice_backup?.set}`;
   useEffect(() => {
     api.videoModels().then(setModels, () => setModels(null));
   }, [keysSet, adultUnlocked]);
@@ -532,7 +546,7 @@ function PictureSettings({
 }) {
   const [models, setModels] = useState<ImageModels | null>(null);
   const [style, setStyle] = useState(settings.options.picture_style);
-  const keysSet = `${settings.keys.openrouter?.set}${settings.keys.venice?.set}`;
+  const keysSet = `${settings.keys.openrouter?.set}${settings.keys.venice?.set}${settings.keys.venice_backup?.set}`;
   useEffect(() => {
     api.imageModels().then(setModels, () => setModels(null));
   }, [keysSet, adultUnlocked]);

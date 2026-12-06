@@ -6,6 +6,8 @@
 //   venice:<model>:<voice>         a Venice voice (voices belong to a model)
 //   anything else                  a voice built into the device (handled in the browser)
 
+import { withStatus } from './keys.js';
+
 export interface VoiceOption {
   id: string;
   name: string;
@@ -41,7 +43,7 @@ async function failure(res: Response, service: string): Promise<never> {
   }
   if (res.status === 401) detail = 'the API key was refused. Check it in Settings.';
   if (res.status === 402) detail = 'out of credit. Top up your account.';
-  throw new Error(`${service} error ${res.status}${detail ? `: ${detail.slice(0, 200)}` : ''}`);
+  throw withStatus(new Error(`${service} error ${res.status}${detail ? `: ${detail.slice(0, 200)}` : ''}`), res.status);
 }
 
 // ---- ElevenLabs ----

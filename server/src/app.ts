@@ -24,6 +24,7 @@ import { registerVideos } from './videos.js';
 import { ChatLocks, LiveHub } from './live.js';
 import { defaultVideoServices, type VideoProvider, type VideoService } from './videoServices.js';
 import { defaultImageServices, type ImageProvider, type ImageService } from './images.js';
+import { tryKeys } from './keys.js';
 
 const characterBody = z.object({
   name: z.string().min(1),
@@ -301,8 +302,8 @@ export function buildApp(opts: {
   app.get('/voices', { preHandler: auth }, async () => {
     const out: Record<string, { configured: boolean; voices: VoiceOption[]; error?: string }> = {};
     for (const provider of Object.keys(voiceServices) as VoiceProvider[]) {
-      const key = (await settings.key(provider)).value;
-      if (!key) {
+      const keys = await settings.keys(provider);
+      if (!keys.length) {
         out[provider] = { configured: false, voices: [] };
         continue;
       }
@@ -312,7 +313,7 @@ export function buildApp(opts: {
         continue;
       }
       try {
-        const list = await voiceServices[provider].list(key);
+        const list = await tryKeys(keys, (k) => voiceServices[provider].list(k));
         voiceCache.set(provider, { at: Date.now(), list });
         out[provider] = { configured: true, voices: list };
       } catch (e: any) {
@@ -329,9 +330,9 @@ export function buildApp(opts: {
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
     const parsed = parseVoice(body.data.voice);
     if (!parsed) return reply.code(400).send({ error: 'not an online voice' });
-    const key = (await settings.key(parsed.provider)).value;
+    const keys = await settings.keys(parsed.provider);
     const service = parsed.provider === 'elevenlabs' ? 'ElevenLabs' : 'Venice';
-    if (!key) return reply.code(409).send({ error: `Add your ${service} key in Settings › Voices first.` });
+    if (!keys.length) return reply.code(409).send({ error: `Add your ${service} key in Settings › Voices first.` });
 
     const elevenlabsModel = await settings.option('elevenlabs_model');
     const cacheId = createHash('sha256')
@@ -347,7 +348,7 @@ export function buildApp(opts: {
       }
     }
     try {
-      const speech = await voiceServices[parsed.provider].speak(key, parsed.rest, body.data.text, { elevenlabsModel });
+      const speech = await tryKeys(keys, (k) => voiceServices[parsed.provider].speak(k, parsed.rest, body.data.text, { elevenlabsModel }));
       if (file) {
         writeFileSync(file, speech.audio);
         writeFileSync(`${file}.json`, JSON.stringify({ contentType: speech.contentType }));

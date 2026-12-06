@@ -3,6 +3,8 @@
 //
 // A picture model is stored as one string:  openrouter:<model id>  or  venice:<model id>
 
+import { withStatus } from './keys.js';
+
 export type ImageProvider = 'openrouter' | 'venice';
 export const IMAGE_PROVIDERS: ImageProvider[] = ['openrouter', 'venice'];
 export type ImageShape = 'portrait' | 'square' | 'landscape';
@@ -41,9 +43,10 @@ async function failure(service: string, res: Response): Promise<Error> {
   } catch {
     // not JSON
   }
-  if (res.status === 401 || res.status === 403) return new Error(`${service} didn't accept the API key.`);
-  if (res.status === 402) return new Error(`${service} says there isn't enough credit on the account.`);
-  return new Error(`${service} couldn't make the picture${detail ? `: ${detail}` : ` (error ${res.status})`}.`);
+  const err = (m: string) => withStatus(new Error(m), res.status);
+  if (res.status === 401 || res.status === 403) return err(`${service} didn't accept the API key.`);
+  if (res.status === 402) return err(`${service} says there isn't enough credit on the account.`);
+  return err(`${service} couldn't make the picture${detail ? `: ${detail}` : ` (error ${res.status})`}.`);
 }
 
 // ---------- OpenRouter (its Images API) ----------
