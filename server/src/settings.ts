@@ -17,6 +17,11 @@ export const OPTION_DEFAULTS = {
   image_model_adult: '',
   // Added to every picture description, e.g. "watercolor illustration".
   picture_style: '',
+  // Extra things pictures must not have, added to the built-in list (normal and adult chats).
+  picture_negative: '',
+  picture_negative_adult: '',
+  // 'high': bigger, sharper pictures where the model offers them (costs more).
+  picture_quality: '',
   // Your own instructions for the AI: one for every chat, one only for adult chats.
   system_prompt: '',
   system_prompt_adult: '',
@@ -28,7 +33,7 @@ export const OPTION_DEFAULTS = {
 };
 export type OptionName = keyof typeof OPTION_DEFAULTS;
 // Only shown and changed while Adult mode is on.
-export const ADULT_ONLY_OPTIONS: OptionName[] = ['image_model_adult', 'system_prompt_adult', 'video_model_adult'];
+export const ADULT_ONLY_OPTIONS: OptionName[] = ['image_model_adult', 'system_prompt_adult', 'video_model_adult', 'picture_negative_adult'];
 
 export interface EnvDefaults {
   keys: Partial<Record<KeyName, string>>;

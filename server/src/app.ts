@@ -247,7 +247,18 @@ export function buildApp(opts: {
     return reply.code(204).send();
   });
 
-  app.get('/me', { preHandler: auth }, async (req) => ({ ...req.user, adult_model_configured: await adultReady() }));
+  app.get('/me', { preHandler: auth }, async (req) => {
+    const row = (await db.query<{ appearance: string }>('SELECT appearance FROM users WHERE id = $1', [req.user!.id]))[0];
+    return { ...req.user, appearance: row?.appearance ?? '', adult_model_configured: await adultReady() };
+  });
+
+  // How you look, for pictures and videos that show you.
+  app.put('/me/appearance', { preHandler: auth }, async (req, reply) => {
+    const body = z.object({ appearance: z.string().max(1500) }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    await db.query('UPDATE users SET appearance = $2 WHERE id = $1', [req.user!.id, body.data.appearance.trim()]);
+    return { appearance: body.data.appearance.trim() };
+  });
 
   // ---- settings: API keys and model lists, editable from the app ----
   // Keys are never sent back, only whether one is set and a short hint.
@@ -286,6 +297,9 @@ export function buildApp(opts: {
             image_model: z.string().max(300).nullable().optional(),
             image_model_adult: z.string().max(300).nullable().optional(),
             picture_style: z.string().max(300).nullable().optional(),
+            picture_negative: z.string().max(3000).nullable().optional(),
+            picture_negative_adult: z.string().max(3000).nullable().optional(),
+            picture_quality: z.enum(['', 'high']).nullable().optional(),
             system_prompt: z.string().max(20_000).nullable().optional(),
             system_prompt_adult: z.string().max(20_000).nullable().optional(),
             system_prompt_replace: z.enum(['', '1']).nullable().optional(),

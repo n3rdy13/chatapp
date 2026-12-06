@@ -38,7 +38,7 @@ class VideoError extends Error {
 }
 
 export interface PictureHelpers {
-  writeVideoPrompt: (req: FastifyRequest, chat: any, messageId: string | null) => Promise<string>;
+  writeVideoPrompt: (req: FastifyRequest, chat: any, messageId: string | null, framing?: 'auto' | 'side' | 'behind' | 'pov' | 'wide' | 'close') => Promise<string>;
   writeMotionPrompt: (req: FastifyRequest, chat: any, picture: { prompt: string; message_id: string | null }) => Promise<string>;
   pictureFile: (req: FastifyRequest, id: string) => Promise<{ row: any; data: Buffer } | null>;
 }
@@ -162,7 +162,9 @@ export function registerVideos(
 
   // The description for a new video: of a message's moment, or the movement for a picture.
   app.post('/chats/:id/video-prompt', { preHandler: auth }, async (req, reply) => {
-    const body = z.object({ messageId: z.string().optional(), pictureId: z.string().optional() }).safeParse(req.body ?? {});
+    const body = z
+      .object({ messageId: z.string().optional(), pictureId: z.string().optional(), framing: z.enum(['auto', 'side', 'behind', 'pov', 'wide', 'close']).default('auto') })
+      .safeParse(req.body ?? {});
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
     const chat = await deps.chatFor(req, reply, (req.params as any).id);
     if (!chat) return reply;
@@ -170,7 +172,7 @@ export function registerVideos(
       const pic = await pictureFor(req, chat, body.data.pictureId);
       if (pic) return { prompt: await pictures.writeMotionPrompt(req, chat, pic.row) };
       const messageId = await messageIn(chat, body.data.messageId);
-      return { prompt: await pictures.writeVideoPrompt(req, chat, messageId) };
+      return { prompt: await pictures.writeVideoPrompt(req, chat, messageId, body.data.framing) };
     } catch (e: any) {
       if (e instanceof VideoError) return send(reply, e);
       return reply.code(e?.status ?? 502).send({ error: e?.message ?? 'Could not write the description.' });

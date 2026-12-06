@@ -10,6 +10,7 @@ import { tryKeys, type NamedKey } from './keys.js';
 import { isUnlocked } from './library.js';
 import { pathTo } from './tree.js';
 import {
+  BASE_NEGATIVE,
   IMAGE_PROVIDERS,
   autoPick,
   parseImageModel,
@@ -26,6 +27,23 @@ import {
 
 const EXT: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
 const shapeSchema = z.enum(['portrait', 'square', 'landscape']).default('portrait');
+
+// Where the camera is. Choosing it matters more than anything else in the prompt: front-on
+// point of view and a side-on view make completely different pictures.
+export const FRAMINGS = {
+  auto: { label: 'Best fit', camera: 'Choose the one camera position that shows this moment best (every person and the contact between them readable) and state it.' },
+  side: { label: 'Side view', camera: 'Use a side-on three-quarter view so every body reads: 35mm lens, camera at hip height, straight-on profile, full bodies in frame.' },
+  behind: { label: 'From behind', camera: "Use a rear three-quarter view from behind the main character: 35mm lens, camera at hip height angled slightly down; faces seen in profile or over a shoulder." },
+  pov: {
+    label: 'Your eyes',
+    camera: "Use the point of view of the player: the camera is the player's eyes, 24mm wide lens, high angle looking down. The player appears only as parts of their own body entering from the bottom or side edge of the frame (hands, forearms, torso, legs). Keep the other people's faces and bodies in frame.",
+  },
+  wide: { label: 'Whole room', camera: 'Use a wide shot of the whole room: 24mm lens, camera at chest height from a corner, everyone head to toe with the setting around them.' },
+  close: { label: 'Close-up', camera: 'Use a close-up on the main character: 85mm lens at eye level, head and shoulders down to the waist, background softly out of focus.' },
+  portrait: { label: 'Portrait', camera: 'Use a 50mm lens at eye level, front-on, soft even light, sharp focus on the face.' },
+} as const;
+export type Framing = keyof typeof FRAMINGS;
+const framingSchema = z.enum(['auto', 'side', 'behind', 'pov', 'wide', 'close']).default('auto');
 
 const clip = (s: string, n: number) => {
   const t = (s ?? '').replace(/\s+/g, ' ').trim();
@@ -104,42 +122,58 @@ export function registerPictures(
   }
 
   // ---------- writing the prompt ----------
+  // Image generators draw one frozen instant from a description; they can't show a sequence,
+  // sounds or feelings. So the prompt is written like a shot list: one moment, who is where
+  // in the frame (each person's looks right beside their pose), how they touch, the camera,
+  // the place and light, and what may be cropped.
+  //
   // kind: a still picture, a short video, or the movement to add to an existing picture.
   type PromptKind = 'picture' | 'video' | 'motion';
-  async function writePrompt(adult: boolean, task: string, material: string, kind: PromptKind = 'picture'): Promise<string> {
+  async function writePrompt(
+    adult: boolean,
+    task: string,
+    material: string,
+    kind: PromptKind = 'picture',
+    framing: Framing = 'auto',
+  ): Promise<string> {
     const style = (await settings.option('picture_style')).trim();
-    const opening = {
-      picture:
-        'You write prompts for an AI image generator. Output only the prompt: one paragraph of 40–110 words of plain, concrete visual description in the present tense.',
-      video:
-        'You write prompts for an AI video generator. Output only the prompt: one paragraph of 50–120 words describing one continuous shot of a few seconds, in the present tense.',
-      motion:
+    const styleLine =
+      kind === 'motion' ? '' : style ? `End with the visual style: ${style}.` : 'End with a visual style that suits the story (e.g. cinematic photo, oil painting).';
+    const contentLine = adult
+      ? 'This is for an adult (18+) story: nudity and explicit sexual content between adults are allowed when the scene calls for it. Everyone shown must be clearly adult. In explicit moments, name the body parts and the contact between them plainly and specifically: vague words make the generator blur or guess the anatomy.'
+      : 'Keep it non-explicit: no nudity or sexual content.';
+    const camera = FRAMINGS[framing].camera;
+
+    let system: string;
+    if (kind === 'motion') {
+      system = [
         'You write prompts for an AI video generator that brings an existing picture to life. Output only the prompt: 25–70 words in the present tense.',
-    }[kind];
-    const how = {
-      picture:
-        'Describe each person shown using their appearance notes exactly (age, build, hair, eyes, skin, clothing, distinguishing features), plus pose and expression. Then the setting, lighting, mood and camera framing.',
-      video:
-        'Describe each person shown using their appearance notes exactly (age, build, hair, eyes, skin, clothing), then what they do and how they move, how the camera moves (e.g. slow push in, pan, handheld), the setting, lighting and mood. Keep the action simple enough for a few seconds.',
-      motion:
-        'The picture already shows who and where. Describe only what moves and how: body movement, expressions, hair and clothes, things in the scene (wind, fire, water, light), and the camera movement. Keep it subtle and natural, a few seconds long.',
-    }[kind];
-    const system = [
-      opening,
-      task,
-      how,
-      `No names (the generator doesn't know them), no words or captions on screen, no story summary, no lists.${kind === 'picture' ? ' No dialogue.' : ''}`,
-      kind === 'motion'
-        ? ''
-        : style
-          ? `Visual style: ${style}. Say it in the prompt.`
-          : 'Choose a visual style that suits the story and say it in the prompt.',
-      adult
-        ? 'This is for an adult (18+) story: nudity and explicit content between adults are allowed when the scene calls for it. Everyone shown must be clearly adult.'
-        : 'Keep it non-explicit: no nudity or sexual content.',
-    ]
-      .filter(Boolean)
-      .join('\n');
+        task,
+        'The picture already shows who and where. Describe only what moves and how: body movement, expressions, hair and clothes, things in the scene (wind, fire, water, light), and the camera movement. Keep it subtle and natural, a few seconds long. No names, no captions.',
+        contentLine,
+      ].join('\n');
+    } else {
+      const still = kind === 'picture';
+      system = [
+        still
+          ? 'You write prompts for an AI image generator. Image generators draw ONE frozen instant: they cannot show a sequence of events, sounds, thoughts or dialogue. Output only the prompt.'
+          : 'You write prompts for an AI video generator. It films ONE continuous shot of a few seconds: one simple action, no cuts, no sequence of events. Output only the prompt.',
+        task,
+        'How to write it:',
+        still
+          ? '1. Pick one frozen instant: the most telling moment at the very end of the last message. Describe it as already happening and held still (positions already taken, contact already made). Never describe a sequence ("then", "begins to", "about to", "after").'
+          : '1. Pick one moment at the very end of the last message and the one simple action that happens in it. Start from positions already taken, then say what moves.',
+        '2. Open with one sentence: how many people, where they are, the camera view and what is in frame. For example: "Two adults in a candlelit tavern, side-on three-quarter view, full bodies in frame."',
+        "3. Then place each person shown, one at a time, like a floor plan, using positions in the frame written in capitals (FOREGROUND, CENTER, BACKGROUND, LEFT EDGE, RIGHT, UPPER LEFT…). For each person: their name as a label, a dash, then a short physical description taken from their appearance notes (sex, age, build, skin, hair, eyes, glasses, tattoos, clothing or lack of it), then their pose, where their hands are, where they look, and their visible expression. Keep each person's looks right next to their own pose so the generator can't mix people up or merge them. Names are only labels: always follow a name with the physical description.",
+        '4. Where people touch, say exactly which body part touches which, and where.',
+        `5. Camera: lens (24mm, 35mm, 50mm or 85mm), camera height (eye level, hip height, high angle, low angle) and angle (front-on, side profile, three-quarter, from behind)${still ? '' : ', and how the camera moves (static, slow push in, slow pan, handheld)'}. ${camera}`,
+        '6. Setting: the surface they are on, the room or place, the light source and its direction (for example warm window light through blinds), and the time of day. Never leave the background empty.',
+        "7. Cropping: say what must stay in frame and what may leave it (for example \"Nothing cropped except the viewer's legs\").",
+        `8. ${styleLine}`,
+        `Write plain sentences in one block of ${still ? '90–220' : '80–200'} words. No bullet points, no headings, no quotation marks, no dialogue, no captions or words in the picture, no story summary, no feelings that can't be seen.`,
+        contentLine,
+      ].join('\n');
+    }
     const models = (await settings.models(adult ? 'adult' : 'normal')).list;
     const result: FallbackResult = { usedBackup: false, failures: [] };
     let text = '';
@@ -168,48 +202,63 @@ export function registerPictures(
       .replace(/^["“]|["”]$/g, '')
       .trim();
     if (!prompt) throw new PictureError(`Couldn't write the ${kind === 'picture' ? 'picture' : 'video'} description. Try again.`, 502);
-    return prompt.slice(0, 2000);
+    return prompt.slice(0, 4000);
   }
 
   const appearanceOf = (c: any) =>
     c.appearance?.trim() ? `Appearance: ${clip(c.appearance, 800)}` : c.description?.trim() ? `Appearance (from their description): ${clip(c.description, 500)}` : 'Appearance: not described';
 
-  async function promptForChat(req: FastifyRequest, chat: any, messageId: string | null, kind: PromptKind = 'picture') {
+  async function promptForChat(req: FastifyRequest, chat: any, messageId: string | null, kind: PromptKind = 'picture', framing: Framing = 'auto') {
     const ctx = await deps.chatContext(chat);
     const leaf = messageId ?? chat.active_leaf;
     const path = await pathTo(db, leaf);
     if (messageId && !path.length) throw new PictureError('message not found', 404);
     const recent = path.filter((m) => m.role !== 'system').slice(-6);
-    const users = new Map((await db.query<any>('SELECT id, name FROM users')).map((u: any) => [u.id, u.name]));
+    const users = await db.query<any>('SELECT id, name, appearance FROM users ORDER BY created_at');
+    const names = new Map(users.map((u: any) => [u.id, u.name]));
     const speaker = (m: any) =>
       m.role === 'user'
-        ? (users.get(m.author_id) ?? req.user!.name)
+        ? (names.get(m.author_id) ?? req.user!.name)
         : ctx.cast.length === 1 && !ctx.scenario
           ? ctx.cast[0].name
           : 'Narrator';
+    // The players: whoever is playing this chat (both of you when it's played together).
+    const players = users.filter((u: any) => (chat.together ? true : u.id === (chat.created_by ?? req.user!.id)));
     const parts: string[] = [];
     if (ctx.cast.length) parts.push(`## Characters\n${ctx.cast.map((c: any) => `### ${c.name}\n${appearanceOf(c)}`).join('\n\n')}`);
+    parts.push(
+      `## The player${players.length > 1 ? 's' : ''}\n${players
+        .map((u: any) => `### ${u.name}\n${u.appearance?.trim() ? `Appearance: ${clip(u.appearance, 600)}` : 'Appearance: not described (if shown, keep them generic, or show only hands and arms)'}`)
+        .join('\n\n')}`,
+    );
     const setting = ctx.scenario?.premise || (ctx.cast.length === 1 ? ctx.cast[0].scenario : '');
     if (setting?.trim()) parts.push(`## Setting\n${clip(setting, 800)}`);
     parts.push(`## The story so far (most recent last)\n${recent.map((m) => `${speaker(m)}: ${clip(m.content, 1200)}`).join('\n\n')}`);
+    const who = players.map((u: any) => u.name).join(' and ');
     parts.push(
-      kind === 'picture'
-        ? `${req.user!.name} is the player; only show them if the moment needs it. Describe the single moment at the very end of the last message as one picture.`
-        : `${req.user!.name} is the player; only show them if the moment needs it. Describe the moment at the very end of the last message as one short video shot.`,
+      framing === 'pov'
+        ? `The camera is the eyes of ${req.user!.name} (a player). Show the moment at the very end of the last message from there.`
+        : `${who} ${players.length > 1 ? 'are the players' : 'is the player'}: show them only if the moment includes them. ${
+            kind === 'picture' ? 'Show the single moment at the very end of the last message as one picture.' : 'Show the moment at the very end of the last message as one short video shot.'
+          }`,
     );
     return writePrompt(
       chat.adult,
       kind === 'picture' ? 'You turn a moment from an interactive story into a picture.' : 'You turn a moment from an interactive story into a short video clip.',
       parts.join('\n\n'),
       kind,
+      framing,
     );
   }
 
+  // A portrait that also works as the character's reference look: one person, face clearly visible.
   async function promptForPortrait(c: any) {
     return writePrompt(
       c.adult,
-      'You write a portrait of one character: head and shoulders or waist up, looking toward the viewer, with a simple background that hints at their world.',
-      `## Character\n${appearanceOf(c)}\n\n## About them\n${clip(c.description, 800)}\n${c.personality ? `Personality: ${clip(c.personality, 300)}` : ''}`,
+      'You write a portrait of one character, to be the reference for how they look: alone, facing the viewer, face clearly visible and evenly lit, head to waist, with a simple background that hints at their world.',
+      `## Character\n### ${c.name}\n${appearanceOf(c)}\n\n## About them\n${clip(c.description, 800)}\n${c.personality ? `Personality: ${clip(c.personality, 300)}` : ''}`,
+      'picture',
+      'portrait',
     );
   }
 
@@ -227,7 +276,13 @@ export function registerPictures(
     const m = await modelFor(opts.adult);
     let img;
     try {
-      img = await tryKeys(m.keys, (k) => imageServices[m.provider].make(k, m.model, opts.prompt, opts.shape, { adult: opts.adult }));
+      // Things to keep out of the picture: the built-in list plus your own (Settings › Pictures).
+      const extra = [await settings.option('picture_negative'), opts.adult ? await settings.option('picture_negative_adult') : '']
+        .map((x) => x.trim())
+        .filter(Boolean);
+      const negative = [BASE_NEGATIVE, ...extra].join(', ');
+      const quality = (await settings.option('picture_quality')) === 'high' ? 'high' : 'standard';
+      img = await tryKeys(m.keys, (k) => imageServices[m.provider].make(k, m.model, opts.prompt, opts.shape, { adult: opts.adult, negative, quality }));
     } catch (e: any) {
       throw new PictureError(e.message, 502);
     }
@@ -276,12 +331,12 @@ export function registerPictures(
   });
 
   app.post('/chats/:id/picture-prompt', { preHandler: auth }, async (req, reply) => {
-    const body = z.object({ messageId: z.string().optional() }).safeParse(req.body ?? {});
+    const body = z.object({ messageId: z.string().optional(), framing: framingSchema }).safeParse(req.body ?? {});
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
     const chat = await deps.chatFor(req, reply, (req.params as any).id);
     if (!chat) return reply;
     try {
-      return { prompt: await promptForChat(req, chat, body.data.messageId ?? null) };
+      return { prompt: await promptForChat(req, chat, body.data.messageId ?? null, 'picture', body.data.framing) };
     } catch (e) {
       return send(reply, e);
     }
@@ -290,7 +345,7 @@ export function registerPictures(
   // Make a picture for a message. Without a prompt, one is written first (used by auto-pictures).
   app.post('/chats/:id/pictures', { preHandler: auth }, async (req, reply) => {
     const body = z
-      .object({ messageId: z.string().optional(), prompt: z.string().max(4000).optional(), shape: shapeSchema })
+      .object({ messageId: z.string().optional(), prompt: z.string().max(6000).optional(), shape: shapeSchema, framing: framingSchema })
       .safeParse(req.body ?? {});
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
     const chat = await deps.chatFor(req, reply, (req.params as any).id);
@@ -301,7 +356,7 @@ export function registerPictures(
       if (!m || m.chat_id !== chat.id) return reply.code(404).send({ error: 'message not found' });
     }
     try {
-      const prompt = body.data.prompt?.trim() || (await promptForChat(req, chat, messageId));
+      const prompt = body.data.prompt?.trim() || (await promptForChat(req, chat, messageId, 'picture', body.data.framing));
       const pic = await make({ req, adult: chat.adult, prompt, shape: body.data.shape, chatId: chat.id, messageId });
       return reply.code(201).send(pic);
     } catch (e) {
@@ -371,7 +426,7 @@ export function registerPictures(
   });
 
   app.post('/characters/:id/portrait', { preHandler: auth }, async (req, reply) => {
-    const body = z.object({ prompt: z.string().max(4000).optional() }).safeParse(req.body ?? {});
+    const body = z.object({ prompt: z.string().max(6000).optional() }).safeParse(req.body ?? {});
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
     const c = await characterFor(req, reply);
     if (!c) return reply;
@@ -411,7 +466,8 @@ export function registerPictures(
       for (const p of await db.query<any>('SELECT id FROM pictures WHERE chat_id = $1', [chatId])) await removePicture(p.id);
     },
     // For videos (videos.ts): the same writer, and the saved picture files.
-    writeVideoPrompt: (req: FastifyRequest, chat: any, messageId: string | null) => promptForChat(req, chat, messageId, 'video'),
+    writeVideoPrompt: (req: FastifyRequest, chat: any, messageId: string | null, framing: Framing = 'auto') =>
+      promptForChat(req, chat, messageId, 'video', framing),
     async writeMotionPrompt(req: FastifyRequest, chat: any, picture: { prompt: string; message_id: string | null }) {
       const ctx = await deps.chatContext(chat);
       const recent = picture.message_id ? (await pathTo(db, picture.message_id)).slice(-2) : [];

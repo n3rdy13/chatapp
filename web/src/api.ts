@@ -1,5 +1,6 @@
 import type {
   Backups,
+  Framing,
   AssistantMessage,
   AssistantThread,
   CharacterDraft,
@@ -104,6 +105,7 @@ class Api {
   setup = (name: string, password: string, setupKey: string) =>
     this.json<{ id: string; name: string }>('POST', '/auth/setup', { name, password, setupKey });
   me = () => this.json<Me>('GET', '/me');
+  setAppearance = (appearance: string) => this.json<{ appearance: string }>('PUT', '/me/appearance', { appearance });
   verifyPassword = (password: string) => this.json<{ ok: true }>('POST', '/auth/verify', { password });
   // Brings back the login from the server's long-lived cookie, if the phone forgot it.
   restore = () => this.json<{ token: string }>('POST', '/auth/restore', {});
@@ -234,8 +236,8 @@ class Api {
 
   // ---- pictures ----
   imageModels = () => this.json<ImageModels>('GET', '/image-models');
-  picturePrompt = (chatId: string, messageId?: string) =>
-    this.json<{ prompt: string }>('POST', `/chats/${chatId}/picture-prompt`, { messageId });
+  picturePrompt = (chatId: string, messageId?: string, framing: Framing = 'auto') =>
+    this.json<{ prompt: string }>('POST', `/chats/${chatId}/picture-prompt`, { messageId, framing });
   makePicture = (chatId: string, body: { messageId?: string; prompt?: string; shape?: PictureShape }) =>
     this.json<Picture>('POST', `/chats/${chatId}/pictures`, body);
   setAutoPicture = (chatId: string, on: boolean) => this.json<Chat>('PUT', `/chats/${chatId}/auto-picture`, { on });
@@ -245,7 +247,7 @@ class Api {
   }
   // ---- videos ----
   videoModels = () => this.json<VideoModels>('GET', '/video-models');
-  videoPrompt = (chatId: string, body: { messageId?: string; pictureId?: string }) =>
+  videoPrompt = (chatId: string, body: { messageId?: string; pictureId?: string; framing?: Framing }) =>
     this.json<{ prompt: string }>('POST', `/chats/${chatId}/video-prompt`, body);
   videoQuote = (chatId: string, body: { pictureId?: string; duration: number; shape: PictureShape; audio: boolean }) =>
     this.json<VideoQuote>('POST', `/chats/${chatId}/video-quote`, body);

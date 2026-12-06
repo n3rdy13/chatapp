@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, errorText } from './api';
 import { Icon, IconButton } from './ui';
+import type { Framing } from './types';
 
 // Pictures are fetched with your login (so links can't be shared), then kept in memory as
 // object URLs. Turning Adult mode off throws them all away.
@@ -111,6 +112,55 @@ export function PictureViewer({
         {url ? <img src={url} alt={prompt || 'Picture'} /> : <div className="picture-loading big" />}
       </div>
       {showPrompt && prompt && <p className="viewer-prompt">{prompt}</p>}
+    </div>
+  );
+}
+
+// Where the camera is. Changing it writes the description again.
+export const FRAMING_LABELS: { id: Framing; label: string }[] = [
+  { id: 'auto', label: 'Best fit' },
+  { id: 'side', label: 'Side view' },
+  { id: 'behind', label: 'From behind' },
+  { id: 'pov', label: 'Your eyes' },
+  { id: 'wide', label: 'Whole room' },
+  { id: 'close', label: 'Close-up' },
+];
+
+export function rememberedFraming(): Framing {
+  try {
+    const v = localStorage.getItem('pictureFraming') as Framing | null;
+    return v && FRAMING_LABELS.some((f) => f.id === v) ? v : 'auto';
+  } catch {
+    return 'auto';
+  }
+}
+
+export function CameraPicker({ value, disabled, onChange }: { value: Framing; disabled?: boolean; onChange: (f: Framing) => void }) {
+  return (
+    <div className="field">
+      <span>Camera</span>
+      <div className="segments in-sheet wrap" role="radiogroup" aria-label="Camera">
+        {FRAMING_LABELS.map((f) => (
+          <button
+            key={f.id}
+            type="button"
+            role="radio"
+            aria-checked={value === f.id}
+            className={value === f.id ? 'current' : ''}
+            disabled={disabled}
+            onClick={() => {
+              try {
+                localStorage.setItem('pictureFraming', f.id);
+              } catch {
+                // private mode
+              }
+              onChange(f.id);
+            }}
+          >
+            {f.label}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }

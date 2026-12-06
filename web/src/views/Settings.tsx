@@ -5,6 +5,7 @@ import { settings, speaker, speechSupported, useSpeechError } from '../speech';
 import { VoicePicker } from '../VoicePicker';
 import { ErrorBanner, Header } from '../ui';
 import { ModelSettings } from './ModelSettings';
+import { AppearanceSettings } from './AppearanceSettings';
 import { BackupSettings } from './BackupSettings';
 import { NotificationSettings } from './NotificationSettings';
 
@@ -35,6 +36,8 @@ export function Settings() {
             <div className="card-row muted small">{location.host}</div>
           </div>
         </section>
+
+        <AppearanceSettings />
 
         <ModelSettings adultUnlocked={adultUnlocked} />
 

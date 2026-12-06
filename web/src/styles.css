@@ -1711,3 +1711,10 @@ button.row:hover:not(:disabled) {
 .paint-missing {
   margin-bottom: 10px;
 }
+.segments.wrap {
+  flex-wrap: wrap;
+  padding: 0;
+}
+.segments.wrap button {
+  flex: 0 0 auto;
+}

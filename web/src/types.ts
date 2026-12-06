@@ -3,6 +3,8 @@
 export interface Me {
   id: string;
   name: string;
+  // How you look, for pictures and videos that show you.
+  appearance?: string;
   adult_model_configured?: boolean;
 }
 
@@ -177,6 +179,9 @@ export interface AppSettings {
     image_model: string;
     image_model_adult?: string;
     picture_style: string;
+    picture_negative: string;
+    picture_negative_adult?: string;
+    picture_quality: '' | 'high';
     system_prompt: string;
     system_prompt_adult?: string;
     system_prompt_replace: '' | '1';
@@ -196,6 +201,9 @@ export interface SettingsUpdate {
     image_model?: string | null;
     image_model_adult?: string | null;
     picture_style?: string | null;
+    picture_negative?: string | null;
+    picture_negative_adult?: string | null;
+    picture_quality?: '' | 'high' | null;
     system_prompt?: string | null;
     system_prompt_adult?: string | null;
     system_prompt_replace?: '' | '1' | null;
@@ -261,6 +269,8 @@ export interface Picture {
 }
 
 export type PictureShape = 'portrait' | 'square' | 'landscape';
+// Where the camera is when a picture or video description is written.
+export type Framing = 'auto' | 'side' | 'behind' | 'pov' | 'wide' | 'close';
 
 export interface ImageModel {
   id: string;

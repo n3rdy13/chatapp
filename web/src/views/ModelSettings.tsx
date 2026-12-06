@@ -546,6 +546,10 @@ function PictureSettings({
 }) {
   const [models, setModels] = useState<ImageModels | null>(null);
   const [style, setStyle] = useState(settings.options.picture_style);
+  const [negative, setNegative] = useState(settings.options.picture_negative ?? '');
+  const [negativeAdult, setNegativeAdult] = useState(settings.options.picture_negative_adult ?? '');
+  useEffect(() => setNegative(settings.options.picture_negative ?? ''), [settings.options.picture_negative]);
+  useEffect(() => setNegativeAdult(settings.options.picture_negative_adult ?? ''), [settings.options.picture_negative_adult]);
   const keysSet = `${settings.keys.openrouter?.set}${settings.keys.venice?.set}${settings.keys.venice_backup?.set}`;
   useEffect(() => {
     api.imageModels().then(setModels, () => setModels(null));
@@ -614,10 +618,46 @@ function PictureSettings({
             ))}
           </datalist>
         </label>
+        <label className="card-row toggle-row">
+          <span>High quality (bigger and sharper, about twice the price)</span>
+          <input
+            type="checkbox"
+            className="switch"
+            checked={settings.options.picture_quality === 'high'}
+            onChange={(e) => void save({ options: { picture_quality: e.target.checked ? 'high' : null } })}
+          />
+        </label>
+        <label className="card-row stack">
+          <span>Things to avoid (optional)</span>
+          <textarea
+            rows={3}
+            value={negative}
+            placeholder="e.g. hats, sunglasses, cartoon style"
+            onChange={(e) => setNegative(e.target.value)}
+            onBlur={() => negative !== (settings.options.picture_negative ?? '') && void save({ options: { picture_negative: negative || null } })}
+          />
+        </label>
+        {adultUnlocked && settings.options.picture_negative_adult !== undefined && (
+          <label className="card-row stack">
+            <span>Things to avoid in adult pictures (optional)</span>
+            <textarea
+              rows={3}
+              value={negativeAdult}
+              placeholder="Added to the list above for adult chats"
+              onChange={(e) => setNegativeAdult(e.target.value)}
+              onBlur={() =>
+                negativeAdult !== (settings.options.picture_negative_adult ?? '') &&
+                void save({ options: { picture_negative_adult: negativeAdult || null } })
+              }
+            />
+          </label>
+        )}
       </div>
       <p className="footnote">
-        Pictures use your OpenRouter or Venice key. Automatic picks a good model for each: adult chats use Venice's uncensored
-        models. The app writes each picture's description from the story and the characters' Appearance.
+        Pictures use your OpenRouter or Venice key. Automatic picks a good model for each: adult chats use Venice's Seedream,
+        which follows detailed scene descriptions. The app writes each picture's description from the story like a shot list:
+        one moment, who is where, the camera, the light. Pick the camera when you make a picture. Common faults (extra fingers,
+        merged bodies, blur, text) are always avoided; add your own above, separated by commas. Some models ignore the list.
       </p>
       {errors.map(([p, v]) => (
         <p key={p} className="form-error">

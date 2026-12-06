@@ -22,10 +22,27 @@ export interface MadeImage {
   mime: string;
 }
 
+export interface MakeOptions {
+  adult: boolean;
+  // Things the picture must not have (extra fingers, blur, text…). Models that can't use it ignore it.
+  negative?: string;
+  // 'high': a bigger, sharper picture where the model offers one (costs more).
+  quality?: 'standard' | 'high';
+}
+
 export interface ImageService {
   list(apiKey: string): Promise<ImageModel[]>;
-  make(apiKey: string, model: string, prompt: string, shape: ImageShape, opts: { adult: boolean }): Promise<MadeImage>;
+  make(apiKey: string, model: string, prompt: string, shape: ImageShape, opts: MakeOptions): Promise<MadeImage>;
 }
+
+// Common picture faults every picture is steered away from. Your own additions (Settings ›
+// Pictures) are added after these.
+export const BASE_NEGATIVE = [
+  'extra limbs', 'extra arms', 'extra legs', 'extra hands', 'extra fingers', 'fused fingers', 'missing fingers',
+  'merged bodies', 'fused bodies', 'floating limbs', 'disembodied limbs', 'duplicate heads', 'duplicate people',
+  'distorted face', 'deformed anatomy', 'cropped heads', 'cartoon proportions', 'plastic skin', 'waxy skin',
+  'oversaturated', 'blurry', 'low quality', 'jpeg artifacts', 'watermark', 'text', 'caption', 'logo',
+].join(', ');
 
 export function parseImageModel(value: string): { provider: ImageProvider; model: string } | null {
   const m = /^(openrouter|venice):(.+)$/.exec(value);
@@ -87,6 +104,7 @@ export const openRouterImages: ImageService = {
 
 interface VeniceSpec {
   aspectRatios?: string[];
+  resolutions?: string[];
   widthHeightDivisor?: number;
   promptCharacterLimit?: number;
 }
@@ -140,9 +158,11 @@ export const veniceImages: ImageService = {
     veniceList = { at: Date.now(), key: apiKey, list };
     return list;
   },
-  async make(apiKey, model, prompt, shape, { adult }) {
+  async make(apiKey, model, prompt, shape, { adult, negative, quality }) {
     if (!veniceSpecs.has(model)) await veniceImages.list(apiKey).catch(() => {});
     const spec = veniceSpecs.get(model);
+    // High quality: the 2K size, on models that offer sizes.
+    const resolution = quality === 'high' && spec?.resolutions?.includes('2K') ? { resolution: '2K' } : {};
     const res = await fetch('https://api.venice.ai/api/v1/image/generate', {
       method: 'POST',
       headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
@@ -150,6 +170,8 @@ export const veniceImages: ImageService = {
         model,
         prompt: prompt.slice(0, spec?.promptCharacterLimit || 1500),
         ...veniceSize(spec, shape),
+        ...resolution,
+        ...(negative ? { negative_prompt: negative.slice(0, spec?.promptCharacterLimit || 1500) } : {}),
         format: 'webp',
         // Adult chats get unblurred pictures; normal chats keep Venice's safe mode on.
         safe_mode: !adult,
@@ -174,10 +196,13 @@ export function autoPick(
   const venice = lists.venice ?? [];
   const openrouter = lists.openrouter ?? [];
   if (adult) {
-    // Adult pictures: Venice's uncensored models, newest Lustify first.
+    // Adult pictures: Venice's uncensored models. Seedream follows long, detailed descriptions
+    // of who is where (and gets anatomy right); Lustify only reads short prompts, so it's the fallback.
     const unc = venice.filter((m) => m.uncensored).sort((a, b) => b.id.localeCompare(a.id, undefined, { numeric: true }));
+    const preferred = ['seedream-v5-5', 'seedream-v5-pro', 'seedream-v5-lite', 'seedream-v4'];
+    const seedream = preferred.map((id) => unc.find((m) => m.id === id)).find(Boolean) ?? unc.find((m) => /seedream/i.test(m.id));
     const lustify = unc.find((m) => /lustify/i.test(m.id));
-    const pick = lustify ?? unc[0] ?? venice.find((m) => m.isDefault) ?? venice[0];
+    const pick = seedream ?? lustify ?? unc[0] ?? venice.find((m) => m.isDefault) ?? venice[0];
     return pick ? { provider: 'venice', model: pick.id } : null;
   }
   const preferred = ['google/gemini-3.1-flash-image', 'google/gemini-2.5-flash-image', 'bytedance-seed/seedream-5-5'];

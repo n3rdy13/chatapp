@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, errorText } from './api';
-import type { PictureShape, Video, VideoQuote } from './types';
+import type { Framing, PictureShape, Video, VideoQuote } from './types';
+import { CameraPicker, rememberedFraming } from './pictures';
 import { Icon, IconButton, Sheet } from './ui';
 
 // Videos are fetched with your login like pictures, and kept in memory as object URLs.
@@ -127,17 +128,18 @@ export function VideoSheet({
   const [quoting, setQuoting] = useState(true);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [framing, setFraming] = useState<Framing>(rememberedFraming);
 
   const write = useCallback(async () => {
     setWriting(true);
     setError(null);
     try {
-      setPrompt((await api.videoPrompt(chatId, { messageId, pictureId })).prompt);
+      setPrompt((await api.videoPrompt(chatId, { messageId, pictureId, framing: pictureId ? undefined : framing })).prompt);
     } catch (e) {
       setError(errorText(e));
     }
     setWriting(false);
-  }, [chatId, messageId, pictureId]);
+  }, [chatId, messageId, pictureId, framing]);
   useEffect(() => {
     void write();
   }, [write]);
@@ -216,6 +218,7 @@ export function VideoSheet({
         <button type="button" className="secondary" disabled={writing} onClick={() => void write()}>
           Write a new description
         </button>
+        {!pictureId && <CameraPicker value={framing} disabled={writing} onChange={setFraming} />}
         {!pictureId && (
           <div className="segments in-sheet" role="radiogroup" aria-label="Shape">
             {(['portrait', 'square', 'landscape'] as PictureShape[]).map((s) => (

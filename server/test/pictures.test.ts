@@ -21,6 +21,9 @@ test('sniffImage and autoPick', () => {
   ];
   const or = [{ id: 'x/other', name: 'O' }, { id: 'google/gemini-2.5-flash-image', name: 'G' }];
   assert.deepEqual(autoPick(true, { venice, openrouter: or }), { provider: 'venice', model: 'lustify-v8' });
+  // Seedream follows detailed descriptions, so it comes first for adult pictures when available.
+  const withSeedream = [...venice, { id: 'seedream-v4', name: 'S4', uncensored: true }, { id: 'seedream-v5-5', name: 'S55', uncensored: true }];
+  assert.deepEqual(autoPick(true, { venice: withSeedream }), { provider: 'venice', model: 'seedream-v5-5' });
   assert.deepEqual(autoPick(false, { venice, openrouter: or }), { provider: 'openrouter', model: 'google/gemini-2.5-flash-image' });
   assert.deepEqual(autoPick(false, { venice }), { provider: 'venice', model: 'venice-sd35' });
   assert.equal(autoPick(true, { openrouter: or }), null);
@@ -32,6 +35,7 @@ let token = '';
 let media = '';
 let lastWriter: { model: string; messages: { role: string; content: string }[] } | null = null;
 const made: { provider: string; model: string; prompt: string; shape: string; adult: boolean }[] = [];
+const extras: { negative?: string; quality?: string }[] = [];
 
 const fakeModel: Completer = async function* ({ model, messages }) {
   lastWriter = { model, messages: messages as any };
@@ -40,8 +44,9 @@ const fakeModel: Completer = async function* ({ model, messages }) {
 };
 const fakeService = (provider: string, models: any[]): ImageService => ({
   list: async () => models,
-  make: async (_key, model, prompt, shape, { adult }) => {
+  make: async (_key, model, prompt, shape, { adult, negative, quality }) => {
     made.push({ provider, model, prompt, shape, adult });
+    extras.push({ negative, quality });
     if (prompt.includes('FAIL')) throw new Error('Venice says no');
     return { data: PNG, mime: 'image/png' };
   },
@@ -116,6 +121,21 @@ test('the picture prompt is written from the story and appearance', async () => 
   assert.match(material, /### Mira\nAppearance: Tall, silver hair, grey cloak\./);
   assert.match(material, /james: \*I point at the gate\*/);
   assert.match(material, /Mira: She nods toward the gate\./);
+  // Written like a shot list: one frozen instant, who is where, camera, light, cropping.
+  assert.match(sys, /ONE frozen instant/);
+  assert.match(sys, /FOREGROUND, CENTER, BACKGROUND/);
+  assert.match(sys, /lens/);
+  assert.match(sys, /Cropping/);
+  assert.match(material, /## The player\n### james\nAppearance: not described/);
+
+  // How you look, and where the camera is.
+  assert.equal((await call('PUT', '/me/appearance', LOCKED, { appearance: 'Tall man, short beard, green jacket.' })).statusCode, 200);
+  assert.equal((await call('GET', '/me')).json().appearance, 'Tall man, short beard, green jacket.');
+  await call('POST', `/chats/${chatId}/picture-prompt`, LOCKED, { messageId: replyId, framing: 'pov' });
+  assert.match(lastWriter!.messages[1].content, /### james\nAppearance: Tall man, short beard, green jacket\./);
+  assert.match(lastWriter!.messages[1].content, /The camera is the eyes of james/);
+  assert.match(lastWriter!.messages[0].content, /point of view of the player/);
+  assert.equal((await call('POST', `/chats/${chatId}/picture-prompt`, LOCKED, { framing: 'upside-down' })).statusCode, 400);
 });
 
 test('making a picture: automatic model, saved file, listed on the chat, fetched with login', async () => {
@@ -143,7 +163,15 @@ test('a chosen model is used; without a prompt one is written first; failures ex
   assert.equal(made.at(-1)!.provider, 'venice');
   assert.equal(made.at(-1)!.prompt, 'A tall woman with silver hair stands at a misty gate.');
   assert.equal(made.at(-1)!.shape, 'portrait');
-  assert.match(lastWriter!.messages[0].content, /Visual style: watercolor/);
+  assert.match(lastWriter!.messages[0].content, /visual style: watercolor/);
+  assert.match(extras.at(-1)!.negative!, /^extra limbs, .*fused fingers/, 'the built-in list of faults to avoid');
+  assert.equal(extras.at(-1)!.quality, 'standard');
+  await call('PUT', '/settings', LOCKED, { options: { picture_negative: 'hats', picture_quality: 'high' } });
+  const extraPic = (await call('POST', `/chats/${chatId}/pictures`, LOCKED, { prompt: 'A misty gate' })).json().id;
+  await call('DELETE', `/pictures/${extraPic}`);
+  assert.match(extras.at(-1)!.negative!, /watermark, .*hats$/, 'your own additions come after');
+  assert.equal(extras.at(-1)!.quality, 'high');
+  await call('PUT', '/settings', LOCKED, { options: { picture_negative: null, picture_quality: null } });
 
   const bad = await call('POST', `/chats/${chatId}/pictures`, LOCKED, { prompt: 'FAIL please' });
   assert.equal(bad.statusCode, 502);
@@ -193,7 +221,16 @@ test('adult: Venice uncensored model, adult writer, hidden while locked', async 
   assert.deepEqual([made.at(-1)!.provider, made.at(-1)!.model, made.at(-1)!.adult], ['venice', 'lustify-sdxl', true]);
   assert.equal(lastWriter!.model, 'adult/x');
   assert.match(lastWriter!.messages[0].content, /adult \(18\+\) story/);
+  assert.match(lastWriter!.messages[0].content, /name the body parts and the contact between them plainly/);
   const pic = r.json().id;
+  // Adult-only additions to the avoid list: only while unlocked, only for adult pictures.
+  assert.equal((await call('PUT', '/settings', LOCKED, { options: { picture_negative_adult: 'x' } })).statusCode, 403);
+  await call('PUT', '/settings', UNLOCKED, { options: { picture_negative_adult: 'adult-only fault' } });
+  await call('POST', `/chats/${chat}/pictures`, UNLOCKED, { prompt: 'A dark hall' });
+  assert.match(extras.at(-1)!.negative!, /adult-only fault$/);
+  const normalPic = (await call('POST', `/chats/${chatId}/pictures`, LOCKED, { prompt: 'A misty gate' })).json().id;
+  await call('DELETE', `/pictures/${normalPic}`);
+  assert.doesNotMatch(extras.at(-1)!.negative!, /adult-only fault/);
   assert.equal((await call('GET', `/pictures/${pic}/file`, LOCKED)).statusCode, 404);
   assert.equal((await call('DELETE', `/pictures/${pic}`, LOCKED)).statusCode, 404);
   assert.equal((await call('GET', `/pictures/${pic}/file`, UNLOCKED)).statusCode, 200);

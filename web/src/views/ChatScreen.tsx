@@ -3,9 +3,9 @@ import { api, ApiError, errorText, type LiveEvent } from '../api';
 import { go } from '../router';
 import { useApp } from '../state';
 import { settings, speaker, speechSupported, useSpeakingId, useSpeechError } from '../speech';
-import type { Chat, ChatDetail, Memory, Message, Picture, PictureShape, Video } from '../types';
+import type { Chat, ChatDetail, Framing, Memory, Message, Picture, PictureShape, Video } from '../types';
 import { VideoCard, VideoSheet } from '../videos';
-import { Avatar, PictureImg, PictureViewer } from '../pictures';
+import { Avatar, CameraPicker, PictureImg, PictureViewer, rememberedFraming } from '../pictures';
 import { AdultBadge, ErrorBanner, Header, Icon, IconButton, Sheet, StoryText } from '../ui';
 
 const STREAMING = 'streaming';
@@ -1342,17 +1342,18 @@ function PictureSheet({
     }
   });
   const [error, setError] = useState<string | null>(null);
+  const [framing, setFraming] = useState<Framing>(rememberedFraming);
 
   const write = useCallback(async () => {
     setWriting(true);
     setError(null);
     try {
-      setPrompt((await api.picturePrompt(chatId, message.id)).prompt);
+      setPrompt((await api.picturePrompt(chatId, message.id, framing)).prompt);
     } catch (e) {
       setError(errorText(e));
     }
     setWriting(false);
-  }, [chatId, message.id]);
+  }, [chatId, message.id, framing]);
   useEffect(() => {
     void write();
   }, [write]);
@@ -1391,6 +1392,7 @@ function PictureSheet({
         <button type="button" className="secondary" disabled={writing} onClick={() => void write()}>
           Write a new description
         </button>
+        <CameraPicker value={framing} disabled={writing} onChange={setFraming} />
         <div className="segments in-sheet" role="radiogroup" aria-label="Shape">
           {(['portrait', 'square', 'landscape'] as PictureShape[]).map((s) => (
             <button
@@ -1414,7 +1416,8 @@ function PictureSheet({
         </label>
         <p className="hint">
           Each picture costs a little (usually a few cents) on your OpenRouter or Venice account. You can keep chatting while it's
-          made. Characters look more consistent when their Appearance is filled in (Library › Characters).
+          made. Characters look more consistent when their Appearance is filled in (Library › Characters), and you do when
+          you describe yourself in Settings › You in pictures.
         </p>
       </div>
     </Sheet>

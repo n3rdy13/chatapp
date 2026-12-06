@@ -153,7 +153,7 @@ test('the video description is written from the story', async () => {
   const r = await call('POST', `/chats/${chatId}/video-prompt`, LOCKED, { messageId: replyId });
   assert.equal(r.statusCode, 200, r.body);
   assert.equal(r.json().prompt, 'A ranger walks through mist, camera tracking.');
-  assert.match(lastWriter!.system, /one continuous shot/);
+  assert.match(lastWriter!.system, /ONE continuous shot/);
   assert.match(lastWriter!.system, /non-explicit/);
   assert.match(lastWriter!.material, /Appearance: Silver hair\./);
 });
