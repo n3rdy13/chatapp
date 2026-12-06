@@ -24,6 +24,7 @@ export function Characters() {
   const [editing, setEditing] = useState<Editing | null>(null);
   const [error, setError] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const [painting, setPainting] = useState<{ done: number; total: number } | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -45,6 +46,29 @@ export function Characters() {
       setError(errorText(e));
     }
   };
+
+  // Paints a portrait for every character that doesn't have one yet, one at a time.
+  const paintMissing = async () => {
+    const missing = (characters ?? []).filter((c) => !c.portrait_id);
+    if (!missing.length) return;
+    const n = missing.length;
+    if (!confirm(`Make ${n === 1 ? 'a portrait' : `${n} portraits`} from ${n === 1 ? 'the character\'s' : 'their'} Appearance? Each is one picture on your picture service.`)) return;
+    setError(null);
+    for (let i = 0; i < n; i++) {
+      setPainting({ done: i, total: n });
+      try {
+        const { prompt } = await api.portraitPrompt(missing[i].id);
+        await api.makePortrait(missing[i].id, prompt);
+      } catch (e) {
+        setError(`${missing[i].name}: ${errorText(e)}`);
+        break;
+      }
+      await load();
+    }
+    setPainting(null);
+    await load();
+  };
+  const missingCount = (characters ?? []).filter((c) => !c.portrait_id).length;
 
   // The imported card opens in the editor so you can review it before anything is saved.
   const onImport = async (file: File | undefined) => {
@@ -78,6 +102,13 @@ export function Characters() {
         <ErrorBanner error={error} onClose={() => setError(null)} />
         {characters && characters.length === 0 && (
           <Empty title="No characters yet">Tap + to make one, or import a character card.</Empty>
+        )}
+        {missingCount > 0 && (
+          <button type="button" className="pill paint-missing" onClick={() => void paintMissing()} disabled={!!painting}>
+            {painting
+              ? `🎨 Painting ${painting.done + 1} of ${painting.total}…`
+              : `🎨 Make portraits for ${missingCount === 1 ? 'the character' : `${missingCount} characters`} without one`}
+          </button>
         )}
         <ul className="list">
           {characters?.map((c) => (

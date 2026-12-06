@@ -5,7 +5,7 @@ import { useApp } from '../state';
 import { settings, speaker, speechSupported, useSpeakingId, useSpeechError } from '../speech';
 import type { Chat, ChatDetail, Memory, Message, Picture, PictureShape, Video } from '../types';
 import { VideoCard, VideoSheet } from '../videos';
-import { PictureImg, PictureViewer } from '../pictures';
+import { Avatar, PictureImg, PictureViewer } from '../pictures';
 import { AdultBadge, ErrorBanner, Header, Icon, IconButton, Sheet, StoryText } from '../ui';
 
 const STREAMING = 'streaming';
@@ -56,6 +56,8 @@ export function ChatScreen({ id }: { id: string }) {
   const abort = useRef<AbortController | null>(null);
   // Replies are read in the character's voice when there's one character; otherwise the narrator's.
   const voiceId = cast.length === 1 ? cast[0].voice_id : null;
+  // One character: their face beside each reply. (A scenario's replies speak for several.)
+  const face = cast.length === 1 ? cast[0] : null;
   // Read inside async callbacks, so keep the latest values in refs too.
   const voiceRef = useRef(voiceId);
   voiceRef.current = voiceId;
@@ -506,8 +508,17 @@ export function ChatScreen({ id }: { id: string }) {
     <div className="chat-screen">
       <Header
         title={
-          <span className="chat-title">
-            {chat?.title ?? ''} {chat?.adult && <AdultBadge />}
+          <span className="chat-head">
+            {cast.length > 0 && (
+              <span className="cast-faces">
+                {cast.slice(0, 3).map((c) => (
+                  <Avatar key={c.id} id={c.portrait_id} name={c.name} size={28} />
+                ))}
+              </span>
+            )}
+            <span className="chat-title">
+              {chat?.title ?? ''} {chat?.adult && <AdultBadge />}
+            </span>
           </span>
         }
         left={<IconButton icon="back" label="Back to chats" onClick={() => go('/chats')} />}
@@ -571,11 +582,13 @@ export function ChatScreen({ id }: { id: string }) {
               onVideo={() => setVideoFor({ messageId: m.id })}
               onDeleteVideo={(v) => void deleteVideo(v)}
               authorName={together && m.role === 'user' ? (nameOf(m.author_id) ?? me?.name ?? null) : null}
+              face={m.role === 'assistant' ? face : null}
               other={together && m.role === 'user' && !!m.author_id && m.author_id !== me?.id}
             />
           ))}
           {remote && !sending && (
-            <div className="msg assistant">
+            <div className={`msg assistant${face ? ' has-face' : ''}`}>
+              {face && <Avatar id={face.portrait_id} name={face.name} size={30} />}
               <div className="bubble">
                 {remote.text ? <StoryText text={remote.text} /> : <span className="typing" aria-label="Writing">•••</span>}
               </div>
@@ -758,6 +771,7 @@ function MessageBubble({
   onDeleteVideo,
   authorName,
   other,
+  face,
 }: {
   message: Message;
   speaking: boolean;
@@ -779,13 +793,16 @@ function MessageBubble({
   onDeleteVideo: (v: Video) => void;
   authorName?: string | null;
   other?: boolean;
+  // The character's portrait, shown beside their messages.
+  face?: { name: string; portrait_id?: string | null } | null;
 }) {
   const isUser = message.role === 'user';
   const local = message.id === STREAMING || message.id === LOCAL_USER;
   const count = message.branch_count ?? 1;
   const index = message.branch_index ?? 0;
   return (
-    <div className={`msg ${isUser ? 'user' : 'assistant'}${other ? ' other' : ''}`}>
+    <div className={`msg ${isUser ? 'user' : 'assistant'}${other ? ' other' : ''}${face ? ' has-face' : ''}`}>
+      {face && <Avatar id={face.portrait_id} name={face.name} size={30} />}
       {authorName && <div className="msg-name">{authorName}</div>}
       {editing ? (
         <EditBox

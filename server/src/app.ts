@@ -445,7 +445,13 @@ export function buildApp(opts: {
   // ---- chats ----
   app.get('/chats', { preHandler: auth }, async (req) =>
     db.query(
-      `SELECT c.*, ch.name AS character_name, s.name AS scenario_name, u.name AS owner_name FROM chats c
+      `SELECT c.*, ch.name AS character_name, s.name AS scenario_name, u.name AS owner_name,
+         COALESCE(ch.portrait_id, (
+           SELECT c2.portrait_id FROM scenario_characters sc JOIN characters c2 ON c2.id = sc.character_id
+           WHERE sc.scenario_id = c.scenario_id AND c2.portrait_id IS NOT NULL AND ($1::boolean OR c2.adult = false)
+           ORDER BY sc.position LIMIT 1
+         )) AS portrait_id
+       FROM chats c
        LEFT JOIN characters ch ON ch.id = c.character_id
        LEFT JOIN scenarios s ON s.id = c.scenario_id
        LEFT JOIN users u ON u.id = c.created_by

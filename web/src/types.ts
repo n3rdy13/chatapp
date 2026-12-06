@@ -57,6 +57,8 @@ export interface Chat {
   together?: boolean;
   created_by?: string;
   owner_name?: string;
+  // The character's portrait (for a scenario, the first cast member who has one).
+  portrait_id?: string | null;
   active_leaf: string | null;
   updated_at?: string;
 }

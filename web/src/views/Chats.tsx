@@ -4,6 +4,7 @@ import { go } from '../router';
 import { useApp } from '../state';
 import type { Chat, Scenario, StoryCharacter } from '../types';
 import { AdultBadge, Empty, ErrorBanner, Header, IconButton, Sheet } from '../ui';
+import { Avatar } from '../pictures';
 
 export function timeAgo(iso?: string) {
   if (!iso) return '';
@@ -73,6 +74,7 @@ export function Chats() {
           {chats?.map((chat) => (
             <li key={chat.id} className={editing ? 'row-with-action' : undefined}>
               <a className="row" href={`#/chats/${chat.id}`}>
+                <Avatar id={chat.portrait_id} name={chat.character_name ?? chat.scenario_name ?? chat.title} size={44} />
                 <div className="row-main">
                   <div className="row-title">
                     {chat.title} {chat.adult && <AdultBadge />} {chat.together && <span className="badge-together">Together</span>}
