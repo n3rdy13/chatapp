@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, errorText, fileToBase64 } from '../api';
+import { api, errorText, fileToBase64, pictureToBase64 } from '../api';
 import { go } from '../router';
 import { useApp } from '../state';
 import { speaker, speechSupported, useSpeechError } from '../speech';
 import { VoicePicker } from '../VoicePicker';
-import { emptyDraft, type CharacterDraft, type Lorebook, type LorebookDraft, type StoryCharacter } from '../types';
+import { emptyDraft, type CharacterDraft, type CharacterRef, type ImportedCard, type Lorebook, type LorebookDraft, type StoryCharacter } from '../types';
 import { AdultBadge, Empty, ErrorBanner, Sheet } from '../ui';
 import { AdultToggle, LibraryHeader, MultiPick } from './LibraryParts';
-import { Avatar, PictureViewer } from '../pictures';
+import { Avatar, PictureImg, PictureViewer } from '../pictures';
+import { CardSearchSheet } from './CardSearch';
 
 // What the editor is open for: a new character, an imported card, or an existing one.
 export interface Editing {
@@ -15,8 +16,18 @@ export interface Editing {
   draft: CharacterDraft;
   // A lorebook that came inside an imported card.
   cardLorebook?: LorebookDraft;
+  // An imported card's picture (base64), offered as the portrait.
+  cardPicture?: string;
   portraitId?: string | null;
 }
+
+// An imported card, ready for the editor.
+const fromCard = ({ lorebook, picture, adult, source: _source, ...card }: ImportedCard): Editing => ({
+  id: null,
+  draft: { ...emptyDraft(), ...card, adult: !!adult },
+  cardLorebook: lorebook,
+  cardPicture: picture,
+});
 
 export function Characters() {
   const { adultUnlocked } = useApp();
@@ -24,6 +35,7 @@ export function Characters() {
   const [editing, setEditing] = useState<Editing | null>(null);
   const [error, setError] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const [finding, setFinding] = useState(false);
   const [painting, setPainting] = useState<{ done: number; total: number } | null>(null);
 
   const load = useCallback(async () => {
@@ -74,8 +86,11 @@ export function Characters() {
   const onImport = async (file: File | undefined) => {
     if (!file) return;
     try {
-      const { lorebook, ...card } = await api.importCard(await fileToBase64(file));
-      setEditing({ id: null, draft: { ...emptyDraft(), ...card }, cardLorebook: lorebook });
+      const base64 = await fileToBase64(file);
+      const card = await api.importCard(base64);
+      // A PNG card is also the character's picture.
+      const isPng = file.type === 'image/png' || /\.png$/i.test(file.name);
+      setEditing(fromCard({ ...card, picture: isPng ? base64 : undefined }));
     } catch (e) {
       setError(errorText(e));
     }
@@ -88,7 +103,8 @@ export function Characters() {
         section="characters"
         add={[
           { label: 'New character', icon: 'edit', onClick: () => setEditing({ id: null, draft: emptyDraft() }) },
-          { label: 'Import card (PNG or JSON)', icon: 'upload', onClick: () => fileInput.current?.click() },
+          { label: 'Find characters online', icon: 'search', onClick: () => setFinding(true) },
+          { label: 'Import card file (PNG or JSON)', icon: 'upload', onClick: () => fileInput.current?.click() },
         ]}
       />
       <input
@@ -101,7 +117,7 @@ export function Characters() {
       <main className="page">
         <ErrorBanner error={error} onClose={() => setError(null)} />
         {characters && characters.length === 0 && (
-          <Empty title="No characters yet">Tap + to make one, or import a character card.</Empty>
+          <Empty title="No characters yet">Tap + to make one, find one online, or import a character card.</Empty>
         )}
         {missingCount > 0 && (
           <button type="button" className="pill paint-missing" onClick={() => void paintMissing()} disabled={!!painting}>
@@ -133,6 +149,15 @@ export function Characters() {
           ))}
         </ul>
       </main>
+      {finding && (
+        <CardSearchSheet
+          onPick={(card) => {
+            setFinding(false);
+            setEditing(fromCard(card));
+          }}
+          onClose={() => setFinding(false)}
+        />
+      )}
       {editing && (
         <CharacterEditor
           editing={editing}
@@ -163,6 +188,7 @@ export function CharacterEditor({
   const [draft, setDraft] = useState<CharacterDraft>(editing.draft);
   const [lorebooks, setLorebooks] = useState<Lorebook[]>([]);
   const [keepCardBook, setKeepCardBook] = useState(true);
+  const [useCardPicture, setUseCardPicture] = useState(true);
 
   useEffect(() => {
     api.lorebooks().then(setLorebooks, () => {});
@@ -196,6 +222,10 @@ export function CharacterEditor({
         lorebook_ids: lorebookIds,
       };
       const saved = editing.id ? await api.updateCharacter(editing.id, body) : await api.createCharacter(body);
+      // The card's picture becomes the portrait (if it can't, the character is saved anyway).
+      if (!editing.id && editing.cardPicture && useCardPicture) {
+        await api.uploadPortrait(saved.id, editing.cardPicture).catch(() => {});
+      }
       onSaved(saved.id);
     } catch (e) {
       setError(errorText(e));
@@ -239,9 +269,16 @@ export function CharacterEditor({
         </label>
         {editing.id ? (
           <PortraitPicker characterId={editing.id} name={draft.name} initial={editing.portraitId ?? null} />
+        ) : editing.cardPicture ? (
+          <label className="toggle with-picture">
+            <input type="checkbox" checked={useCardPicture} onChange={(e) => setUseCardPicture(e.target.checked)} />
+            <img src={`data:image/png;base64,${editing.cardPicture}`} alt="" className="card-picture" />
+            <span>Use the card's picture as the portrait</span>
+          </label>
         ) : (
           <p className="hint">Save the character first, then you can make or upload a portrait.</p>
         )}
+        {editing.id && <CharacterRefs characterId={editing.id} adult={draft.adult} />}
         {area('description', 'Description', 'Background, and how they come across')}
         {area('appearance', 'Appearance', 'What they look like: age, build, hair, eyes, clothes, anything distinctive. Used for pictures.', 3)}
         {area('personality', 'Personality', 'How they think, talk and behave')}
@@ -369,6 +406,96 @@ function PortraitPicker({ characterId, name, initial }: { characterId: string; n
         }}
       />
       {viewing && portraitId && <PictureViewer id={portraitId} onClose={() => setViewing(false)} />}
+    </div>
+  );
+}
+
+// A character's extra pictures (outfits, other angles), sent along with the portrait when
+// they're in a picture, so they look the same.
+function CharacterRefs({ characterId, adult }: { characterId: string; adult: boolean }) {
+  const [refs, setRefs] = useState<CharacterRef[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const file = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    api.characterRefs(characterId).then(setRefs, (e) => setError(errorText(e)));
+  }, [characterId]);
+
+  const add = async (files: FileList | null) => {
+    setBusy(true);
+    setError(null);
+    for (const f of Array.from(files ?? [])) {
+      try {
+        const r = await api.addCharacterRef(characterId, await pictureToBase64(f), '');
+        setRefs((rs) => [...(rs ?? []), r]);
+      } catch (e) {
+        setError(errorText(e));
+        break;
+      }
+    }
+    setBusy(false);
+  };
+
+  const label = (id: string, text: string) => {
+    setRefs((rs) => rs?.map((r) => (r.id === id ? { ...r, label: text } : r)) ?? rs);
+  };
+  const saveLabel = (r: CharacterRef) => {
+    api.labelCharacterRef(characterId, r.id, r.label).catch((e) => setError(errorText(e)));
+  };
+  const remove = (r: CharacterRef) => {
+    if (!confirm('Remove this picture?')) return;
+    api.deleteCharacterRef(characterId, r.id).then(
+      () => setRefs((rs) => rs?.filter((x) => x.id !== r.id) ?? rs),
+      (e) => setError(errorText(e)),
+    );
+  };
+
+  return (
+    <div className="field">
+      <span>More pictures of them (optional)</span>
+      {refs && refs.length > 0 && (
+        <ul className="ref-list">
+          {refs.map((r, i) => (
+            <li key={r.id} className="ref-item">
+              <PictureImg id={r.id} alt={`Picture ${i + 1}`} />
+              <input
+                value={r.label}
+                maxLength={200}
+                placeholder="What it shows, e.g. her red coat"
+                aria-label={`What picture ${i + 1} shows`}
+                onChange={(e) => label(r.id, e.target.value)}
+                onBlur={() => saveLabel(r)}
+              />
+              <button type="button" className="icon-btn" aria-label={`Remove picture ${i + 1}`} onClick={() => remove(r)}>
+                ✕
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {(refs?.length ?? 0) < 8 && (
+        <button type="button" className="secondary" disabled={busy || !refs} onClick={() => file.current?.click()}>
+          {busy ? 'Uploading…' : '＋ Add a picture'}
+        </button>
+      )}
+      <input
+        ref={file}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        multiple
+        hidden
+        onChange={(e) => {
+          void add(e.target.files);
+          e.target.value = '';
+        }}
+      />
+      <p className="hint">
+        Outfits, other angles, a full-body shot. With "Keep faces the same" on, they're sent along with the portrait whenever
+        {' '}they're in a picture (the picture model takes only a few, so the portrait comes first).
+        {adult ? ' Uploaded pictures are never used for adult pictures.' : ''}
+      </p>
+      {error && <p className="form-error">{error}</p>}
     </div>
   );
 }

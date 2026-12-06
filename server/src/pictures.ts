@@ -10,6 +10,7 @@ import { isKeyProblem, tryKeys, type NamedKey } from './keys.js';
 import { isUnlocked } from './library.js';
 import { pathTo } from './tree.js';
 import { storyOf } from './story.js';
+import { isSkip } from './prompt.js';
 import {
   BASE_NEGATIVE,
   IMAGE_PROVIDERS,
@@ -144,8 +145,9 @@ export function registerPictures(
     }
   }
 
-  async function refModelFor(adult: boolean): Promise<{ model: string; maxImages: number; keys: NamedKey[] } | null> {
-    if ((await settings.option('picture_refs')) === 'off') return null;
+  // force: your own pictures were added for this one, so they're used even with "Keep faces the same" off.
+  async function refModelFor(adult: boolean, force = false): Promise<{ model: string; maxImages: number; keys: NamedKey[] } | null> {
+    if (!force && (await settings.option('picture_refs')) === 'off') return null;
     const keys = await settings.keys('venice');
     if (!keys.length || !imageServices.venice.makeWithRefs) return null;
     const { models } = await refList();
@@ -157,48 +159,116 @@ export function registerPictures(
 
   // The cast members the description names (in the order they first appear), who have a portrait.
   // In a one-character chat the character counts even when the description doesn't name them.
-  function castInPrompt(cast: any[], prompt: string): { name: string; portrait_id: string }[] {
+  function namedIn<T extends { name: string }>(people: T[], prompt: string): T[] {
     const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const at = (c: any) => {
+    const at = (c: T) => {
       const first = String(c.name).trim().split(/\s+/)[0];
       const words = [c.name.trim(), ...(first.length >= 3 ? [first] : [])];
       const hits = words.map((w) => prompt.search(new RegExp(`(^|[^\\p{L}])${esc(w)}($|[^\\p{L}])`, 'iu'))).filter((i) => i >= 0);
       return hits.length ? Math.min(...hits) : -1;
     };
-    const named = cast
-      .filter((c) => c.portrait_id)
+    return people
       .map((c) => ({ c, i: at(c) }))
       .filter((x) => x.i >= 0)
       .sort((a, b) => a.i - b.i)
       .map((x) => x.c);
-    const picked = named.length || cast.length !== 1 || !cast[0].portrait_id ? named : cast;
-    return picked.map((c) => ({ name: c.name, portrait_id: c.portrait_id }));
+  }
+  const castInPrompt = (cast: any[], prompt: string) => {
+    const named = namedIn(cast, prompt);
+    return named.length || cast.length !== 1 ? named : cast;
+  };
+
+  // A character's extra reference pictures (outfits, other angles), oldest first.
+  const extraRefsOf = (characterId: string) =>
+    db.query<{ id: string; ref_label: string }>(
+      'SELECT id, ref_label FROM pictures WHERE character_id = $1 AND ref_label IS NOT NULL ORDER BY created_at, id',
+      [characterId],
+    );
+
+  // Which pictures could go with this description, most important first: the pictures you
+  // added for it, then each person's look (a character's portrait, a player's photo of
+  // themselves), then the characters' extra pictures.
+  async function refSources(opts: {
+    prompt: string;
+    cast?: any[];
+    players?: { name: string; photo_id?: string | null }[];
+    uploads?: { data: Buffer; mime: string; label: string }[];
+  }): Promise<RefSource[]> {
+    const main: RefSource[] = (opts.uploads ?? []).map((u) => ({ what: u.label.trim() || undefined, upload: u }));
+    const extras: RefSource[] = [];
+    for (const c of opts.cast?.length ? castInPrompt(opts.cast, opts.prompt) : []) {
+      let more = c.id ? await extraRefsOf(c.id) : [];
+      if (c.portrait_id) {
+        main.push({ person: c.name, pictureId: c.portrait_id });
+      } else if (more.length) {
+        main.push({ person: c.name, what: more[0].ref_label.trim() || undefined, pictureId: more[0].id });
+        more = more.slice(1);
+      }
+      extras.push(...more.map((m) => ({ person: c.name, what: m.ref_label.trim() || 'another picture of them', pictureId: m.id })));
+    }
+    for (const p of namedIn((opts.players ?? []).filter((x) => x.photo_id), opts.prompt)) {
+      main.push({ person: p.name, pictureId: p.photo_id! });
+    }
+    return [...main, ...extras];
   }
 
-  async function loadRefs(people: { name: string; portrait_id: string }[], max: number) {
-    const out: { name: string; image: RefImage }[] = [];
+  // One reference picture and what it shows. person: the name when it's someone's look
+  // (their portrait or photo); what: a character's extra picture or one of yours ("her dress").
+  type Ref = { person?: string; what?: string; image: RefImage; madeByApp: boolean };
+  type RefSource = { person?: string; what?: string; pictureId?: string; upload?: { data: Buffer; mime: string } };
+
+  // The pictures to send, in order of importance, up to what the model takes. In adult pictures
+  // only pictures the app made are used, never uploaded photos, so explicit pictures can't be
+  // made of real people from their photos.
+  async function loadRefs(sources: RefSource[], max: number, adult: boolean) {
+    const out: Ref[] = [];
     let size = 0;
-    for (const p of people) {
+    let leftOut = 0;
+    for (const s of sources) {
       if (out.length >= max) break;
-      const row = (await db.query<any>('SELECT id, mime FROM pictures WHERE id = $1', [p.portrait_id]))[0];
-      if (!row || !existsSync(fileOf(row))) continue;
-      const data = readFileSync(fileOf(row));
+      let data: Buffer;
+      let mime: string;
+      let madeByApp = false;
+      if (s.upload) {
+        ({ data, mime } = s.upload);
+      } else {
+        const row = (await db.query<any>('SELECT id, mime, model FROM pictures WHERE id = $1', [s.pictureId]))[0];
+        if (!row || !existsSync(fileOf(row))) continue;
+        data = readFileSync(fileOf(row));
+        mime = row.mime;
+        madeByApp = !!row.model;
+      }
+      if (adult && !madeByApp) {
+        leftOut++;
+        continue;
+      }
       const sent = Math.ceil(data.length / 3) * 4 + 100;
       if (size + sent > REF_REQUEST_LIMIT) continue;
       size += sent;
-      out.push({ name: p.name, image: { data, mime: sniffImage(data) ?? row.mime } });
+      out.push({ person: s.person, what: s.what, image: { data, mime: sniffImage(data) ?? mime }, madeByApp });
     }
-    return out;
+    return { refs: out, leftOut };
   }
 
-  const refPrompt = (names: string[], prompt: string) =>
-    [
-      `Reference pictures: ${names.map((n, i) => `picture ${i + 1} shows ${n}`).join(', ')}.`,
-      'Make a brand-new picture of the scene described below. Give each person the same face, hair, skin tone and build as in their reference picture, so they are clearly recognisable.',
-      "Don't copy the reference pictures' pose, framing, clothes or background: follow the description for those.",
+  const refLine = (r: Ref, i: number) =>
+    `- picture ${i + 1}: ${r.person && r.what ? `${r.person}, ${r.what}` : r.person ? r.person : r.what || 'something to include'}`;
+
+  const refPrompt = (refs: Ref[], prompt: string) => {
+    const people = refs.some((r) => r.person);
+    const things = refs.some((r) => !r.person || r.what);
+    return [
+      'Reference pictures:',
+      ...refs.map(refLine),
+      'Make a brand-new picture of the scene described below.',
+      people ? 'Give each person the same face, hair, skin tone and build as in their reference pictures, so they are clearly recognisable.' : '',
+      things ? 'Where a reference picture shows clothes, a place or an object, make it look the same in the new picture.' : '',
+      "Take the pose, framing and background from the description, not from the reference pictures; take clothes from the description unless a reference picture is of clothes.",
       '',
       prompt,
-    ].join('\n');
+    ]
+      .filter((l, i, all) => l !== '' || i === all.length - 2)
+      .join('\n');
+  };
 
   // ---------- writing the prompt ----------
   // Image generators draw one frozen instant from a description; they can't show a sequence,
@@ -295,7 +365,7 @@ export function registerPictures(
     if (messageId && !path.length) throw new PictureError('message not found', 404);
     const story = chat.mode === 'story';
     // In a story, your directions aren't part of what happens; the passages are.
-    const recent = path.filter((m) => m.role !== 'system' && !(story && m.role === 'user')).slice(story ? -3 : -6);
+    const recent = path.filter((m) => m.role !== 'system' && !(story && m.role === 'user') && !(m.role === 'user' && isSkip(m.content))).slice(story ? -3 : -6);
     const users = await db.query<any>('SELECT id, name, appearance FROM users ORDER BY created_at');
     const names = new Map(users.map((u: any) => [u.id, u.name]));
     const speaker = (m: any) =>
@@ -362,34 +432,50 @@ export function registerPictures(
     characterId?: string | null;
     // People who may be in the picture; those named in the description lend their portrait.
     cast?: any[];
+    // The players, with their photo of themselves if they added one.
+    players?: { name: string; photo_id?: string | null }[];
+    // Pictures you added for this one picture.
+    uploads?: { data: Buffer; mime: string; label: string }[];
   }) {
     if (!dir) throw new PictureError('Pictures need a media folder on the server.', 503);
     const quality = (await settings.option('picture_quality')) === 'high' ? 'high' : 'standard';
 
-    // First try to keep faces the same, from the portraits. If that doesn't work for any reason,
-    // the picture is made the usual way and the reason is passed back.
+    // First try to use the reference pictures (portraits, photos, your own). If that doesn't
+    // work for any reason, the picture is made the usual way and the reason is passed back.
     let faces: string[] = [];
     let facesNote: string | undefined;
-    const people = opts.cast?.length ? castInPrompt(opts.cast, opts.prompt) : [];
-    if (people.length) {
-      const r = await refModelFor(opts.adult);
+    const yours = opts.uploads?.length ?? 0;
+    const sources = await refSources(opts);
+    if (sources.length) {
+      const r = await refModelFor(opts.adult, yours > 0);
+      if (!r && yours) {
+        facesNote = "Your pictures weren't used: that needs a Venice key (Settings › Venice), so this one was made from the description only.";
+      }
       if (r) {
-        const refs = await loadRefs(people, r.maxImages);
+        const { refs, leftOut } = await loadRefs(sources, r.maxImages, opts.adult);
+        // (Said only when you added pictures for this one; uploaded portraits are skipped quietly.)
+        const skipped =
+          leftOut > 0 && yours > 0
+            ? 'Uploaded pictures are never used for adult pictures (only pictures the app made), so yours were left out of this one.'
+            : undefined;
         if (refs.length) {
           try {
-            const names = refs.map((x) => x.name);
             const img = await tryKeys(r.keys, (k) =>
-              imageServices.venice.makeWithRefs!(k, r.model, refPrompt(names, opts.prompt), opts.shape, refs.map((x) => x.image), {
+              imageServices.venice.makeWithRefs!(k, r.model, refPrompt(refs, opts.prompt), opts.shape, refs.map((x) => x.image), {
                 adult: opts.adult,
                 quality,
               }),
             );
-            faces = names;
+            faces = [...new Set(refs.map((x) => x.person).filter((n): n is string => !!n))];
             const pic = await save(opts.req, { ...opts, mime: img.mime, data: img.data, model: `venice:${r.model}` });
-            return { ...pic, faces };
+            return { ...pic, faces, refs_used: refs.length, ...(skipped ? { faces_note: skipped } : {}) };
           } catch (e: any) {
-            facesNote = isKeyProblem(e) ? e.message : `Couldn't keep the faces the same (${e.message.replace(/\.$/, '')}), so this one was made the usual way.`;
+            facesNote = isKeyProblem(e)
+              ? e.message
+              : `Couldn't use the reference pictures (${e.message.replace(/\.$/, '')}), so this one was made the usual way.`;
           }
+        } else if (skipped) {
+          facesNote = skipped;
         }
       }
     }
@@ -412,15 +498,25 @@ export function registerPictures(
 
   async function save(
     req: FastifyRequest,
-    p: { adult: boolean; prompt: string; mime: string; data: Buffer; model: string | null; chatId?: string | null; messageId?: string | null; characterId?: string | null },
+    p: {
+      adult: boolean;
+      prompt: string;
+      mime: string;
+      data: Buffer;
+      model: string | null;
+      chatId?: string | null;
+      messageId?: string | null;
+      characterId?: string | null;
+      refLabel?: string | null;
+    },
   ) {
     const id = newId();
     const mime = sniffImage(p.data) ?? p.mime;
     writeFileSync(join(dir!, `${id}.${EXT[mime] ?? 'img'}`), p.data);
     const rows = await db.query<any>(
-      `INSERT INTO pictures (id, created_by, chat_id, message_id, character_id, prompt, model, mime, adult)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id, chat_id, message_id, character_id, prompt, model, mime, adult, created_at`,
-      [id, req.user!.id, p.chatId ?? null, p.messageId ?? null, p.characterId ?? null, p.prompt, p.model, mime, p.adult],
+      `INSERT INTO pictures (id, created_by, chat_id, message_id, character_id, prompt, model, mime, adult, ref_label)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id, chat_id, message_id, character_id, prompt, model, mime, adult, created_at`,
+      [id, req.user!.id, p.chatId ?? null, p.messageId ?? null, p.characterId ?? null, p.prompt, p.model, mime, p.adult, p.refLabel ?? null],
     );
     return rows[0];
   }
@@ -430,7 +526,25 @@ export function registerPictures(
     if (!p) return;
     await db.query('DELETE FROM pictures WHERE id = $1', [id]);
     await db.query('UPDATE characters SET portrait_id = NULL WHERE portrait_id = $1', [id]);
+    await db.query('UPDATE users SET photo_id = NULL WHERE photo_id = $1', [id]);
     if (dir) rmSync(fileOf(p), { force: true });
+  }
+
+  // The players of a chat (both of you when it's played together), with their photos.
+  async function playersFor(req: FastifyRequest, chat: any): Promise<{ id: string; name: string; photo_id: string | null }[]> {
+    if (chat.mode === 'story') return [];
+    const users = await db.query<any>('SELECT id, name, photo_id FROM users ORDER BY created_at');
+    return users.filter((u: any) => (chat.together ? true : u.id === (chat.created_by ?? req.user!.id)));
+  }
+
+  // A picture sent from the app (base64), checked: what kind it is and how big.
+  const MAX_UPLOAD = 10 * 1024 * 1024;
+  function readUpload(fileBase64: string): { data: Buffer; mime: string } {
+    const data = Buffer.from(fileBase64, 'base64');
+    const mime = sniffImage(data);
+    if (!mime) throw new PictureError("That file isn't a PNG, JPEG, WebP or GIF picture.", 422);
+    if (data.length > MAX_UPLOAD) throw new PictureError('That picture is too big (10 MB at most).', 413);
+    return { data, mime };
   }
 
   const send = (reply: FastifyReply, e: unknown) => {
@@ -472,7 +586,14 @@ export function registerPictures(
   // Make a picture for a message. Without a prompt, one is written first (used by auto-pictures).
   app.post('/chats/:id/pictures', { preHandler: auth }, async (req, reply) => {
     const body = z
-      .object({ messageId: z.string().optional(), prompt: z.string().max(6000).optional(), shape: shapeSchema, framing: framingSchema })
+      .object({
+        messageId: z.string().optional(),
+        prompt: z.string().max(6000).optional(),
+        shape: shapeSchema,
+        framing: framingSchema,
+        // Your own pictures for this one: what each shows ("her dress", "the house").
+        refs: z.array(z.object({ fileBase64: z.string().min(1), label: z.string().max(200).default('') })).max(4).optional(),
+      })
       .safeParse(req.body ?? {});
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
     const chat = await deps.chatFor(req, reply, (req.params as any).id);
@@ -483,9 +604,11 @@ export function registerPictures(
       if (!m || m.chat_id !== chat.id) return reply.code(404).send({ error: 'message not found' });
     }
     try {
+      const uploads = (body.data.refs ?? []).map((r) => ({ ...readUpload(r.fileBase64), label: r.label }));
       const prompt = body.data.prompt?.trim() || (await promptForChat(req, chat, messageId, 'picture', body.data.framing));
       const { cast } = await deps.chatContext(chat);
-      const pic = await make({ req, adult: chat.adult, prompt, shape: body.data.shape, chatId: chat.id, messageId, cast });
+      const players = await playersFor(req, chat);
+      const pic = await make({ req, adult: chat.adult, prompt, shape: body.data.shape, chatId: chat.id, messageId, cast, players, uploads });
       return reply.code(201).send(pic);
     } catch (e) {
       return send(reply, e);
@@ -573,18 +696,113 @@ export function registerPictures(
     const c = await characterFor(req, reply);
     if (!c) return reply;
     if (!dir) return reply.code(503).send({ error: 'Pictures need a media folder on the server.' });
-    const data = Buffer.from(body.data.fileBase64, 'base64');
-    const mime = sniffImage(data);
-    if (!mime) return reply.code(422).send({ error: 'That file isn\'t a PNG, JPEG, WebP or GIF picture.' });
-    if (data.length > 10 * 1024 * 1024) return reply.code(413).send({ error: 'That picture is too big (10 MB at most).' });
-    const pic = await save(req, { adult: c.adult, prompt: '', mime, data, model: null, characterId: c.id });
-    return reply.code(201).send(await setPortrait(c, pic.id));
+    try {
+      const { data, mime } = readUpload(body.data.fileBase64);
+      const pic = await save(req, { adult: c.adult, prompt: '', mime, data, model: null, characterId: c.id });
+      return reply.code(201).send(await setPortrait(c, pic.id));
+    } catch (e) {
+      return send(reply, e);
+    }
   });
 
   app.delete('/characters/:id/portrait', { preHandler: auth }, async (req, reply) => {
     const c = await characterFor(req, reply);
     if (!c) return reply;
     if (c.portrait_id) await removePicture(c.portrait_id);
+    return reply.code(204).send();
+  });
+
+  // ---- a character's extra reference pictures (outfits, other angles) ----
+  const MAX_CHARACTER_REFS = 8;
+  app.get('/characters/:id/refs', { preHandler: auth }, async (req, reply) => {
+    const c = await characterFor(req, reply);
+    if (!c) return reply;
+    return (await extraRefsOf(c.id)).map((r) => ({ id: r.id, label: r.ref_label }));
+  });
+
+  app.post('/characters/:id/refs', { preHandler: auth }, async (req, reply) => {
+    const body = z.object({ fileBase64: z.string().min(1), label: z.string().max(200).default('') }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    const c = await characterFor(req, reply);
+    if (!c) return reply;
+    if (!dir) return reply.code(503).send({ error: 'Pictures need a media folder on the server.' });
+    if ((await extraRefsOf(c.id)).length >= MAX_CHARACTER_REFS) {
+      return reply.code(409).send({ error: `A character can have ${MAX_CHARACTER_REFS} extra pictures. Remove one first.` });
+    }
+    try {
+      const { data, mime } = readUpload(body.data.fileBase64);
+      const pic = await save(req, { adult: c.adult, prompt: '', mime, data, model: null, characterId: c.id, refLabel: body.data.label.trim() });
+      return reply.code(201).send({ id: pic.id, label: body.data.label.trim() });
+    } catch (e) {
+      return send(reply, e);
+    }
+  });
+
+  app.put('/characters/:id/refs/:pictureId', { preHandler: auth }, async (req, reply) => {
+    const body = z.object({ label: z.string().max(200) }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    const c = await characterFor(req, reply);
+    if (!c) return reply;
+    const rows = await db.query<any>(
+      'UPDATE pictures SET ref_label = $3 WHERE id = $2 AND character_id = $1 AND ref_label IS NOT NULL RETURNING id, ref_label',
+      [c.id, (req.params as any).pictureId, body.data.label.trim()],
+    );
+    if (!rows.length) return reply.code(404).send({ error: 'not found' });
+    return { id: rows[0].id, label: rows[0].ref_label };
+  });
+
+  app.delete('/characters/:id/refs/:pictureId', { preHandler: auth }, async (req, reply) => {
+    const c = await characterFor(req, reply);
+    if (!c) return reply;
+    const ref = (await extraRefsOf(c.id)).find((r) => r.id === (req.params as any).pictureId);
+    if (!ref) return reply.code(404).send({ error: 'not found' });
+    await removePicture(ref.id);
+    return reply.code(204).send();
+  });
+
+  // ---- a picture of you: a photo you upload, or one made from your description ----
+  async function setPhoto(userId: string, pictureId: string) {
+    const old = (await db.query<any>('SELECT photo_id FROM users WHERE id = $1', [userId]))[0]?.photo_id;
+    await db.query('UPDATE users SET photo_id = $2 WHERE id = $1', [userId, pictureId]);
+    if (old && old !== pictureId) await removePicture(old);
+    return { photo_id: pictureId, photo_made: false };
+  }
+
+  app.post('/me/photo/upload', { preHandler: auth }, async (req, reply) => {
+    const body = z.object({ fileBase64: z.string().min(1) }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    if (!dir) return reply.code(503).send({ error: 'Pictures need a media folder on the server.' });
+    try {
+      const { data, mime } = readUpload(body.data.fileBase64);
+      const pic = await save(req, { adult: false, prompt: '', mime, data, model: null });
+      return reply.code(201).send(await setPhoto(req.user!.id, pic.id));
+    } catch (e) {
+      return send(reply, e);
+    }
+  });
+
+  // Made from "How you look", so it can also be used in adult pictures.
+  app.post('/me/photo', { preHandler: auth }, async (req, reply) => {
+    const me = (await db.query<any>('SELECT name, appearance FROM users WHERE id = $1', [req.user!.id]))[0];
+    if (!me?.appearance?.trim()) return reply.code(409).send({ error: 'Describe how you look first (just above).' });
+    try {
+      const prompt = await writePrompt(
+        false,
+        'You write a portrait of one person, to be the reference for how they look: alone, facing the viewer, face clearly visible and evenly lit, head to waist, plain background.',
+        `## Person\n### ${me.name}\nAppearance: ${clip(me.appearance, 1500)}`,
+        'picture',
+        'portrait',
+      );
+      const pic = await make({ req, adult: false, prompt, shape: 'portrait' });
+      return reply.code(201).send({ ...(await setPhoto(req.user!.id, pic.id)), photo_made: true });
+    } catch (e) {
+      return send(reply, e);
+    }
+  });
+
+  app.delete('/me/photo', { preHandler: auth }, async (req, reply) => {
+    const id = (await db.query<any>('SELECT photo_id FROM users WHERE id = $1', [req.user!.id]))[0]?.photo_id;
+    if (id) await removePicture(id);
     return reply.code(204).send();
   });
 

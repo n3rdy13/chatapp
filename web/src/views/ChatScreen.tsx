@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { api, ApiError, errorText, type LiveEvent } from '../api';
+import { api, ApiError, errorText, pictureToBase64, type LiveEvent } from '../api';
 import { go } from '../router';
 import { useApp } from '../state';
 import { settings, speaker, speechSupported, useSpeakingId, useSpeechError } from '../speech';
-import type { Chat, ChatDetail, Framing, Memory, Message, Picture, PictureShape, Video } from '../types';
+import type { Chat, ChatDetail, Framing, Memory, Message, Picture, PictureRef, PictureShape, Video } from '../types';
 import { VideoCard, VideoSheet } from '../videos';
 import { Avatar, CameraPicker, PictureImg, PictureViewer, rememberedFraming } from '../pictures';
 import { AdultBadge, ErrorBanner, Header, Icon, IconButton, Sheet, StoryText } from '../ui';
@@ -11,6 +11,10 @@ import { blockNonsenseHost } from '../nonsense';
 
 const STREAMING = 'streaming';
 const LOCAL_USER = 'local-user';
+// "Skip my turn" is saved as this message (the server asks the AI to carry on by itself).
+const SKIP = '[skip]';
+// Pictures you can add to copy from when making one picture.
+const MAX_PICTURE_REFS = 4;
 const touch = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches;
 
 export function ChatScreen({ id }: { id: string }) {
@@ -280,10 +284,10 @@ export function ChatScreen({ id }: { id: string }) {
   };
 
   // ---- pictures ----
-  const paint = async (messageId: string, prompt?: string, shape?: PictureShape) => {
+  const paint = async (messageId: string, prompt?: string, shape?: PictureShape, refs?: PictureRef[]) => {
     setPainting((p) => ({ ...p, [messageId]: (p[messageId] ?? 0) + 1 }));
     try {
-      const pic = await api.makePicture(id, { messageId, prompt, shape });
+      const pic = await api.makePicture(id, { messageId, prompt, shape, refs: refs?.length ? refs : undefined });
       setPictures((ps) => [...ps, pic]);
       if (pic.faces_note) setNote(pic.faces_note);
     } catch (e) {
@@ -374,6 +378,18 @@ export function ChatScreen({ id }: { id: string }) {
     // Editing an earlier message continues from the message before it (that makes a new branch).
     const body = editing ? { content: text, parentId: editing.parent_id } : { content: text };
     await runStream(`/chats/${id}/messages`, body);
+  };
+
+  // "Skip my turn": the AI carries the scene on by itself. Whatever you've typed stays in the box.
+  const skipTurn = async () => {
+    if (sending || remote) return;
+    speaker.stop();
+    setMessages((ms) => [
+      ...ms,
+      { id: LOCAL_USER, parent_id: null, role: 'user', content: SKIP, author_id: me?.id },
+      { id: STREAMING, parent_id: null, role: 'assistant', content: '' },
+    ]);
+    await runStream(`/chats/${id}/messages`, { content: SKIP });
   };
 
   // The AI's reply to the messages waiting at the end (after "hold reply").
@@ -586,7 +602,15 @@ export function ChatScreen({ id }: { id: string }) {
 
       <div className="messages" ref={scroller} onScroll={onScroll}>
         <div className="messages-inner">
-          {messages.map((m) => (
+          {messages.map((m) =>
+            m.role === 'user' && m.content.trim() === SKIP ? (
+              <div key={m.id} className="skip-note" role="note">
+                ⏭{' '}
+                {together && m.author_id && m.author_id !== me?.id
+                  ? `${nameOf(m.author_id) ?? partner} skipped their turn`
+                  : 'You skipped your turn'}
+              </div>
+            ) : (
             <MessageBubble
               key={m.id}
               message={m}
@@ -612,7 +636,8 @@ export function ChatScreen({ id }: { id: string }) {
               face={m.role === 'assistant' ? face : null}
               other={together && m.role === 'user' && !!m.author_id && m.author_id !== me?.id}
             />
-          ))}
+            ),
+          )}
           {remote && !sending && (
             <div className={`msg assistant${face ? ' has-face' : ''}`}>
               {face && <Avatar id={face.portrait_id} name={face.name} size={30} />}
@@ -671,6 +696,15 @@ export function ChatScreen({ id }: { id: string }) {
           </button>
           <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => setShowDice(true)} title="Roll dice">
             🎲 Dice
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => void skipTurn()}
+            disabled={sending || !!remote}
+            title="Skip your turn: the AI carries the scene on by itself"
+          >
+            ⏭ Skip
           </button>
           {together && (
             <button
@@ -740,10 +774,10 @@ export function ChatScreen({ id }: { id: string }) {
           message={pictureFor}
           autoOn={!!chat?.auto_picture}
           onAuto={(on) => void toggleAutoPicture(on)}
-          onCreate={(prompt, shape) => {
+          onCreate={(prompt, shape, refs) => {
             const target = pictureFor;
             setPictureFor(null);
-            void paint(target.id, prompt, shape);
+            void paint(target.id, prompt, shape, refs);
           }}
           onClose={() => setPictureFor(null)}
         />
@@ -1354,10 +1388,24 @@ export function PictureSheet({
   message: Message;
   autoOn: boolean;
   onAuto: (on: boolean) => void;
-  onCreate: (prompt: string, shape: PictureShape) => void;
+  onCreate: (prompt: string, shape: PictureShape, refs: PictureRef[]) => void;
   onClose: () => void;
 }) {
   const [prompt, setPrompt] = useState('');
+  // Your own pictures for this one (clothes, a place, an object, a person to copy).
+  const [refs, setRefs] = useState<(PictureRef & { preview: string })[]>([]);
+  const refInput = useRef<HTMLInputElement>(null);
+  const addRefs = async (files: FileList | null) => {
+    for (const f of Array.from(files ?? []).slice(0, MAX_PICTURE_REFS - refs.length)) {
+      try {
+        const fileBase64 = await pictureToBase64(f);
+        setRefs((rs) => (rs.length >= MAX_PICTURE_REFS ? rs : [...rs, { fileBase64, label: '', preview: URL.createObjectURL(f) }]));
+      } catch (e) {
+        setError(errorText(e));
+      }
+    }
+  };
+  const create = () => onCreate(prompt.trim(), shape, refs.map(({ fileBase64, label }) => ({ fileBase64, label: label.trim() })));
   const [writing, setWriting] = useState(true);
   const [shape, setShape] = useState<PictureShape>(() => {
     try {
@@ -1397,7 +1445,7 @@ export function PictureSheet({
       title="Make a picture"
       onClose={onClose}
       actions={
-        <button type="button" className="text-btn strong" disabled={!prompt.trim() || writing} onClick={() => onCreate(prompt.trim(), shape)}>
+        <button type="button" className="text-btn strong" disabled={!prompt.trim() || writing} onClick={create}>
           Create
         </button>
       }
@@ -1432,7 +1480,53 @@ export function PictureSheet({
             </button>
           ))}
         </div>
-        <button type="button" className="primary" disabled={!prompt.trim() || writing} onClick={() => onCreate(prompt.trim(), shape)}>
+        <div className="field">
+          <span>Your own pictures (optional)</span>
+          {refs.length > 0 && (
+            <ul className="ref-list">
+              {refs.map((r, i) => (
+                <li key={r.preview} className="ref-item">
+                  <img src={r.preview} alt="" />
+                  <input
+                    value={r.label}
+                    maxLength={200}
+                    placeholder="What it shows, e.g. her dress"
+                    aria-label={`What picture ${i + 1} shows`}
+                    onChange={(e) => setRefs((rs) => rs.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)))}
+                  />
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label={`Remove picture ${i + 1}`}
+                    onClick={() => setRefs((rs) => rs.filter((_, j) => j !== i))}
+                  >
+                    <Icon name="close" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {refs.length < MAX_PICTURE_REFS && (
+            <button type="button" className="secondary" onClick={() => refInput.current?.click()}>
+              ＋ Add a picture to copy from
+            </button>
+          )}
+          <input
+            ref={refInput}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            multiple
+            hidden
+            onChange={(e) => {
+              void addRefs(e.target.files);
+              e.target.value = '';
+            }}
+          />
+          <p className="hint">
+            Clothes, a place, an object or a person to copy into this picture. Say what each one shows. Uses Venice; not used for adult pictures.
+          </p>
+        </div>
+        <button type="button" className="primary" disabled={!prompt.trim() || writing} onClick={create}>
           🎨 Create picture
         </button>
         <label className="toggle">

@@ -7,6 +7,10 @@ import type {
   Chat,
   ChatDetail,
   ImportedCard,
+  CardHit,
+  CardSort,
+  CharacterRef,
+  PictureRef,
   ImageModels,
   Picture,
   PictureShape,
@@ -119,6 +123,9 @@ class Api {
   updateCharacter = (id: string, d: CharacterDraft) => this.json<StoryCharacter>('PUT', `/characters/${id}`, d);
   deleteCharacter = (id: string) => this.json<void>('DELETE', `/characters/${id}`);
   importCard = (fileBase64: string) => this.json<ImportedCard>('POST', '/characters/import', { fileBase64 });
+  searchCards = (q: string, page: number, sort: CardSort) =>
+    this.json<{ hits: CardHit[]; more: boolean }>('GET', `/cards/search?${new URLSearchParams({ q, page: String(page), sort })}`);
+  importCardUrl = (url: string) => this.json<ImportedCard>('POST', '/cards/import-url', { url });
 
   // ---- chats ----
   chats = () => this.json<Chat[]>('GET', '/chats');
@@ -252,7 +259,7 @@ class Api {
   imageModels = () => this.json<ImageModels>('GET', '/image-models');
   picturePrompt = (chatId: string, messageId?: string, framing: Framing = 'auto') =>
     this.json<{ prompt: string }>('POST', `/chats/${chatId}/picture-prompt`, { messageId, framing });
-  makePicture = (chatId: string, body: { messageId?: string; prompt?: string; shape?: PictureShape }) =>
+  makePicture = (chatId: string, body: { messageId?: string; prompt?: string; shape?: PictureShape; refs?: PictureRef[] }) =>
     this.json<Picture>('POST', `/chats/${chatId}/pictures`, body);
   setAutoPicture = (chatId: string, on: boolean) => this.json<Chat>('PUT', `/chats/${chatId}/auto-picture`, { on });
   deletePicture = (id: string) => this.json<void>('DELETE', `/pictures/${id}`);
@@ -280,6 +287,16 @@ class Api {
   uploadPortrait = (characterId: string, fileBase64: string) =>
     this.json<{ portrait_id: string }>('POST', `/characters/${characterId}/portrait/upload`, { fileBase64 });
   deletePortrait = (characterId: string) => this.json<void>('DELETE', `/characters/${characterId}/portrait`);
+  characterRefs = (characterId: string) => this.json<CharacterRef[]>('GET', `/characters/${characterId}/refs`);
+  addCharacterRef = (characterId: string, fileBase64: string, label: string) =>
+    this.json<CharacterRef>('POST', `/characters/${characterId}/refs`, { fileBase64, label });
+  labelCharacterRef = (characterId: string, pictureId: string, label: string) =>
+    this.json<CharacterRef>('PUT', `/characters/${characterId}/refs/${pictureId}`, { label });
+  deleteCharacterRef = (characterId: string, pictureId: string) =>
+    this.json<void>('DELETE', `/characters/${characterId}/refs/${pictureId}`);
+  uploadPhoto = (fileBase64: string) => this.json<{ photo_id: string; photo_made: boolean }>('POST', '/me/photo/upload', { fileBase64 });
+  makePhoto = () => this.json<{ photo_id: string; photo_made: boolean }>('POST', '/me/photo');
+  deletePhoto = () => this.json<void>('DELETE', '/me/photo');
 
   // ---- memory ----
   memories = (chatId: string) => this.json<Memory[]>('GET', `/chats/${chatId}/memories`);
@@ -362,4 +379,22 @@ export function fileToBase64(file: File): Promise<string> {
     };
     reader.readAsDataURL(file);
   });
+}
+
+// Phone photos are big, so pictures sent as references are made smaller first (longest side
+// 1600 pixels, as JPEG). Small pictures and GIFs are sent as they are.
+export async function pictureToBase64(file: File, max = 1600): Promise<string> {
+  if (file.size < 600_000 || file.type === 'image/gif') return fileToBase64(file);
+  try {
+    const bmp = await createImageBitmap(file);
+    const scale = Math.min(1, max / Math.max(bmp.width, bmp.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(bmp.width * scale);
+    canvas.height = Math.round(bmp.height * scale);
+    canvas.getContext('2d')!.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, 'image/jpeg', 0.88));
+    return fileToBase64(blob ? new File([blob], 'picture.jpg', { type: 'image/jpeg' }) : file);
+  } catch {
+    return fileToBase64(file);
+  }
 }

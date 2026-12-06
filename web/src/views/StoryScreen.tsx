@@ -3,7 +3,7 @@ import { api, ApiError, errorText, type LiveEvent } from '../api';
 import { go } from '../router';
 import { useApp } from '../state';
 import { settings, speaker, speechSupported, useSpeakingId, useSpeechError } from '../speech';
-import type { Chat, ChatDetail, Message, Picture, PictureShape, Scenario, StoryCharacter, StoryOptions } from '../types';
+import type { Chat, ChatDetail, Message, Picture, PictureRef, PictureShape, Scenario, StoryCharacter, StoryOptions } from '../types';
 import { Avatar, PictureImg, PictureViewer } from '../pictures';
 import { AdultBadge, ErrorBanner, Header, Icon, IconButton, Sheet, StoryText } from '../ui';
 import { EditBox, MemorySheet, PictureSheet, SelectionBar } from './ChatScreen';
@@ -364,10 +364,10 @@ export function StoryScreen({ id }: { id: string }) {
   };
 
   // ---- pictures ----
-  const paint = async (messageId: string, prompt?: string, shape?: PictureShape) => {
+  const paint = async (messageId: string, prompt?: string, shape?: PictureShape, refs?: PictureRef[]) => {
     setPainting((p) => ({ ...p, [messageId]: (p[messageId] ?? 0) + 1 }));
     try {
-      const pic = await api.makePicture(id, { messageId, prompt, shape });
+      const pic = await api.makePicture(id, { messageId, prompt, shape, refs: refs?.length ? refs : undefined });
       setPictures((ps) => [...ps, pic]);
       if (pic.faces_note) setNote(pic.faces_note);
     } catch (e) {
@@ -756,10 +756,10 @@ export function StoryScreen({ id }: { id: string }) {
               setError(errorText(e));
             }
           }}
-          onCreate={(prompt, shape) => {
+          onCreate={(prompt, shape, refs) => {
             const target = pictureFor;
             setPictureFor(null);
-            void paint(target.id, prompt, shape);
+            void paint(target.id, prompt, shape, refs);
           }}
           onClose={() => setPictureFor(null)}
         />

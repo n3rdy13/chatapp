@@ -273,7 +273,7 @@ test('reference pictures: portraits keep faces the same', async () => {
   assert.equal(r.json().model, 'venice:seedream-v5-5-edit');
   assert.equal(r.json().prompt, 'Cy waves. Dee — tall — sits LEFT. Ann stands RIGHT. Bo sleeps.', 'the description is saved without the reference note');
   assert.equal(refMade.at(-1)!.refs, 2);
-  assert.match(refMade.at(-1)!.prompt, /^Reference pictures: picture 1 shows Dee, picture 2 shows Ann Lee\./);
+  assert.match(refMade.at(-1)!.prompt, /^Reference pictures:\n- picture 1: Dee\n- picture 2: Ann Lee\n/);
   assert.match(refMade.at(-1)!.prompt, /Cy waves\./);
 
   // Nobody with a portrait named: the usual way, no note.
@@ -286,7 +286,7 @@ test('reference pictures: portraits keep faces the same', async () => {
   r = await call('POST', `/chats/${chat}/pictures`, LOCKED, { prompt: 'Bo NOREFS' });
   assert.equal(r.statusCode, 201);
   assert.equal(r.json().model, 'openrouter:google/gemini-2.5-flash-image');
-  assert.match(r.json().faces_note, /Couldn't keep the faces the same \(.*unsupported\)/);
+  assert.match(r.json().faces_note, /Couldn't use the reference pictures \(.*unsupported\)/);
 
   // A chosen model; then switched off.
   await call('PUT', '/settings', LOCKED, { options: { image_ref_model: 'flux-3-1-image-edit' } });
@@ -305,6 +305,90 @@ test('reference pictures: portraits keep faces the same', async () => {
   const solo = (await call('POST', '/chats', LOCKED, { characterId: ids[1] })).json().id;
   r = await call('POST', `/chats/${solo}/pictures`, LOCKED, { prompt: 'A man sleeps by the fire.' });
   assert.deepEqual(r.json().faces, ['Bo']);
+});
+
+test('your own reference pictures: for one picture, on a character, and of you', async () => {
+  await call('PUT', '/settings', LOCKED, { options: { image_ref_model: 'flux-3-1-image-edit' } });
+  const png = PNG.toString('base64');
+  const gus = (await call('POST', '/characters', LOCKED, { name: 'Gus', appearance: 'Big.' })).json().id;
+  await call('POST', `/characters/${gus}/portrait/upload`, LOCKED, { fileBase64: png });
+
+  // A character's extra pictures: added, relabelled, listed, removed.
+  let r = await call('POST', `/characters/${gus}/refs`, LOCKED, { fileBase64: png, label: 'red coat' });
+  assert.equal(r.statusCode, 201, r.body);
+  const coat = r.json().id;
+  const spare = (await call('POST', `/characters/${gus}/refs`, LOCKED, { fileBase64: png })).json().id;
+  const third = (await call('POST', `/characters/${gus}/refs`, LOCKED, { fileBase64: png, label: 'x' })).json().id;
+  assert.equal((await call('PUT', `/characters/${gus}/refs/${third}`, LOCKED, { label: 'gone soon' })).json().label, 'gone soon');
+  assert.equal((await call('DELETE', `/characters/${gus}/refs/${third}`)).statusCode, 204);
+  assert.deepEqual((await call('GET', `/characters/${gus}/refs`)).json(), [
+    { id: coat, label: 'red coat' },
+    { id: spare, label: '' },
+  ]);
+  assert.equal((await call('POST', `/characters/${gus}/refs`, LOCKED, { fileBase64: Buffer.from('not a picture').toString('base64') })).statusCode, 422);
+
+  // A photo of you.
+  r = await call('POST', '/me/photo/upload', LOCKED, { fileBase64: png });
+  assert.equal(r.statusCode, 201, r.body);
+  let me = (await call('GET', '/me')).json();
+  assert.ok(me.photo_id);
+  assert.equal(me.photo_made, false);
+
+  // Everything together, most important first: yours, each person's look, then the extras.
+  const chat = (await call('POST', '/chats', LOCKED, { characterId: gus })).json().id;
+  r = await call('POST', `/chats/${chat}/pictures`, LOCKED, {
+    prompt: 'Gus and James by the fire.',
+    refs: [{ fileBase64: png, label: 'the old house' }],
+  });
+  assert.equal(r.statusCode, 201, r.body);
+  assert.deepEqual(r.json().faces, ['Gus', 'james']);
+  assert.equal(refMade.at(-1)!.refs, 5);
+  assert.match(
+    refMade.at(-1)!.prompt,
+    /^Reference pictures:\n- picture 1: the old house\n- picture 2: Gus\n- picture 3: james\n- picture 4: Gus, red coat\n- picture 5: Gus, another picture of them\n/,
+  );
+  assert.match(refMade.at(-1)!.prompt, /clothes, a place or an object/);
+  assert.equal(r.json().prompt, 'Gus and James by the fire.');
+
+  // "Keep faces the same" off: pictures you add for one picture are still used; nothing else is.
+  await call('PUT', '/settings', LOCKED, { options: { picture_refs: 'off' } });
+  r = await call('POST', `/chats/${chat}/pictures`, LOCKED, { prompt: 'Gus waits.', refs: [{ fileBase64: png, label: 'a lamp' }] });
+  assert.equal(refMade.at(-1)!.refs, 4);
+  const count = refMade.length;
+  r = await call('POST', `/chats/${chat}/pictures`, LOCKED, { prompt: 'Gus waits.' });
+  assert.equal(refMade.length, count);
+  await call('PUT', '/settings', LOCKED, { options: { picture_refs: null } });
+  assert.equal((await call('POST', `/chats/${chat}/pictures`, LOCKED, { prompt: 'x', refs: [{ fileBase64: 'aGVsbG8=' }] })).statusCode, 422);
+
+  // Adult pictures never use uploaded pictures: not yours, not uploaded portraits or photos.
+  const vex = (await call('POST', '/characters', UNLOCKED, { name: 'Vex', adult: true })).json().id;
+  await call('POST', `/characters/${vex}/portrait/upload`, UNLOCKED, { fileBase64: png });
+  const adultChat = (await call('POST', '/chats', UNLOCKED, { characterId: vex })).json().id;
+  const before = refMade.length;
+  r = await call('POST', `/chats/${adultChat}/pictures`, UNLOCKED, { prompt: 'Vex and James.', refs: [{ fileBase64: png, label: 'a dress' }] });
+  assert.equal(r.statusCode, 201, r.body);
+  assert.equal(refMade.length, before, 'nothing usable, so made the usual way');
+  assert.match(r.json().faces_note, /never used for adult pictures/);
+  r = await call('POST', `/chats/${adultChat}/pictures`, UNLOCKED, { prompt: 'Vex and James.' });
+  assert.equal(r.json().faces_note, undefined, 'uploaded portraits are skipped quietly');
+
+  // A picture of you made from your description can be used, also for adult pictures.
+  await call('PUT', '/me/appearance', LOCKED, { appearance: '' });
+  assert.equal((await call('POST', '/me/photo')).statusCode, 409, 'describe yourself first');
+  await call('PUT', '/me/appearance', LOCKED, { appearance: 'Tall, dark hair.' });
+  r = await call('POST', '/me/photo');
+  assert.equal(r.statusCode, 201, r.body);
+  assert.equal(r.json().photo_made, true);
+  me = (await call('GET', '/me')).json();
+  assert.equal(me.photo_made, true);
+  r = await call('POST', `/chats/${adultChat}/pictures`, UNLOCKED, { prompt: 'Vex and James.' });
+  assert.deepEqual(r.json().faces, ['james']);
+  assert.equal(refMade.at(-1)!.adult, true);
+
+  // Removing your picture.
+  assert.equal((await call('DELETE', '/me/photo')).statusCode, 204);
+  assert.equal((await call('GET', '/me')).json().photo_id, null);
+  await call('PUT', '/settings', LOCKED, { options: { image_ref_model: null } });
 });
 
 test('autoPickRef: adult uses only uncensored models', () => {

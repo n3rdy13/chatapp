@@ -10,7 +10,7 @@ import { newId } from './db.js';
 import { cookieToken, createUser, endSession, login, loginCookie, requireAuth, userFromToken, verifyPassword } from './auth.js';
 import { parseCard } from './cards.js';
 import { addMessage, editMessage, newestLeafUnder, pathTo, siblings } from './tree.js';
-import { buildPrompt, fillNames } from './prompt.js';
+import { buildPrompt, fillNames, isSkip } from './prompt.js';
 import { DEFAULT_MODEL, completeWithFallback, lookUpProvider, type Completer, type FallbackResult } from './llm.js';
 import { ADULT_ONLY_OPTIONS, KEY_NAMES, OPTION_DEFAULTS, Settings, hint, type KeyName, type ModelKind, type OptionName } from './settings.js';
 import { defaultVoiceServices, parseVoice, type VoiceOption, type VoiceProvider, type VoiceService } from './voices.js';
@@ -27,6 +27,7 @@ import { defaultImageServices, type ImageProvider, type ImageService } from './i
 import { tryKeys } from './keys.js';
 import { registerBackups } from './backups.js';
 import { preview, registerPush, type PushSender } from './push.js';
+import { CHUB_SORTS, CardError, importFromUrl, searchChub } from './cardSearch.js';
 import { NEXT_CHAPTER, buildStoryPrompt, isButton, outlinePrompt, storyOf, storyOptionsSchema, storyPatchSchema } from './story.js';
 
 const characterBody = z.object({
@@ -249,8 +250,20 @@ export function buildApp(opts: {
   });
 
   app.get('/me', { preHandler: auth }, async (req) => {
-    const row = (await db.query<{ appearance: string }>('SELECT appearance FROM users WHERE id = $1', [req.user!.id]))[0];
-    return { ...req.user, appearance: row?.appearance ?? '', adult_model_configured: await adultReady() };
+    const row = (
+      await db.query<{ appearance: string; photo_id: string | null; photo_model: string | null }>(
+        'SELECT u.appearance, u.photo_id, p.model AS photo_model FROM users u LEFT JOIN pictures p ON p.id = u.photo_id WHERE u.id = $1',
+        [req.user!.id],
+      )
+    )[0];
+    return {
+      ...req.user,
+      appearance: row?.appearance ?? '',
+      // A picture of you for pictures that show you; photo_made: made by the app (not uploaded).
+      photo_id: row?.photo_id ?? null,
+      photo_made: !!row?.photo_model,
+      adult_model_configured: await adultReady(),
+    };
   });
 
   // How you look, for pictures and videos that show you.
@@ -508,6 +521,41 @@ export function buildApp(opts: {
       return parseCard(Buffer.from(body.data.fileBase64, 'base64'));
     } catch (e: any) {
       return reply.code(422).send({ error: `could not read card: ${e.message}` });
+    }
+  });
+
+  // Find character cards online (Chub). Adult cards only show while Adult mode is on.
+  app.get('/cards/search', { preHandler: auth }, async (req, reply) => {
+    const q = z
+      .object({
+        q: z.string().max(200).default(''),
+        page: z.coerce.number().int().min(1).max(200).default(1),
+        sort: z.enum(CHUB_SORTS).default('download_count'),
+      })
+      .safeParse(req.query ?? {});
+    if (!q.success) return reply.code(400).send({ error: 'invalid search' });
+    try {
+      return await searchChub(globalThis.fetch, { query: q.data.q, page: q.data.page, sort: q.data.sort, adult: isUnlocked(req) });
+    } catch (e) {
+      if (e instanceof CardError) return reply.code(e.status).send({ error: e.message });
+      throw e;
+    }
+  });
+
+  // Bring in the card at a link (a search result, or one you paste). Like a card file, it
+  // opens in the editor first; nothing is saved here.
+  app.post('/cards/import-url', { preHandler: auth }, async (req, reply) => {
+    const body = z.object({ url: z.string().min(1).max(2000) }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    try {
+      const card = await importFromUrl(globalThis.fetch, body.data.url);
+      if (card.adult && !isUnlocked(req)) {
+        return reply.code(403).send({ error: 'This character is marked for adults. Turn on Adult mode to bring it in.' });
+      }
+      return card;
+    } catch (e) {
+      if (e instanceof CardError) return reply.code(e.status).send({ error: e.message });
+      throw e;
     }
   });
 
@@ -1172,7 +1220,8 @@ export function buildApp(opts: {
       rolls: rolled ? { player: rolled.roll } : undefined,
     });
     if (chat.together && !isButton(userMsg.content)) {
-      notifyPlayers(chat, await playersOf(chat), req.user!.id, `${req.user!.name} · ${chat.title}`, userMsg.content);
+      const text = isSkip(userMsg.content) ? `${req.user!.name} skipped their turn.` : userMsg.content;
+      notifyPlayers(chat, await playersOf(chat), req.user!.id, `${req.user!.name} · ${chat.title}`, text);
     }
     if (!body.data.reply) return reply.code(201).send(userMsg);
     return replyTo(req, reply, chat, userMsg.id, body.data.stream);

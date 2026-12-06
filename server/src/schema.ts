@@ -255,4 +255,8 @@ ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS notify_stories BOOLEAN N
 -- writes nonsense can be blocked.
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS provider TEXT;
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS generation_id TEXT;
+-- Your own reference pictures. A character's extra pictures (outfits, other angles) have a
+-- ref_label (an empty label is fine), and a person's photo of themselves is users.photo_id.
+ALTER TABLE pictures ADD COLUMN IF NOT EXISTS ref_label TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS photo_id TEXT;
 `;

@@ -51,6 +51,10 @@ function groupNote(players: string[]): string {
   return `## Playing together\n${players.join(' and ')} are playing this story together, each as their own character. Each of their messages starts with the writer's name. Reply to what everyone has just done, give each of them something to react to, and keep track of who did what.`;
 }
 
+// "Skip my turn": saved as your message, so the AI carries the scene on by itself.
+export const SKIP = '[skip]';
+export const isSkip = (text: string) => text.trim() === SKIP;
+
 // {{char}} and {{user}}, as used in community character cards.
 export function fillNames(text: string, char: string, user: string): string {
   return text.replace(/\{\{char\}\}|<BOT>/gi, char).replace(/\{\{user\}\}|<USER>/gi, user);
@@ -163,6 +167,14 @@ export function buildPrompt(opts: PromptOpts): ChatMsg[] {
     if (m.role === 'system') continue;
     // Together: each player's message starts with their name.
     const author = group && m.role === 'user' ? opts.authorNames?.[m.author_id ?? ''] : undefined;
+    if (m.role === 'user' && isSkip(m.content)) {
+      const who = author ?? (group ? 'A player' : playerName);
+      messages.push({
+        role: 'user',
+        content: `((${who} skips this turn and says and does nothing. Carry the scene forward on your own: have the characters act, talk and move things along, without speaking or acting for ${notFor}. Then leave room for ${who} to respond.))`,
+      });
+      continue;
+    }
     messages.push({ role: m.role, content: author ? `${author}: ${fill(m.content)}` : fill(m.content) });
   }
   return messages;

@@ -5,6 +5,9 @@ export interface Me {
   name: string;
   // How you look, for pictures and videos that show you.
   appearance?: string;
+  // A picture of you, used to keep your look the same in pictures; photo_made: made by the app.
+  photo_id?: string | null;
+  photo_made?: boolean;
   adult_model_configured?: boolean;
 }
 
@@ -43,7 +46,39 @@ export const emptyDraft = (): CharacterDraft => ({
 export type ImportedCard = Pick<
   StoryCharacter,
   'name' | 'description' | 'personality' | 'scenario' | 'first_message' | 'example_dialogue' | 'system_prompt'
-> & { lorebook?: LorebookDraft };
+> & {
+  lorebook?: LorebookDraft;
+  // From an online card: its picture (base64), whether it's for adults, and where it came from.
+  picture?: string;
+  adult?: boolean;
+  source?: string;
+};
+
+// A character card found online.
+export interface CardHit {
+  site: 'chub';
+  url: string;
+  name: string;
+  tagline: string;
+  tags: string[];
+  creator: string;
+  picture: string | null;
+  stars: number;
+  downloads: number;
+  tokens: number;
+  adult: boolean;
+}
+export type CardSort = 'download_count' | 'star_count' | 'last_activity_at' | 'trending_downloads';
+
+// One of a character's extra reference pictures, or one you add for a single picture.
+export interface CharacterRef {
+  id: string;
+  label: string;
+}
+export interface PictureRef {
+  fileBase64: string;
+  label: string;
+}
 
 export interface Chat {
   id: string;

@@ -12,7 +12,7 @@ const sectionNames: Record<LibrarySection, string> = {
 
 export interface AddAction {
   label: string;
-  icon: 'edit' | 'upload';
+  icon: 'edit' | 'upload' | 'search';
   onClick: () => void;
 }
 
