@@ -52,6 +52,7 @@ export function registerPictures(
     mediaDir?: string;
     chatFor: (req: FastifyRequest, reply: FastifyReply, id: string) => Promise<any>;
     chatContext: (chat: any) => Promise<{ cast: any[]; scenario: any }>;
+    chatIsHidden: (req: FastifyRequest, chatId: string | null) => Promise<boolean>;
   },
 ) {
   const { settings, completer, firstTokenMs, imageServices } = deps;
@@ -177,8 +178,13 @@ export function registerPictures(
     const path = await pathTo(db, leaf);
     if (messageId && !path.length) throw new PictureError('message not found', 404);
     const recent = path.filter((m) => m.role !== 'system').slice(-6);
+    const users = new Map((await db.query<any>('SELECT id, name FROM users')).map((u: any) => [u.id, u.name]));
     const speaker = (m: any) =>
-      m.role === 'user' ? req.user!.name : ctx.cast.length === 1 && !ctx.scenario ? ctx.cast[0].name : 'Narrator';
+      m.role === 'user'
+        ? (users.get(m.author_id) ?? req.user!.name)
+        : ctx.cast.length === 1 && !ctx.scenario
+          ? ctx.cast[0].name
+          : 'Narrator';
     const parts: string[] = [];
     if (ctx.cast.length) parts.push(`## Characters\n${ctx.cast.map((c: any) => `### ${c.name}\n${appearanceOf(c)}`).join('\n\n')}`);
     const setting = ctx.scenario?.premise || (ctx.cast.length === 1 ? ctx.cast[0].scenario : '');
@@ -312,7 +318,10 @@ export function registerPictures(
 
   async function visiblePicture(req: FastifyRequest, id: string) {
     const p = (await db.query<any>('SELECT * FROM pictures WHERE id = $1', [id]))[0];
-    return p && (!p.adult || isUnlocked(req)) ? p : null;
+    if (!p || (p.adult && !isUnlocked(req))) return null;
+    // A chat's pictures belong to whoever can see the chat (portraits are shared).
+    if (p.chat_id && (await deps.chatIsHidden(req, p.chat_id))) return null;
+    return p;
   }
 
   // The picture itself. The app fetches it with your login, so links can't be shared.
@@ -395,6 +404,10 @@ export function registerPictures(
   });
 
   return {
+    // When a chat is deleted.
+    async removeChatMedia(chatId: string) {
+      for (const p of await db.query<any>('SELECT id FROM pictures WHERE chat_id = $1', [chatId])) await removePicture(p.id);
+    },
     // For videos (videos.ts): the same writer, and the saved picture files.
     writeVideoPrompt: (req: FastifyRequest, chat: any, messageId: string | null) => promptForChat(req, chat, messageId, 'video'),
     async writeMotionPrompt(req: FastifyRequest, chat: any, picture: { prompt: string; message_id: string | null }) {

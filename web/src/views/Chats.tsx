@@ -16,10 +16,28 @@ export function timeAgo(iso?: string) {
 }
 
 export function Chats() {
-  const { adultUnlocked } = useApp();
+  const { adultUnlocked, me } = useApp();
   const [chats, setChats] = useState<Chat[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
+  const [editing, setEditing] = useState(false);
+
+  // Your own chats can be deleted; a together chat someone else started can be left.
+  const remove = async (chat: Chat) => {
+    const mine = !chat.created_by || chat.created_by === me?.id;
+    const question = mine
+      ? `Delete "${chat.title}"? Its messages, memories, pictures and videos are deleted too${chat.together ? `, for ${partnerOf(chat)} as well` : ''}. This can't be undone.`
+      : `Leave "${chat.title}"? It stays with ${chat.owner_name}, and you won't see it any more.`;
+    if (!confirm(question)) return;
+    try {
+      if (mine) await api.deleteChat(chat.id);
+      else await api.setTogether(chat.id, false);
+      setChats((cs) => cs?.filter((c) => c.id !== chat.id) ?? null);
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+  const partnerOf = (chat: Chat) => (chat.created_by === me?.id ? 'the other player' : chat.owner_name);
 
   const load = useCallback(async () => {
     try {
@@ -37,6 +55,13 @@ export function Chats() {
     <>
       <Header
         title="Chats"
+        left={
+          chats && chats.length > 0 ? (
+            <button type="button" className="text-btn" onClick={() => setEditing((v) => !v)}>
+              {editing ? 'Done' : 'Edit'}
+            </button>
+          ) : undefined
+        }
         right={<IconButton icon="plus" label="New chat" onClick={() => setPicking(true)} />}
       />
       <main className="page">
@@ -46,18 +71,35 @@ export function Chats() {
         )}
         <ul className="list">
           {chats?.map((chat) => (
-            <li key={chat.id}>
+            <li key={chat.id} className={editing ? 'row-with-action' : undefined}>
               <a className="row" href={`#/chats/${chat.id}`}>
                 <div className="row-main">
                   <div className="row-title">
-                    {chat.title} {chat.adult && <AdultBadge />}
+                    {chat.title} {chat.adult && <AdultBadge />} {chat.together && <span className="badge-together">Together</span>}
                   </div>
-                  {(chat.character_name || chat.scenario_name) && (
-                    <div className="row-sub">{chat.character_name ?? `Scenario · ${chat.scenario_name}`}</div>
+                  {(chat.character_name || chat.scenario_name || chat.together) && (
+                    <div className="row-sub">
+                      {[
+                        chat.character_name ?? (chat.scenario_name ? `Scenario · ${chat.scenario_name}` : null),
+                        chat.together && chat.created_by !== me?.id ? `shared by ${chat.owner_name}` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </div>
                   )}
                 </div>
-                <div className="row-meta">{timeAgo(chat.updated_at)}</div>
+                {!editing && <div className="row-meta">{timeAgo(chat.updated_at)}</div>}
               </a>
+              {editing && (
+                <button
+                  type="button"
+                  className="row-action danger-text"
+                  onClick={() => void remove(chat)}
+                  aria-label={`${!chat.created_by || chat.created_by === me?.id ? 'Delete' : 'Leave'} ${chat.title}`}
+                >
+                  {!chat.created_by || chat.created_by === me?.id ? 'Delete' : 'Leave'}
+                </button>
+              )}
             </li>
           ))}
         </ul>
@@ -73,11 +115,15 @@ function CharacterPicker({ onClose }: { onClose: () => void }) {
   const [scenarios, setScenarios] = useState<Scenario[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const { me } = useApp();
+  const [partner, setPartner] = useState<string | null>(null);
+  const [together, setTogether] = useState(false);
 
   useEffect(() => {
     api.characters().then(setCharacters, (e) => setError(errorText(e)));
     api.scenarios().then(setScenarios, (e) => setError(errorText(e)));
-  }, []);
+    api.users().then((us) => setPartner(us.find((u) => u.id !== me?.id)?.name ?? null), () => {});
+  }, [me?.id]);
 
   const start = async (make: () => Promise<Chat>) => {
     setBusy(true);
@@ -101,6 +147,20 @@ function CharacterPicker({ onClose }: { onClose: () => void }) {
         </button>
       </div>
       <ErrorBanner error={error} onClose={() => setError(null)} />
+      {partner ? (
+        <label className="toggle together-toggle">
+          <input type="checkbox" checked={together} onChange={(e) => setTogether(e.target.checked)} />
+          <span>
+            Play together with {partner}
+            <span className="small muted"> · you both see this chat and write in it</span>
+          </span>
+        </label>
+      ) : (
+        <p className="hint">
+          To play together, the other person needs their own account: on the sign-in screen, tap "First time? Create an
+          account" and use the setup key.
+        </p>
+      )}
       {tab === 'characters' && characters && characters.length === 0 && (
         <Empty title="No characters yet">
           Make one first in the <a href="#/library/characters">Library</a>.
@@ -115,7 +175,7 @@ function CharacterPicker({ onClose }: { onClose: () => void }) {
         {tab === 'characters' &&
           characters?.map((c) => (
             <li key={c.id}>
-              <button type="button" className="row" onClick={() => void start(() => api.createChat(c.id))} disabled={busy}>
+              <button type="button" className="row" onClick={() => void start(() => api.createChat(c.id, together))} disabled={busy}>
                 <div className="row-main">
                   <div className="row-title">
                     {c.name} {c.adult && <AdultBadge />}
@@ -128,7 +188,7 @@ function CharacterPicker({ onClose }: { onClose: () => void }) {
         {tab === 'scenarios' &&
           scenarios?.map((s) => (
             <li key={s.id}>
-              <button type="button" className="row" onClick={() => void start(() => api.startScenario(s.id))} disabled={busy}>
+              <button type="button" className="row" onClick={() => void start(() => api.startScenario(s.id, together))} disabled={busy}>
                 <div className="row-main">
                   <div className="row-title">
                     {s.name} {s.adult && <AdultBadge />}

@@ -35,6 +35,19 @@ export class ApiError extends Error {
 }
 
 // The API is served from the same address as this page.
+// Identifies this open copy of the app, so the server doesn't echo your own changes back.
+const CLIENT_ID = Math.random().toString(36).slice(2) + Date.now().toString(36);
+
+export interface LiveEvent {
+  type: 'hello' | 'changed' | 'streaming' | 'typing' | 'presence' | 'deleted' | 'left';
+  text?: string;
+  parentId?: string;
+  name?: string;
+  userId?: string;
+  by?: string;
+  users?: { id: string; name: string }[];
+}
+
 class Api {
   token: string | null = null;
   // True only while the adult profile is unlocked; sent as a header on every request.
@@ -46,6 +59,7 @@ class Api {
     const h: Record<string, string> = {};
     if (this.token) h.Authorization = `Bearer ${this.token}`;
     if (this.adultUnlocked) h['X-Adult-Unlocked'] = '1';
+    h['X-Client-Id'] = CLIENT_ID;
     if (json) h['Content-Type'] = 'application/json';
     return h;
   }
@@ -104,8 +118,38 @@ class Api {
 
   // ---- chats ----
   chats = () => this.json<Chat[]>('GET', '/chats');
-  createChat = (characterId: string) => this.json<Chat>('POST', '/chats', { characterId });
-  startScenario = (scenarioId: string) => this.json<Chat>('POST', '/chats', { scenarioId });
+  createChat = (characterId: string, together = false) => this.json<Chat>('POST', '/chats', { characterId, together });
+  startScenario = (scenarioId: string, together = false) => this.json<Chat>('POST', '/chats', { scenarioId, together });
+  users = () => this.json<{ id: string; name: string }[]>('GET', '/users');
+  setTogether = (chatId: string, on: boolean) => this.json<Chat>('PUT', `/chats/${chatId}/together`, { on });
+  deleteChat = (chatId: string) => this.json<void>('DELETE', `/chats/${chatId}`);
+  // Adds your message without asking the AI to reply yet.
+  sendWithoutReply = (chatId: string, content: string) =>
+    this.json<Message>('POST', `/chats/${chatId}/messages`, { content, reply: false, stream: false });
+  typing = (chatId: string) => this.json<void>('POST', `/chats/${chatId}/typing`);
+
+  // Listens to a together chat until `signal` aborts. Resolves when the connection drops.
+  async live(chatId: string, onEvent: (e: LiveEvent) => void, signal: AbortSignal): Promise<void> {
+    const res = await fetch(`/chats/${chatId}/live`, { headers: this.headers(false), signal });
+    if (!res.ok) await this.fail(res);
+    if (!res.body) return;
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return;
+      buffer += decoder.decode(value, { stream: true });
+      let gap: number;
+      while ((gap = buffer.indexOf('\n\n')) >= 0) {
+        const block = buffer.slice(0, gap);
+        buffer = buffer.slice(gap + 2);
+        for (const line of block.split('\n')) {
+          if (line.startsWith('data: ')) onEvent(JSON.parse(line.slice(6)) as LiveEvent);
+        }
+      }
+    }
+  }
 
   // ---- lorebooks ----
   lorebooks = () => this.json<Lorebook[]>('GET', '/lorebooks');

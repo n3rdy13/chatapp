@@ -137,6 +137,9 @@ test('switching branches changes the path, and the original is intact', async ()
   assert.equal(view.messages.at(-1).content, 'reply 1');
 
   // Continue from the old branch: the next message's context must not include reply 2.
+  // (Stacey can only write here once James shares the chat to play it together.)
+  assert.equal((await call('POST', `/chats/${chatId}/messages`, tokenB, { content: 'x', stream: false })).statusCode, 404);
+  assert.equal((await call('PUT', `/chats/${chatId}/together`, tokenA, { on: true })).statusCode, 200);
   r = await call('POST', `/chats/${chatId}/messages`, tokenB, { content: 'Stacey chimes in.', stream: false });
   assert.equal(r.statusCode, 201);
   const sent = seen.at(-1)!.messages.map((m: any) => m.content).join('|');

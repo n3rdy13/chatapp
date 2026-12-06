@@ -1,3 +1,4 @@
+import { api } from './api';
 import { useApp } from './state';
 import { useRoute, type Route } from './router';
 import { Icon, PasswordPrompt } from './ui';
@@ -20,7 +21,8 @@ export function App() {
   const route = useRoute();
 
   let content;
-  if (!ready && !me) content = <div className="splash" />;
+  // Wait at the start if there's no saved login yet (it may be coming back from the server's cookie).
+  if (!ready && (!me || !api.token)) content = <div className="splash" />;
   else if (!me) content = <Login />;
   else {
     const inChat = route.name === 'chat' || route.name === 'assistantThread';

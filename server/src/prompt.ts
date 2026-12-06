@@ -38,9 +38,17 @@ export interface PromptOpts {
   memories: string[];
   path: Message[];
   playerName: string;
+  // Everyone writing in the chat. Two names when you play together.
+  players?: string[];
+  // Who wrote each message (user id -> name), so the AI knows which player said what.
+  authorNames?: Record<string, string>;
   // Your own instructions: `own` from Settings (it can replace the built-in opening line),
   // `chat` for this chat only.
   instructions?: { own?: string; replaceBuiltIn?: boolean; chat?: string };
+}
+
+function groupNote(players: string[]): string {
+  return `## Playing together\n${players.join(' and ')} are playing this story together, each as their own character. Each of their messages starts with the writer's name. Reply to what everyone has just done, give each of them something to react to, and keep track of who did what.`;
 }
 
 // {{char}} and {{user}}, as used in community character cards.
@@ -60,6 +68,11 @@ function characterBlock(c: PromptCharacter, heading: string): string {
 // Builds the exact messages sent to the model. This is the heart of the app.
 export function buildPrompt(opts: PromptOpts): ChatMsg[] {
   const { cast, scenario, lore = [], rulebook, aiDice, memories, path, playerName, instructions = {} } = opts;
+  const players = opts.players?.length ? opts.players : [playerName];
+  const group = players.length > 1;
+  const both = (word: string) => (group ? `${players.slice(0, -1).join(', ')} ${word} ${players.at(-1)}` : players[0]);
+  const withWho = both('and');
+  const notFor = both('or');
   const parts: string[] = [];
   const solo = !scenario && cast.length === 1 ? cast[0] : null;
   const own = instructions.own?.trim() ?? '';
@@ -73,8 +86,9 @@ export function buildPrompt(opts: PromptOpts): ChatMsg[] {
   if (solo) {
     // A one-on-one chat with a character.
     opening(
-      `You are playing ${solo.name} in an ongoing story with ${playerName}. Stay in character, move the story forward, and never speak or act for ${playerName}.`,
+      `You are playing ${solo.name} in an ongoing story with ${withWho}. Stay in character, move the story forward, and never speak or act for ${notFor}.`,
     );
+    if (group) parts.push(groupNote(players));
     if (solo.system_prompt?.trim()) parts.push(`## How to play ${solo.name}\n${solo.system_prompt.trim()}`);
     if (solo.description.trim()) parts.push(`## About ${solo.name}\n${solo.description.trim()}`);
     if (solo.appearance?.trim()) parts.push(`## Appearance\n${solo.appearance.trim()}`);
@@ -84,12 +98,13 @@ export function buildPrompt(opts: PromptOpts): ChatMsg[] {
     // A scenario: the AI narrates and plays everyone except the player.
     const names = cast.map((c) => c.name);
     opening(
-      `You are the narrator of an ongoing interactive story with ${playerName}. ` +
+      `You are the narrator of an ongoing interactive story with ${withWho}. ` +
         (names.length
           ? `You voice ${names.length === 1 ? names[0] : `all of these characters: ${names.join(', ')}`}, plus anyone else in the world. `
           : 'You describe the world and voice everyone in it. ') +
-        `Move the story forward, keep each character true to themselves, and never speak or act for ${playerName}.`,
+        `Move the story forward, keep each character true to themselves, and never speak or act for ${notFor}.`,
     );
+    if (group) parts.push(groupNote(players));
     if (scenario?.premise.trim()) parts.push(`## Scenario: ${scenario.name}\n${scenario.premise.trim()}`);
     else if (scenario) parts.push(`## Scenario: ${scenario.name}`);
     if (cast.length) parts.push(`## Characters\n\n${cast.map((c) => characterBlock(c, `### ${c.name}`)).join('\n\n')}`);
@@ -112,7 +127,7 @@ export function buildPrompt(opts: PromptOpts): ChatMsg[] {
     if (rulebook.rules.trim()) ruleParts.push(rulebook.rules.trim());
     if (rulebook.player_dice) {
       ruleParts.push(
-        `Dice: when ${playerName} tries something risky or uncertain, don't decide the outcome yourself. Stop and ask them to roll, naming the dice and what it's for, e.g. "Roll 1d20 for Stealth." Their roll arrives in their next message as "🎲 Rolled …", made by the server. Respect the result.`,
+        `Dice: when ${group ? 'a player' : playerName} tries something risky or uncertain, don't decide the outcome yourself. Stop and ask ${group ? 'that player' : 'them'} to roll, naming the dice and what it's for, e.g. "${group ? `${players[0]}, roll` : 'Roll'} 1d20 for Stealth." Their roll arrives in their next message as "🎲 Rolled …", made by the server. Respect the result.`,
       );
     }
     parts.push(`## Rules (${rulebook.name})\nFollow these rules at all times.\n\n${ruleParts.join('\n\n')}`);
@@ -125,7 +140,7 @@ export function buildPrompt(opts: PromptOpts): ChatMsg[] {
 
   // Matches the formatting buttons in the chat box.
   parts.push(
-    `## How ${playerName} writes\n*Text in asterisks* is an action, "text in quotes" is speech, and ((text in double brackets)) is an out-of-character note to you. Follow those notes; if one asks you something, answer briefly out of character in ((double brackets)), then carry on with the story.`,
+    `## How ${group ? 'the players write' : `${playerName} writes`}\n*Text in asterisks* is an action, "text in quotes" is speech, and ((text in double brackets)) is an out-of-character note to you. Follow those notes; if one asks you something, answer briefly out of character in ((double brackets)), then carry on with the story.`,
   );
 
   if (instructions.chat?.trim()) parts.push(`## Instructions for this chat\n${instructions.chat.trim()}`);
@@ -146,7 +161,9 @@ export function buildPrompt(opts: PromptOpts): ChatMsg[] {
   const messages: ChatMsg[] = [{ role: 'system', content: fill(parts.join('\n\n')) }];
   for (const m of path) {
     if (m.role === 'system') continue;
-    messages.push({ role: m.role, content: fill(m.content) });
+    // Together: each player's message starts with their name.
+    const author = group && m.role === 'user' ? opts.authorNames?.[m.author_id ?? ''] : undefined;
+    messages.push({ role: m.role, content: author ? `${author}: ${fill(m.content)}` : fill(m.content) });
   }
   return messages;
 }

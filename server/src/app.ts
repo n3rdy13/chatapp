@@ -21,6 +21,7 @@ import { aiDice as rollAiDice, applyRollCommand } from './dice.js';
 import { registerAssistant } from './assistant.js';
 import { registerPictures } from './pictures.js';
 import { registerVideos } from './videos.js';
+import { ChatLocks, LiveHub } from './live.js';
 import { defaultVideoServices, type VideoProvider, type VideoService } from './videoServices.js';
 import { defaultImageServices, type ImageProvider, type ImageService } from './images.js';
 
@@ -85,6 +86,7 @@ export function buildApp(opts: {
     mediaDir: opts.mediaDir,
     chatFor,
     chatContext,
+    chatIsHidden,
   });
   const videos = registerVideos(app, db, auth, {
     settings,
@@ -93,6 +95,8 @@ export function buildApp(opts: {
     pollMs: opts.videoPollMs,
     pictures,
     chatFor,
+    chatIsHidden,
+    onChange: (chatId) => hub.emit(chatId, { type: 'changed' }),
   });
 
   // Adds lorebook_ids to character rows.
@@ -123,20 +127,42 @@ export function buildApp(opts: {
     app.register(fastifyStatic, { root: resolve(webDir), index: ['index.html'], wildcard: false });
   }
 
-  // Look up a chat; adult chats look like they don't exist while locked.
+  // Who can see a chat: the person who started it, or both of you if you play it together.
+  // Adult chats also need Adult mode on. A chat you can't see looks like it doesn't exist.
+  function canSee(req: FastifyRequest, chat: { created_by: string; together?: boolean; adult: boolean }) {
+    return (chat.created_by === req.user?.id || !!chat.together) && (!chat.adult || isUnlocked(req));
+  }
+
   async function chatFor(req: FastifyRequest, reply: FastifyReply, id: string) {
     const chat = (await db.query<any>('SELECT * FROM chats WHERE id = $1', [id]))[0];
-    if (!chat || (chat.adult && !isUnlocked(req))) {
+    if (!chat || !canSee(req, chat)) {
       reply.code(404).send({ error: 'not found' });
       return null;
     }
+    // Changes made by this request are announced to the other player (see the onResponse hook).
+    (req as any).liveChat = chat.id;
     return chat;
   }
 
-  async function chatIsHidden(req: FastifyRequest, chatId: string) {
-    const rows = await db.query<{ adult: boolean }>('SELECT adult FROM chats WHERE id = $1', [chatId]);
-    return !rows[0] || (rows[0].adult && !isUnlocked(req));
+  async function chatIsHidden(req: FastifyRequest, chatId: string | null) {
+    if (!chatId) return true;
+    const rows = await db.query<any>('SELECT created_by, together, adult FROM chats WHERE id = $1', [chatId]);
+    if (!rows[0] || !canSee(req, rows[0])) return true;
+    (req as any).liveChat = chatId;
+    return false;
   }
+
+  // ---- playing together: live updates ----
+  const hub = new LiveHub();
+  const locks = new ChatLocks();
+  app.addHook('preClose', async () => hub.closeAll());
+  const clientOf = (req: FastifyRequest) => String(req.headers['x-client-id'] ?? '');
+  app.addHook('onResponse', async (req, reply) => {
+    const chatId = (req as any).liveChat;
+    if (chatId && req.method !== 'GET' && reply.statusCode < 400 && !(req as any).liveQuiet) {
+      hub.emit(chatId, { type: 'changed' }, clientOf(req));
+    }
+  });
 
   app.get('/health', async () => ({ ok: true }));
 
@@ -407,12 +433,13 @@ export function buildApp(opts: {
   // ---- chats ----
   app.get('/chats', { preHandler: auth }, async (req) =>
     db.query(
-      `SELECT c.*, ch.name AS character_name, s.name AS scenario_name FROM chats c
+      `SELECT c.*, ch.name AS character_name, s.name AS scenario_name, u.name AS owner_name FROM chats c
        LEFT JOIN characters ch ON ch.id = c.character_id
        LEFT JOIN scenarios s ON s.id = c.scenario_id
-       WHERE ($1::boolean OR c.adult = false)
+       LEFT JOIN users u ON u.id = c.created_by
+       WHERE ($1::boolean OR c.adult = false) AND (c.created_by = $2 OR c.together)
        ORDER BY c.updated_at DESC`,
-      [isUnlocked(req)],
+      [isUnlocked(req), req.user!.id],
     ),
   );
 
@@ -423,6 +450,7 @@ export function buildApp(opts: {
         scenarioId: z.string().optional(),
         title: z.string().optional(),
         model: z.string().optional(),
+        together: z.boolean().default(false),
       })
       .refine((b) => !!b.characterId !== !!b.scenarioId)
       .safeParse(req.body);
@@ -435,8 +463,8 @@ export function buildApp(opts: {
       const view = (await library.scenarioView(sc.id))!;
       const chatId = newId();
       await db.query(
-        'INSERT INTO chats (id, created_by, character_id, scenario_id, title, model, adult) VALUES ($1,$2,NULL,$3,$4,$5,$6)',
-        [chatId, req.user!.id, sc.id, body.data.title ?? sc.name, body.data.model ?? null, sc.adult],
+        'INSERT INTO chats (id, created_by, character_id, scenario_id, title, model, adult, together) VALUES ($1,$2,NULL,$3,$4,$5,$6,$7)',
+        [chatId, req.user!.id, sc.id, body.data.title ?? sc.name, body.data.model ?? null, sc.adult, body.data.together],
       );
       // The scenario's opening scene, or the only character's first message.
       let opening = sc.opening.trim();
@@ -455,8 +483,8 @@ export function buildApp(opts: {
     if (ch.adult && !(await adultReady())) return reply.code(409).send({ error: NO_ADULT_MODEL });
     const chatId = newId();
     await db.query(
-      'INSERT INTO chats (id, created_by, character_id, title, model, adult) VALUES ($1,$2,$3,$4,$5,$6)',
-      [chatId, req.user!.id, ch.id, body.data.title ?? `Chat with ${ch.name}`, body.data.model ?? null, ch.adult],
+      'INSERT INTO chats (id, created_by, character_id, title, model, adult, together) VALUES ($1,$2,$3,$4,$5,$6,$7)',
+      [chatId, req.user!.id, ch.id, body.data.title ?? `Chat with ${ch.name}`, body.data.model ?? null, ch.adult, body.data.together],
     );
     if (ch.first_message.trim()) {
       await addMessage(db, { chatId, parentId: null, role: 'assistant', content: fillNames(ch.first_message, ch.name, req.user!.name) });
@@ -478,6 +506,8 @@ export function buildApp(opts: {
     return {
       chat,
       messages: withBranches,
+      // Who writes in this chat (both of you when it's played together), for names on messages.
+      players: await playersOf(chat),
       // Who's in it (for voices) and the scenario's dice settings (for the 🎲 button).
       cast: ctx.cast.map((c: any) => ({ id: c.id, name: c.name, voice_id: c.voice_id, portrait_id: c.portrait_id })),
       pictures: await pictures.picturesOf(chat.id),
@@ -533,6 +563,82 @@ export function buildApp(opts: {
     return siblings(db, (req.params as any).id);
   });
 
+  // The two of you, so the app can say "Play together with Stacey".
+  app.get('/users', { preHandler: auth }, async () => db.query('SELECT id, name FROM users ORDER BY created_at, name'));
+
+  // Share a chat with the other person to play it together, or stop. Only the person who
+  // started it can share it; either of you can stop (for the other person that means leaving).
+  app.put('/chats/:id/together', { preHandler: auth }, async (req, reply) => {
+    const body = z.object({ on: z.boolean() }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    const chat = await chatFor(req, reply, (req.params as any).id);
+    if (!chat) return;
+    if (body.data.on && chat.created_by !== req.user!.id) return reply.code(403).send({ error: 'Only the person who started this chat can share it.' });
+    const rows = await db.query<any>('UPDATE chats SET together = $2 WHERE id = $1 RETURNING *', [chat.id, body.data.on]);
+    if (!body.data.on) {
+      (req as any).liveQuiet = true;
+      hub.emit(chat.id, { type: 'left', by: req.user!.name }, clientOf(req));
+    }
+    return rows[0];
+  });
+
+  // Delete a chat with everything in it: messages, memories, pictures and videos.
+  app.delete('/chats/:id', { preHandler: auth }, async (req, reply) => {
+    const chat = await chatFor(req, reply, (req.params as any).id);
+    if (!chat) return;
+    if (chat.created_by !== req.user!.id) {
+      const owner = (await db.query<any>('SELECT name FROM users WHERE id = $1', [chat.created_by]))[0]?.name ?? 'the other person';
+      return reply.code(403).send({ error: `Only ${owner} can delete this chat, because they started it. You can leave it instead.` });
+    }
+    await locks.run(chat.id, async () => {
+      await pictures.removeChatMedia(chat.id);
+      await videos.removeChatMedia(chat.id);
+      await db.query('DELETE FROM chats WHERE id = $1', [chat.id]);
+    });
+    (req as any).liveQuiet = true;
+    hub.emit(chat.id, { type: 'deleted', by: req.user!.name }, clientOf(req));
+    return reply.code(204).send();
+  });
+
+  // "Stacey is typing…"
+  app.post('/chats/:id/typing', { preHandler: auth }, async (req, reply) => {
+    const chat = await chatFor(req, reply, (req.params as any).id);
+    if (!chat) return;
+    (req as any).liveQuiet = true;
+    hub.emit(chat.id, { type: 'typing', userId: req.user!.id, name: req.user!.name }, clientOf(req));
+    return reply.code(204).send();
+  });
+
+  // The live stream of what the other player does in this chat (server-sent events).
+  app.get('/chats/:id/live', { preHandler: auth }, async (req, reply) => {
+    const chat = await chatFor(req, reply, (req.params as any).id);
+    if (!chat) return;
+    reply.hijack();
+    reply.raw.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    const write = (e: object) => reply.raw.write(`data: ${JSON.stringify(e)}\n\n`);
+    write({ type: 'hello' });
+    const leave = hub.join(chat.id, { userId: req.user!.id, name: req.user!.name, clientId: clientOf(req), send: write });
+    // A comment every 20 seconds keeps phones and proxies from closing a quiet connection.
+    const beat = setInterval(() => reply.raw.write(': keep-alive\n\n'), 20_000);
+    let untrack = () => {};
+    const stop = () => {
+      clearInterval(beat);
+      leave();
+      untrack();
+    };
+    untrack = hub.track(() => {
+      stop();
+      reply.raw.end();
+    });
+    req.raw.on('close', stop);
+    reply.raw.on('error', stop);
+  });
+
   // Instructions for the AI that only apply to this chat.
   app.put('/chats/:id/instructions', { preHandler: auth }, async (req, reply) => {
     const body = z.object({ system_prompt: z.string().max(20_000) }).safeParse(req.body);
@@ -567,8 +673,16 @@ export function buildApp(opts: {
   });
 
   // Generates the assistant reply to `leafId`, saves it, and either streams (SSE) or returns JSON.
+  async function playersOf(chat: any): Promise<{ id: string; name: string }[]> {
+    const users = await db.query<{ id: string; name: string }>('SELECT id, name FROM users ORDER BY created_at, name');
+    // The person who started the chat first.
+    const sorted = [...users.filter((u) => u.id === chat.created_by), ...users.filter((u) => u.id !== chat.created_by)];
+    return chat.together ? sorted : sorted.slice(0, 1);
+  }
+
   async function replyTo(req: any, reply: any, chat: any, leafId: string, stream: boolean) {
     const ctx = await chatContext(chat);
+    const players = await playersOf(chat);
     const memories = (
       await db.query<{ fact: string }>('SELECT fact FROM memories WHERE chat_id = $1 ORDER BY pinned DESC, created_at', [chat.id])
     ).map((r) => r.fact);
@@ -590,6 +704,8 @@ export function buildApp(opts: {
       memories,
       path,
       playerName: req.user.name,
+      players: players.map((p) => p.name),
+      authorNames: Object.fromEntries(players.map((p) => [p.id, p.name])),
       instructions: {
         own: [await settings.option('system_prompt'), chat.adult ? await settings.option('system_prompt_adult') : '']
           .map((t) => t.trim())
@@ -626,38 +742,65 @@ export function buildApp(opts: {
       });
 
     let text = '';
+    // The other player sees the reply being written, a few times a second.
+    const sender = clientOf(req);
+    hub.emit(chat.id, { type: 'changed' }, sender);
+    let lastShown = 0;
+    const showLive = (force = false) => {
+      if (!force && Date.now() - lastShown < 250) return;
+      lastShown = Date.now();
+      hub.emit(chat.id, { type: 'streaming', parentId: leafId, text }, sender);
+    };
+    const finished = () => hub.emit(chat.id, { type: 'changed' }, sender);
     if (stream) {
       reply.raw.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
       try {
         for await (const piece of pieces) {
           text += piece;
           reply.raw.write(`data: ${JSON.stringify({ delta: piece })}\n\n`);
+          showLive();
         }
         const saved = await save();
         reply.raw.write(`data: ${JSON.stringify({ done: true, message: saved })}\n\n`);
       } catch (e: any) {
         reply.raw.write(`data: ${JSON.stringify({ error: e.message })}\n\n`);
       }
+      finished();
       reply.raw.end();
       return reply;
     }
     try {
-      for await (const piece of pieces) text += piece;
+      for await (const piece of pieces) {
+        text += piece;
+        showLive();
+      }
     } catch (e: any) {
+      finished();
       return reply.code(502).send({ error: e.message });
     }
-    return reply.code(201).send(await save());
+    const saved = await save();
+    finished();
+    return reply.code(201).send(saved);
   }
 
   // Send a message. parentId lets you continue from an earlier message (that starts a new branch).
   app.post('/chats/:id/messages', { preHandler: auth }, async (req, reply) => {
     const body = z
-      .object({ content: z.string().min(1), parentId: z.string().nullable().optional(), stream: z.boolean().default(true) })
+      .object({
+        content: z.string().min(1),
+        parentId: z.string().nullable().optional(),
+        stream: z.boolean().default(true),
+        // false: just add your message (e.g. to let the other player add theirs first).
+        reply: z.boolean().default(true),
+      })
       .safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
-    const chat = await chatFor(req, reply, (req.params as any).id);
-    if (!chat) return;
-    if (chat.adult && !(await adultReady())) return reply.code(409).send({ error: NO_ADULT_MODEL });
+    const found = await chatFor(req, reply, (req.params as any).id);
+    if (!found) return;
+    if (found.adult && body.data.reply && !(await adultReady())) return reply.code(409).send({ error: NO_ADULT_MODEL });
+    return locks.run(found.id, async () => {
+    // Read the chat again: someone else's turn may have moved it on while this one waited.
+    const chat = (await db.query<any>('SELECT * FROM chats WHERE id = $1', [found.id]))[0];
     const parentId = body.data.parentId === undefined ? chat.active_leaf : body.data.parentId;
     if (parentId) {
       const p = (await db.query<any>('SELECT chat_id FROM messages WHERE id = $1', [parentId]))[0];
@@ -674,7 +817,24 @@ export function buildApp(opts: {
       content: rolled ? rolled.content : body.data.content,
       rolls: rolled ? { player: rolled.roll } : undefined,
     });
+    if (!body.data.reply) return reply.code(201).send(userMsg);
     return replyTo(req, reply, chat, userMsg.id, body.data.stream);
+    });
+  });
+
+  // Get the AI's reply now, to the messages waiting at the end of the chat.
+  app.post('/chats/:id/reply', { preHandler: auth }, async (req, reply) => {
+    const body = z.object({ stream: z.boolean().default(true) }).safeParse(req.body ?? {});
+    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    const found = await chatFor(req, reply, (req.params as any).id);
+    if (!found) return;
+    if (found.adult && !(await adultReady())) return reply.code(409).send({ error: NO_ADULT_MODEL });
+    return locks.run(found.id, async () => {
+      const chat = (await db.query<any>('SELECT * FROM chats WHERE id = $1', [found.id]))[0];
+      const leaf = chat.active_leaf && (await db.query<any>('SELECT role FROM messages WHERE id = $1', [chat.active_leaf]))[0];
+      if (!leaf || leaf.role !== 'user') return reply.code(409).send({ error: 'The AI has already replied.' });
+      return replyTo(req, reply, chat, chat.active_leaf, body.data.stream);
+    });
   });
 
   // Try again: a new assistant reply as a sibling of `messageId`.
@@ -688,7 +848,7 @@ export function buildApp(opts: {
     if (!target || target.role !== 'assistant' || !target.parent_id) {
       return reply.code(400).send({ error: 'can only regenerate an assistant reply that follows a message' });
     }
-    return replyTo(req, reply, chat, target.parent_id, body.data.stream);
+    return locks.run(chat.id, () => replyTo(req, reply, chat, target.parent_id, body.data.stream));
   });
 
   // ---- memory (editable facts per chat) ----

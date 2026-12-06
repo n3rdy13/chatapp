@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { api, ApiError, errorText } from '../api';
+import { api, ApiError, errorText, type LiveEvent } from '../api';
 import { go } from '../router';
 import { useApp } from '../state';
 import { settings, speaker, speechSupported, useSpeakingId, useSpeechError } from '../speech';
@@ -13,7 +13,7 @@ const LOCAL_USER = 'local-user';
 const touch = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches;
 
 export function ChatScreen({ id }: { id: string }) {
-  const { adultUnlocked } = useApp();
+  const { adultUnlocked, me } = useApp();
   const speakingId = useSpeakingId();
   const speechError = useSpeechError();
   const [chat, setChat] = useState<Chat | null>(null);
@@ -35,6 +35,20 @@ export function ChatScreen({ id }: { id: string }) {
   const [viewing, setViewing] = useState<Picture | null>(null);
   const [videos, setVideos] = useState<Video[]>([]);
   const [videoFor, setVideoFor] = useState<{ messageId?: string; pictureId?: string } | null>(null);
+  const [showOptions, setShowOptions] = useState(false);
+  // ---- playing together ----
+  const [players, setPlayers] = useState<{ id: string; name: string }[]>([]);
+  const [present, setPresent] = useState<string[]>([]); // names of who else has the chat open
+  const [typingName, setTypingName] = useState<string | null>(null);
+  // The AI's reply to the other player, as it's being written.
+  const [remote, setRemote] = useState<{ parentId: string; text: string } | null>(null);
+  const [holdReply, setHoldReply] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const remoteRef = useRef(remote);
+  remoteRef.current = remote;
+  const sendingRef = useRef(false);
+  sendingRef.current = sending;
+  const lastTyping = useRef(0);
 
   const scroller = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
@@ -61,6 +75,7 @@ export function ChatScreen({ id }: { id: string }) {
     setRulebook(detail.rulebook);
     setPictures(detail.pictures ?? []);
     setVideos(detail.videos ?? []);
+    setPlayers(detail.players ?? []);
     return detail.messages;
   }, [id]);
 
@@ -83,6 +98,7 @@ export function ChatScreen({ id }: { id: string }) {
         setRulebook(detail.rulebook);
         setPictures(detail.pictures ?? []);
         setVideos(detail.videos ?? []);
+        setPlayers(detail.players ?? []);
       } catch (e) {
         if (!live) return;
         if (e instanceof ApiError && e.status === 404) setMissing(true);
@@ -105,6 +121,95 @@ export function ChatScreen({ id }: { id: string }) {
     }
   }, [chat?.adult, adultUnlocked]);
 
+  // ---- playing together: live updates from the other player ----
+  const together = !!chat?.together;
+  const [liveRound, setLiveRound] = useState(0);
+  useEffect(() => {
+    if (!together) {
+      setPresent([]);
+      return;
+    }
+    const ctrl = new AbortController();
+    let typingTimer: ReturnType<typeof setTimeout> | undefined;
+    let staleTimer: ReturnType<typeof setTimeout> | undefined;
+    const onEvent = (e: LiveEvent) => {
+      if (e.type === 'presence') setPresent((e.users ?? []).filter((u) => u.id !== me?.id).map((u) => u.name));
+      else if (e.type === 'typing') {
+        setTypingName(e.name ?? null);
+        clearTimeout(typingTimer);
+        typingTimer = setTimeout(() => setTypingName(null), 4000);
+      } else if (e.type === 'streaming') {
+        setTypingName(null);
+        if (!sendingRef.current) setRemote({ parentId: e.parentId ?? '', text: e.text ?? '' });
+        // If the "finished" message never arrives (a dropped connection), catch up anyway.
+        clearTimeout(staleTimer);
+        staleTimer = setTimeout(() => {
+          setRemote(null);
+          void reload().catch(() => {});
+        }, 30000);
+      } else if (e.type === 'changed') {
+        setTypingName(null);
+        // While your own reply is coming in, the reload at its end picks this up.
+        if (sendingRef.current) return;
+        const finishedReply = !!remoteRef.current;
+        void reload().then((ms) => {
+          if (!finishedReply) return;
+          clearTimeout(staleTimer);
+          setRemote(null);
+          const last = ms[ms.length - 1];
+          if (autoReadRef.current && last?.role === 'assistant') speaker.speak(last.content, last.id, voiceRef.current);
+        }, () => {});
+      } else if (e.type === 'deleted') {
+        alert(`${e.by ?? 'The other player'} deleted this chat.`);
+        go('/chats');
+      } else if (e.type === 'left') {
+        if (chatRef.current?.created_by === me?.id) {
+          setNote(`${e.by ?? 'The other player'} left. This chat is private to you again.`);
+          void reload().catch(() => {});
+        } else {
+          alert(`${e.by ?? 'The other player'} stopped sharing this chat.`);
+          go('/chats');
+        }
+      }
+    };
+    // Keep the connection open; reconnect (and catch up) if it drops.
+    void (async () => {
+      let wait = 1000;
+      let first = true;
+      while (!ctrl.signal.aborted) {
+        try {
+          if (!first) await reload();
+          first = false;
+          await api.live(id, onEvent, ctrl.signal);
+          wait = 1000;
+        } catch (e) {
+          if (ctrl.signal.aborted) return;
+          if (e instanceof ApiError && e.status === 404) return;
+        }
+        await new Promise((r) => setTimeout(r, wait));
+        wait = Math.min(wait * 2, 15000);
+      }
+    })();
+    return () => {
+      ctrl.abort();
+      clearTimeout(typingTimer);
+      clearTimeout(staleTimer);
+      setRemote(null);
+      setTypingName(null);
+    };
+  }, [id, together, me?.id, reload, liveRound]);
+
+  // Phones drop connections in the background: start fresh when the app comes back.
+  useEffect(() => {
+    if (!together) return;
+    const onVisible = () => document.visibilityState === 'visible' && setLiveRound((n) => n + 1);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [together]);
+
+  const nameOf = (authorId?: string | null) => players.find((p) => p.id === authorId)?.name ?? null;
+  const partner = players.find((p) => p.id !== me?.id)?.name ?? chat?.owner_name ?? 'the other player';
+
   // ---- scrolling: follow new text unless you've scrolled up to read ----
   const onScroll = () => {
     const el = scroller.current;
@@ -113,7 +218,7 @@ export function ChatScreen({ id }: { id: string }) {
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && stickToBottom.current) el.scrollTop = el.scrollHeight;
-  }, [messages]);
+  }, [messages, remote?.text]);
 
   // Grow the text box with its content, up to a limit.
   useLayoutEffect(() => {
@@ -226,19 +331,68 @@ export function ChatScreen({ id }: { id: string }) {
     setEditingId(null);
     speaker.stop();
 
+    // Together: add your message and let the other player add theirs before the AI replies.
+    if (holdReply && together && !editing) {
+      setHoldReply(false); // just for this one message
+      setMessages((ms) => [...ms, { id: LOCAL_USER, parent_id: null, role: 'user', content: text, author_id: me?.id }]);
+      try {
+        await api.sendWithoutReply(id, text);
+      } catch (e) {
+        setError(errorText(e));
+        setInput(text);
+      }
+      await reload().catch(() => {});
+      return;
+    }
+
     // Show your message and an empty reply right away; the reply fills in as it streams.
     setMessages((ms) => {
       const idx = editing ? ms.findIndex((m) => m.id === editing.id) : -1;
       const kept = idx >= 0 ? ms.slice(0, idx) : ms;
       return [
         ...kept,
-        { id: LOCAL_USER, parent_id: null, role: 'user', content: text },
+        { id: LOCAL_USER, parent_id: null, role: 'user', content: text, author_id: me?.id },
         { id: STREAMING, parent_id: null, role: 'assistant', content: '' },
       ];
     });
     // Editing an earlier message continues from the message before it (that makes a new branch).
     const body = editing ? { content: text, parentId: editing.parent_id } : { content: text };
     await runStream(`/chats/${id}/messages`, body);
+  };
+
+  // The AI's reply to the messages waiting at the end (after "hold reply").
+  const getReply = async () => {
+    if (sending) return;
+    speaker.stop();
+    setMessages((ms) => [...ms, { id: STREAMING, parent_id: null, role: 'assistant', content: '' }]);
+    await runStream(`/chats/${id}/reply`, {});
+  };
+
+  const toggleTogether = async (on: boolean) => {
+    try {
+      const updated = await api.setTogether(id, on);
+      if (!on && chat?.created_by !== me?.id) {
+        go('/chats');
+        return;
+      }
+      setChat(updated);
+      setNote(null);
+      await reload();
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+
+  const deleteChat = async () => {
+    if (!chat) return;
+    const extra = chat.together ? `, for ${partner} as well` : '';
+    if (!confirm(`Delete "${chat.title}"? Its messages, memories, pictures and videos are deleted too${extra}. This can't be undone.`)) return;
+    try {
+      await api.deleteChat(id);
+      go('/chats');
+    } catch (e) {
+      setError(errorText(e));
+    }
   };
 
   const regenerate = async (message: Message) => {
@@ -368,7 +522,7 @@ export function ChatScreen({ id }: { id: string }) {
                 if (target) setPictureFor(target);
               }}
             />
-            <IconButton icon="brain" label="Memory and instructions" onClick={() => setShowMemory(true)} />
+            <IconButton icon="more" label="Chat options" onClick={() => setShowOptions(true)} />
             {speechSupported && (
               <IconButton
                 icon={autoRead ? 'speaker' : 'mute'}
@@ -380,6 +534,16 @@ export function ChatScreen({ id }: { id: string }) {
           </>
         }
       />
+      {together && (
+        <div className="together-bar" role="status">
+          <span className={`dot ${present.length ? 'on' : ''}`} aria-hidden="true" />
+          <span>
+            Playing together with {partner}
+            {typingName ? ` · ${typingName} is typing…` : remote ? ' · the story is being written…' : present.length ? ' · here now' : ''}
+          </span>
+        </div>
+      )}
+      {note && <div className="notice">{note}</div>}
       <ErrorBanner error={error} onClose={() => setError(null)} />
       <ErrorBanner error={speechError} onClose={speaker.clearError} />
 
@@ -406,8 +570,17 @@ export function ChatScreen({ id }: { id: string }) {
               videos={videos.filter((v) => v.message_id === m.id)}
               onVideo={() => setVideoFor({ messageId: m.id })}
               onDeleteVideo={(v) => void deleteVideo(v)}
+              authorName={together && m.role === 'user' ? (nameOf(m.author_id) ?? me?.name ?? null) : null}
+              other={together && m.role === 'user' && !!m.author_id && m.author_id !== me?.id}
             />
           ))}
+          {remote && !sending && (
+            <div className="msg assistant">
+              <div className="bubble">
+                {remote.text ? <StoryText text={remote.text} /> : <span className="typing" aria-label="Writing">•••</span>}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -420,6 +593,13 @@ export function ChatScreen({ id }: { id: string }) {
           void send();
         }}
       >
+        {together && last?.role === 'user' && last.id !== LOCAL_USER && !sending && !remote && (
+          <div className="roll-asks">
+            <button type="button" className="pill" onClick={() => void getReply()}>
+              ✨ Get the reply now
+            </button>
+          </div>
+        )}
         {asked.length > 0 && !pendingRoll && (
           <div className="roll-asks">
             {asked.map((d) => (
@@ -452,6 +632,18 @@ export function ChatScreen({ id }: { id: string }) {
           <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => setShowDice(true)} title="Roll dice">
             🎲 Dice
           </button>
+          {together && (
+            <button
+              type="button"
+              className={holdReply ? 'on' : ''}
+              aria-pressed={holdReply}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setHoldReply((v) => !v)}
+              title="Send without the AI replying yet, so the other player can add theirs"
+            >
+              ✋ Hold reply
+            </button>
+          )}
         </div>
         <div className="composer-row">
           <textarea
@@ -460,11 +652,16 @@ export function ChatScreen({ id }: { id: string }) {
             onKeyUp={rememberSelection}
             onClick={rememberSelection}
             rows={1}
-            placeholder="Say something…"
+            placeholder={holdReply && together ? 'Your move (the AI waits)…' : 'Say something…'}
             value={input}
             onChange={(e) => {
               setInput(e.target.value);
               lastSelection.current = { start: e.target.selectionStart, end: e.target.selectionEnd };
+              // Let the other player see you're typing (at most every few seconds).
+              if (together && Date.now() - lastTyping.current > 3000) {
+                lastTyping.current = Date.now();
+                void api.typing(id).catch(() => {});
+              }
             }}
             onKeyDown={(e) => {
               // On a keyboard, Enter sends and Shift+Enter adds a line. On a phone, use the button.
@@ -474,12 +671,26 @@ export function ChatScreen({ id }: { id: string }) {
               }
             }}
           />
-          <button type="submit" className="send" disabled={!input.trim() || sending} aria-label="Send" title="Send">
+          <button type="submit" className="send" disabled={!input.trim() || sending || !!remote} aria-label="Send" title="Send">
             <Icon name="send" />
           </button>
         </div>
       </form>
 
+      {showOptions && chat && (
+        <ChatOptionsSheet
+          chat={chat}
+          isOwner={!chat.created_by || chat.created_by === me?.id}
+          partner={players.find((p) => p.id !== me?.id)?.name ?? null}
+          onMemory={() => {
+            setShowOptions(false);
+            setShowMemory(true);
+          }}
+          onTogether={(on) => void toggleTogether(on)}
+          onDelete={() => void deleteChat()}
+          onClose={() => setShowOptions(false)}
+        />
+      )}
       {showMemory && chat && (
         <MemorySheet chat={chat} onChatChange={setChat} onClose={() => setShowMemory(false)} />
       )}
@@ -545,6 +756,8 @@ function MessageBubble({
   videos,
   onVideo,
   onDeleteVideo,
+  authorName,
+  other,
 }: {
   message: Message;
   speaking: boolean;
@@ -564,13 +777,16 @@ function MessageBubble({
   videos: Video[];
   onVideo: () => void;
   onDeleteVideo: (v: Video) => void;
+  authorName?: string | null;
+  other?: boolean;
 }) {
   const isUser = message.role === 'user';
   const local = message.id === STREAMING || message.id === LOCAL_USER;
   const count = message.branch_count ?? 1;
   const index = message.branch_index ?? 0;
   return (
-    <div className={`msg ${isUser ? 'user' : 'assistant'}`}>
+    <div className={`msg ${isUser ? 'user' : 'assistant'}${other ? ' other' : ''}`}>
+      {authorName && <div className="msg-name">{authorName}</div>}
       {editing ? (
         <EditBox
           initial={message.content}
@@ -642,6 +858,84 @@ function MessageBubble({
         </div>
       )}
     </div>
+  );
+}
+
+// Memory, playing together, and deleting the chat.
+function ChatOptionsSheet({
+  chat,
+  isOwner,
+  partner,
+  onMemory,
+  onTogether,
+  onDelete,
+  onClose,
+}: {
+  chat: Chat;
+  isOwner: boolean;
+  partner: string | null;
+  onMemory: () => void;
+  onTogether: (on: boolean) => void;
+  onDelete: () => void;
+  onClose: () => void;
+}) {
+  const [other, setOther] = useState<string | null>(partner);
+  const { me } = useApp();
+  useEffect(() => {
+    if (!other) api.users().then((us) => setOther(us.find((u) => u.id !== me?.id)?.name ?? null), () => {});
+  }, [other, me?.id]);
+  return (
+    <Sheet title="Chat options" onClose={onClose}>
+      <div className="card">
+        <button type="button" className="card-row link" onClick={onMemory}>
+          🧠 Memory &amp; instructions
+        </button>
+      </div>
+
+      <h3 className="sheet-subhead">Play together</h3>
+      {isOwner ? (
+        other ? (
+          <>
+            <div className="card">
+              <label className="card-row toggle-row">
+                <span>Play together with {other}</span>
+                <input type="checkbox" className="switch" checked={!!chat.together} onChange={(e) => onTogether(e.target.checked)} />
+              </label>
+            </div>
+            <p className="hint">
+              {other} sees this chat in their Chats list and can write in it. You both see every message as it's written, and the AI
+              replies to each of you. Turn it off to make the chat private again.
+              {chat.adult ? ` ${other} needs Adult mode on to see an adult chat.` : ''}
+            </p>
+          </>
+        ) : (
+          <p className="hint">
+            The other person needs their own account first: on the sign-in screen, "First time? Create an account" with the setup key.
+          </p>
+        )
+      ) : (
+        <>
+          <p className="hint">{chat.owner_name ?? 'The other player'} shared this chat with you.</p>
+          <div className="card">
+            <button type="button" className="card-row link danger-text" onClick={() => confirm('Leave this chat? You won\'t see it any more.') && onTogether(false)}>
+              Leave this chat
+            </button>
+          </div>
+        </>
+      )}
+
+      {isOwner && (
+        <>
+          <h3 className="sheet-subhead">Delete</h3>
+          <div className="card">
+            <button type="button" className="card-row link danger-text" onClick={onDelete}>
+              Delete this chat
+            </button>
+          </div>
+          <p className="hint">Deletes every message, memory, picture and video in it{chat.together ? ', for both of you' : ''}.</p>
+        </>
+      )}
+    </Sheet>
   );
 }
 

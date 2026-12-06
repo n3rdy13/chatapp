@@ -53,6 +53,9 @@ export function registerVideos(
     pollMs?: number;
     pictures: PictureHelpers;
     chatFor: (req: FastifyRequest, reply: FastifyReply, id: string) => Promise<any>;
+    chatIsHidden: (req: FastifyRequest, chatId: string | null) => Promise<boolean>;
+    // Tells the chat's screens that a video finished.
+    onChange?: (chatId: string) => void;
   },
 ) {
   const { settings, videoServices, pictures } = deps;
@@ -252,7 +255,8 @@ export function registerVideos(
 
   async function visibleVideo(req: FastifyRequest, id: string) {
     const v = (await db.query<any>('SELECT * FROM videos WHERE id = $1', [id]))[0];
-    return v && (!v.adult || isUnlocked(req)) ? v : null;
+    if (!v || (v.adult && !isUnlocked(req)) || (await deps.chatIsHidden(req, v.chat_id))) return null;
+    return v;
   }
 
   app.get('/videos/:id', { preHandler: auth }, async (req, reply) => {
@@ -331,6 +335,8 @@ export function registerVideos(
   }
 
   async function finish(id: string, f: { status: string; error?: string; mime?: string; cost?: number | null }) {
+    const row = (await db.query<any>('SELECT chat_id FROM videos WHERE id = $1', [id]))[0];
+    if (row?.chat_id) deps.onChange?.(row.chat_id);
     await db.query(
       `UPDATE videos SET status = $2, error = $3, mime = COALESCE($4, mime), cost = COALESCE($5, cost), progress = CASE WHEN $2 = 'done' THEN 1 ELSE progress END, finished_at = now() WHERE id = $1`,
       [id, f.status, f.error ?? null, f.mime ?? null, f.cost ?? null],
@@ -353,6 +359,11 @@ export function registerVideos(
   });
 
   return {
+    async removeChatMedia(chatId: string) {
+      for (const v of await db.query<any>('SELECT id, mime FROM videos WHERE chat_id = $1', [chatId])) {
+        if (dir) rmSync(fileOf(v), { force: true });
+      }
+    },
     videosOf: (chatId: string, adultOk: boolean) =>
       db.query(`SELECT ${VIEW} FROM videos WHERE chat_id = $1 AND ($2::boolean OR adult = false) ORDER BY created_at`, [chatId, adultOk]),
     poll,

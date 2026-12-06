@@ -53,6 +53,10 @@ export interface Chat {
   adult: boolean;
   auto_picture?: boolean;
   system_prompt?: string;
+  // Played together: both of you see it and write in it.
+  together?: boolean;
+  created_by?: string;
+  owner_name?: string;
   active_leaf: string | null;
   updated_at?: string;
 }
@@ -62,6 +66,7 @@ export interface Message {
   parent_id: string | null;
   role: 'user' | 'assistant' | 'system';
   content: string;
+  author_id?: string | null;
   branch_index?: number;
   branch_count?: number;
   model?: string | null;
@@ -83,6 +88,7 @@ export interface ChatDetail {
   cast: { id: string; name: string; voice_id: string | null; portrait_id?: string | null }[];
   pictures: Picture[];
   videos: Video[];
+  players?: { id: string; name: string }[];
   scenario: { id: string; name: string } | null;
   rulebook: { id: string; name: string; player_dice: boolean; ai_dice: boolean } | null;
 }
