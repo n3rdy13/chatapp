@@ -1,4 +1,5 @@
 import type {
+  Backups,
   AssistantMessage,
   AssistantThread,
   CharacterDraft,
@@ -127,6 +128,14 @@ class Api {
   sendWithoutReply = (chatId: string, content: string) =>
     this.json<Message>('POST', `/chats/${chatId}/messages`, { content, reply: false, stream: false });
   typing = (chatId: string) => this.json<void>('POST', `/chats/${chatId}/typing`);
+
+  // ---- backups ----
+  backups = () => this.json<Backups>('GET', '/backups');
+  startBackup = () => this.json<{ running: boolean }>('POST', '/backups');
+  backupLink = (name: string) => this.json<{ url: string }>('POST', `/backups/${encodeURIComponent(name)}/link`);
+  deleteBackup = (name: string) => this.json<void>('DELETE', `/backups/${encodeURIComponent(name)}`);
+  restoreBackup = (name: string, password: string) =>
+    this.json<{ ok: true; safety: string; media: boolean }>('POST', `/backups/${encodeURIComponent(name)}/restore`, { password });
 
   // Listens to a together chat until `signal` aborts. Resolves when the connection drops.
   async live(chatId: string, onEvent: (e: LiveEvent) => void, signal: AbortSignal): Promise<void> {

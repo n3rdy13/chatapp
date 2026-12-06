@@ -19,6 +19,7 @@ const app = buildApp({
     venice: process.env.VENICE_API_KEY || undefined,
   },
   mediaDir: join(dataDir, 'media'),
+  backupDir: join(dataDir, 'backups'),
   webDir: process.env.WEB_DIR ?? fileURLToPath(new URL('../../web/dist', import.meta.url)),
 });
 

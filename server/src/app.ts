@@ -25,6 +25,7 @@ import { ChatLocks, LiveHub } from './live.js';
 import { defaultVideoServices, type VideoProvider, type VideoService } from './videoServices.js';
 import { defaultImageServices, type ImageProvider, type ImageService } from './images.js';
 import { tryKeys } from './keys.js';
+import { registerBackups } from './backups.js';
 
 const characterBody = z.object({
   name: z.string().min(1),
@@ -60,6 +61,10 @@ export function buildApp(opts: {
   videoPollMs?: number;
   // Where made audio (and later pictures) is kept. Unset: nothing is kept.
   mediaDir?: string;
+  // Where backups are kept. Unset: no backups.
+  backupDir?: string;
+  // false turns off the nightly backup (tests).
+  backupSchedule?: boolean;
 }) {
   const { db, completer, setupKey, webDir, firstTokenMs } = opts;
   const settings = new Settings(db, {
@@ -98,6 +103,12 @@ export function buildApp(opts: {
     chatFor,
     chatIsHidden,
     onChange: (chatId) => hub.emit(chatId, { type: 'changed' }),
+  });
+  registerBackups(app, db, auth, {
+    backupDir: opts.backupDir,
+    mediaDir: opts.mediaDir,
+    schedule: opts.backupSchedule,
+    onRestore: () => void videos.poll(),
   });
 
   // Adds lorebook_ids to character rows.

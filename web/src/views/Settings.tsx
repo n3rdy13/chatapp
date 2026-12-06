@@ -5,6 +5,7 @@ import { settings, speaker, speechSupported, useSpeechError } from '../speech';
 import { VoicePicker } from '../VoicePicker';
 import { ErrorBanner, Header } from '../ui';
 import { ModelSettings } from './ModelSettings';
+import { BackupSettings } from './BackupSettings';
 
 export function Settings() {
   const { me, adultUnlocked, unlockAdult, lockAdult, logout } = useApp();
@@ -127,6 +128,8 @@ export function Settings() {
             </p>
           </section>
         )}
+
+        <BackupSettings />
 
         <section className="group">
           <h2>Install</h2>

@@ -70,14 +70,18 @@ sudo bash /opt/story/deploy/update.sh
 
 ## Backups
 
-Everything is in `/var/lib/story`. To copy it to your computer:
+The app backs itself up every night (around 3am server time) into `/var/lib/story/backups`. Each backup holds every chat, character and setting, plus the pictures and videos. The newest 5 are kept.
+
+In the app, the first account sees **Settings › Backups**: back up now, download a backup to your phone or computer, or restore one (it asks for your password, and saves a copy of how things are first, so a restore can be undone).
+
+The backups live on the same server, so download one now and then to keep a copy somewhere else. DigitalOcean's weekly droplet backups also cover everything, if you have them turned on.
+
+To restore a downloaded backup on a new server (after running setup.sh), copy it over and run:
 
 ```
-systemctl stop story && tar czf /root/story-backup.tgz -C /var/lib story && systemctl start story
+scp story-20261206-030012-nightly.tgz root@167.71.158.60:/root/
 ```
 
 ```
-scp root@167.71.158.60:/root/story-backup.tgz .
+sudo bash /opt/story/deploy/restore.sh /root/story-20261206-030012-nightly.tgz
 ```
-
-DigitalOcean's weekly droplet backups also cover it, if you have them turned on.

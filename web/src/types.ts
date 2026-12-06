@@ -312,3 +312,15 @@ export interface ImageModels {
   providers: Record<'openrouter' | 'venice', { configured: boolean; models: ImageModel[]; error?: string }>;
   auto: { normal: string | null; adult?: string | null };
 }
+
+// Settings › Backups (only the first account sees the list).
+export interface BackupInfo {
+  name: string;
+  kind: 'nightly' | 'manual' | 'before-restore';
+  media: boolean;
+  size: number;
+  created_at: string;
+}
+export type Backups =
+  | { owner: false; ownerName: string }
+  | { owner: true; available: boolean; backups: BackupInfo[]; running?: boolean; error?: string | null; keep?: number; free?: number | null };

@@ -1,8 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { SCHEMA } from './schema.js';
 
+export type Query = <T = Record<string, any>>(sql: string, params?: unknown[]) => Promise<T[]>;
+
 export interface Db {
-  query<T = Record<string, any>>(sql: string, params?: unknown[]): Promise<T[]>;
+  query: Query;
+  // Runs fn as one transaction: everything in it happens, or (on an error) nothing does.
+  transaction<T>(fn: (query: Query) => Promise<T>): Promise<T>;
   close(): Promise<void>;
 }
 
@@ -17,6 +21,20 @@ export async function openDb(opts: { url?: string; dataDir?: string } = {}): Pro
     const pool = new pg.default.Pool({ connectionString: url });
     db = {
       query: async (sql, params) => (await pool.query(sql, params as any[])).rows,
+      transaction: async (fn) => {
+        const client = await pool.connect();
+        try {
+          await client.query('BEGIN');
+          const out = await fn(async (sql, params) => (await client.query(sql, params as any[])).rows);
+          await client.query('COMMIT');
+          return out;
+        } catch (e) {
+          await client.query('ROLLBACK').catch(() => {});
+          throw e;
+        } finally {
+          client.release();
+        }
+      },
       close: () => pool.end(),
     };
   } else {
@@ -25,6 +43,8 @@ export async function openDb(opts: { url?: string; dataDir?: string } = {}): Pro
     await lite.waitReady;
     db = {
       query: async (sql, params) => (await lite.query(sql, params as any[])).rows as any,
+      // Other queries wait until the transaction is finished.
+      transaction: (fn) => lite.transaction((tx) => fn(async (sql, params) => (await tx.query(sql, params as any[])).rows as any)),
       close: () => lite.close(),
     };
   }
