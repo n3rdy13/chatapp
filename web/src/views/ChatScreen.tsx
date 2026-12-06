@@ -279,6 +279,7 @@ export function ChatScreen({ id }: { id: string }) {
     try {
       const pic = await api.makePicture(id, { messageId, prompt, shape });
       setPictures((ps) => [...ps, pic]);
+      if (pic.faces_note) setNote(pic.faces_note);
     } catch (e) {
       setError(errorText(e));
     } finally {

@@ -107,7 +107,7 @@ export function Characters() {
           <button type="button" className="pill paint-missing" onClick={() => void paintMissing()} disabled={!!painting}>
             {painting
               ? `🎨 Painting ${painting.done + 1} of ${painting.total}…`
-              : `🎨 Make portraits for ${missingCount === 1 ? 'the character' : `${missingCount} characters`} without one`}
+              : missingCount === 1 ? '🎨 Make a portrait for the character without one' : `🎨 Make portraits for ${missingCount} characters without one`}
           </button>
         )}
         <ul className="list">

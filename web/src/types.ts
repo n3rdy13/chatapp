@@ -182,6 +182,8 @@ export interface AppSettings {
     picture_negative: string;
     picture_negative_adult?: string;
     picture_quality: '' | 'high';
+    picture_refs?: '' | 'off';
+    image_ref_model?: string;
     system_prompt: string;
     system_prompt_adult?: string;
     system_prompt_replace: '' | '1';
@@ -204,6 +206,8 @@ export interface SettingsUpdate {
     picture_negative?: string | null;
     picture_negative_adult?: string | null;
     picture_quality?: '' | 'high' | null;
+    picture_refs?: '' | 'off' | null;
+    image_ref_model?: string | null;
     system_prompt?: string | null;
     system_prompt_adult?: string | null;
     system_prompt_replace?: '' | '1' | null;
@@ -266,6 +270,9 @@ export interface Picture {
   prompt: string;
   model?: string | null;
   created_at?: string;
+  // Only right after making it: whose portraits kept the faces the same, or why that didn't work.
+  faces?: string[];
+  faces_note?: string;
 }
 
 export type PictureShape = 'portrait' | 'square' | 'landscape';
@@ -277,6 +284,7 @@ export interface ImageModel {
   name: string;
   detail?: string;
   uncensored?: boolean;
+  maxImages?: number;
 }
 
 export interface Video {
@@ -323,6 +331,8 @@ export interface VideoQuote {
 export interface ImageModels {
   providers: Record<'openrouter' | 'venice', { configured: boolean; models: ImageModel[]; error?: string }>;
   auto: { normal: string | null; adult?: string | null };
+  // Venice models that keep faces the same using the characters' portraits.
+  refs?: { configured: boolean; models: ImageModel[]; error?: string; auto: { normal: string | null; adult?: string | null } };
 }
 
 // Settings › Backups (only the first account sees the list).

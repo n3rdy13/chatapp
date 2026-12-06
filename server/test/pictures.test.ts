@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { buildApp } from '../src/app.js';
 import { openDb, type Db } from '../src/db.js';
 import type { Completer } from '../src/llm.js';
-import { autoPick, sniffImage, type ImageService } from '../src/images.js';
+import { autoPick, autoPickRef, sniffImage, type ImageService } from '../src/images.js';
 
 // A 1x1 PNG.
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
@@ -36,6 +36,7 @@ let media = '';
 let lastWriter: { model: string; messages: { role: string; content: string }[] } | null = null;
 const made: { provider: string; model: string; prompt: string; shape: string; adult: boolean }[] = [];
 const extras: { negative?: string; quality?: string }[] = [];
+const refMade: { model: string; prompt: string; refs: number; adult: boolean }[] = [];
 
 const fakeModel: Completer = async function* ({ model, messages }) {
   lastWriter = { model, messages: messages as any };
@@ -69,10 +70,21 @@ before(async () => {
     mediaDir: media,
     imageServices: {
       openrouter: fakeService('openrouter', [{ id: 'google/gemini-2.5-flash-image', name: 'Gemini' }]),
-      venice: fakeService('venice', [
-        { id: 'venice-sd35', name: 'SD', isDefault: true },
-        { id: 'lustify-sdxl', name: 'Lustify', uncensored: true },
-      ]),
+      venice: {
+        ...fakeService('venice', [
+          { id: 'venice-sd35', name: 'SD', isDefault: true },
+          { id: 'lustify-sdxl', name: 'Lustify', uncensored: true },
+        ]),
+        listRef: async () => [
+          { id: 'flux-3-1-image-edit', name: 'Flux', maxImages: 10 },
+          { id: 'seedream-v5-5-edit', name: 'Seedream', uncensored: true, maxImages: 2 },
+        ],
+        makeWithRefs: async (_key, model, prompt, _shape, refs, { adult }) => {
+          refMade.push({ model, prompt, refs: refs.length, adult });
+          if (prompt.includes('NOREFS')) throw Object.assign(new Error('Venice couldn\'t make the picture: unsupported.'), { status: 400 });
+          return { data: PNG, mime: 'image/png' };
+        },
+      },
     },
   });
   await app.ready();
@@ -241,4 +253,67 @@ test('adult: Venice uncensored model, adult writer, hidden while locked', async 
   assert.equal((await call('GET', '/settings', LOCKED)).json().options.image_model_adult, undefined);
   assert.equal((await call('GET', '/settings', UNLOCKED)).json().options.image_model_adult, '');
   assert.equal((await call('GET', '/image-models', UNLOCKED)).json().auto.adult, 'venice:lustify-sdxl');
+});
+
+test('reference pictures: portraits keep faces the same', async () => {
+  // Two characters with portraits, one without, in a scenario.
+  const mk = async (name: string, portrait: boolean) => {
+    const id = (await call('POST', '/characters', LOCKED, { name, appearance: `${name} looks.` })).json().id;
+    if (portrait) await call('POST', `/characters/${id}/portrait/upload`, LOCKED, { fileBase64: PNG.toString('base64') });
+    return id;
+  };
+  const ids = [await mk('Ann Lee', true), await mk('Bo', true), await mk('Cy', false), await mk('Dee', true)];
+  const scen = (await call('POST', '/scenarios', LOCKED, { name: 'Inn', premise: 'An inn.', character_ids: ids })).json().id;
+  const chat = (await call('POST', '/chats', LOCKED, { scenarioId: scen })).json().id;
+
+  // Named people with portraits, in the order they appear; limited to what the model takes (2).
+  let r = await call('POST', `/chats/${chat}/pictures`, LOCKED, { prompt: 'Cy waves. Dee — tall — sits LEFT. Ann stands RIGHT. Bo sleeps.' });
+  assert.equal(r.statusCode, 201, r.body);
+  assert.deepEqual(r.json().faces, ['Dee', 'Ann Lee']);
+  assert.equal(r.json().model, 'venice:seedream-v5-5-edit');
+  assert.equal(r.json().prompt, 'Cy waves. Dee — tall — sits LEFT. Ann stands RIGHT. Bo sleeps.', 'the description is saved without the reference note');
+  assert.equal(refMade.at(-1)!.refs, 2);
+  assert.match(refMade.at(-1)!.prompt, /^Reference pictures: picture 1 shows Dee, picture 2 shows Ann Lee\./);
+  assert.match(refMade.at(-1)!.prompt, /Cy waves\./);
+
+  // Nobody with a portrait named: the usual way, no note.
+  const before = refMade.length;
+  r = await call('POST', `/chats/${chat}/pictures`, LOCKED, { prompt: 'Cy alone. Annabel is elsewhere.' });
+  assert.equal(r.json().faces, undefined);
+  assert.equal(refMade.length, before);
+
+  // A failure falls back to the usual picture, with a note.
+  r = await call('POST', `/chats/${chat}/pictures`, LOCKED, { prompt: 'Bo NOREFS' });
+  assert.equal(r.statusCode, 201);
+  assert.equal(r.json().model, 'openrouter:google/gemini-2.5-flash-image');
+  assert.match(r.json().faces_note, /Couldn't keep the faces the same \(.*unsupported\)/);
+
+  // A chosen model; then switched off.
+  await call('PUT', '/settings', LOCKED, { options: { image_ref_model: 'flux-3-1-image-edit' } });
+  r = await call('POST', `/chats/${chat}/pictures`, LOCKED, { prompt: 'Bo and Dee and Ann.' });
+  assert.deepEqual([r.json().model, r.json().faces], ['venice:flux-3-1-image-edit', ['Bo', 'Dee', 'Ann Lee']]);
+  await call('PUT', '/settings', LOCKED, { options: { image_ref_model: null, picture_refs: 'off' } });
+  r = await call('POST', `/chats/${chat}/pictures`, LOCKED, { prompt: 'Bo and Dee.' });
+  assert.equal(r.json().faces, undefined);
+  await call('PUT', '/settings', LOCKED, { options: { picture_refs: null } });
+
+  const models = (await call('GET', '/image-models', UNLOCKED)).json();
+  assert.equal(models.refs.models.length, 2);
+  assert.deepEqual(models.refs.auto, { normal: 'seedream-v5-5-edit', adult: 'seedream-v5-5-edit' });
+
+  // A one-character chat: the character counts even when not named.
+  const solo = (await call('POST', '/chats', LOCKED, { characterId: ids[1] })).json().id;
+  r = await call('POST', `/chats/${solo}/pictures`, LOCKED, { prompt: 'A man sleeps by the fire.' });
+  assert.deepEqual(r.json().faces, ['Bo']);
+});
+
+test('autoPickRef: adult uses only uncensored models', () => {
+  const list = [
+    { id: 'flux-3-1-image-edit', name: 'F', maxImages: 10 },
+    { id: 'seedream-v4-edit', name: 'S4', uncensored: true, maxImages: 14 },
+    { id: 'seedream-v5-5-edit', name: 'S55', uncensored: true, maxImages: 10 },
+  ];
+  assert.equal(autoPickRef(true, list), 'seedream-v5-5-edit');
+  assert.equal(autoPickRef(true, list.slice(0, 1)), null);
+  assert.equal(autoPickRef(false, list.slice(0, 1)), 'flux-3-1-image-edit');
 });

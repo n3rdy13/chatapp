@@ -300,6 +300,8 @@ export function buildApp(opts: {
             picture_negative: z.string().max(3000).nullable().optional(),
             picture_negative_adult: z.string().max(3000).nullable().optional(),
             picture_quality: z.enum(['', 'high']).nullable().optional(),
+            picture_refs: z.enum(['', 'off']).nullable().optional(),
+            image_ref_model: z.string().max(200).nullable().optional(),
             system_prompt: z.string().max(20_000).nullable().optional(),
             system_prompt_adult: z.string().max(20_000).nullable().optional(),
             system_prompt_replace: z.enum(['', '1']).nullable().optional(),

@@ -22,6 +22,10 @@ export const OPTION_DEFAULTS = {
   picture_negative_adult: '',
   // 'high': bigger, sharper pictures where the model offers them (costs more).
   picture_quality: '',
+  // Keep faces the same by giving the picture model the characters' portraits ('off' to stop),
+  // and which Venice model does it (empty: pick automatically).
+  picture_refs: '',
+  image_ref_model: '',
   // Your own instructions for the AI: one for every chat, one only for adult chats.
   system_prompt: '',
   system_prompt_adult: '',

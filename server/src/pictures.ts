@@ -6,19 +6,22 @@ import type { Db } from './db.js';
 import { newId } from './db.js';
 import { completeWithFallback, type Completer, type FallbackResult } from './llm.js';
 import type { Settings } from './settings.js';
-import { tryKeys, type NamedKey } from './keys.js';
+import { isKeyProblem, tryKeys, type NamedKey } from './keys.js';
 import { isUnlocked } from './library.js';
 import { pathTo } from './tree.js';
 import {
   BASE_NEGATIVE,
   IMAGE_PROVIDERS,
+  REF_REQUEST_LIMIT,
   autoPick,
+  autoPickRef,
   parseImageModel,
   sniffImage,
   type ImageModel,
   type ImageProvider,
   type ImageService,
   type ImageShape,
+  type RefImage,
 } from './images.js';
 
 // Pictures in chats, and character portraits.
@@ -120,6 +123,81 @@ export function registerPictures(
     }
     return { ...pick, keys };
   }
+
+  // ---------- reference pictures (keeping faces the same) ----------
+  // Venice can make a new picture from the description plus up to a few pictures of the people
+  // in it. The characters' portraits are those pictures, so the same face appears every time.
+  let refCache: { at: number; key: string; list: ImageModel[] } | null = null;
+  async function refList(): Promise<{ configured: boolean; models: ImageModel[]; error?: string }> {
+    const keys = await settings.keys('venice');
+    const svc = imageServices.venice;
+    if (!keys.length || !svc.listRef) return { configured: false, models: [] };
+    const key = keys.map((k) => k.value).join('|');
+    if (refCache && refCache.key === key && Date.now() - refCache.at < 3_600_000) return { configured: true, models: refCache.list };
+    try {
+      const list = await tryKeys(keys, (k) => svc.listRef!(k));
+      refCache = { at: Date.now(), key, list };
+      return { configured: true, models: list };
+    } catch (e: any) {
+      return { configured: true, models: [], error: e.message };
+    }
+  }
+
+  async function refModelFor(adult: boolean): Promise<{ model: string; maxImages: number; keys: NamedKey[] } | null> {
+    if ((await settings.option('picture_refs')) === 'off') return null;
+    const keys = await settings.keys('venice');
+    if (!keys.length || !imageServices.venice.makeWithRefs) return null;
+    const { models } = await refList();
+    const chosen = (await settings.option('image_ref_model')).trim();
+    const model = chosen || autoPickRef(adult, models);
+    if (!model) return null;
+    return { model, maxImages: models.find((m) => m.id === model)?.maxImages ?? 3, keys };
+  }
+
+  // The cast members the description names (in the order they first appear), who have a portrait.
+  // In a one-character chat the character counts even when the description doesn't name them.
+  function castInPrompt(cast: any[], prompt: string): { name: string; portrait_id: string }[] {
+    const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const at = (c: any) => {
+      const first = String(c.name).trim().split(/\s+/)[0];
+      const words = [c.name.trim(), ...(first.length >= 3 ? [first] : [])];
+      const hits = words.map((w) => prompt.search(new RegExp(`(^|[^\\p{L}])${esc(w)}($|[^\\p{L}])`, 'iu'))).filter((i) => i >= 0);
+      return hits.length ? Math.min(...hits) : -1;
+    };
+    const named = cast
+      .filter((c) => c.portrait_id)
+      .map((c) => ({ c, i: at(c) }))
+      .filter((x) => x.i >= 0)
+      .sort((a, b) => a.i - b.i)
+      .map((x) => x.c);
+    const picked = named.length || cast.length !== 1 || !cast[0].portrait_id ? named : cast;
+    return picked.map((c) => ({ name: c.name, portrait_id: c.portrait_id }));
+  }
+
+  async function loadRefs(people: { name: string; portrait_id: string }[], max: number) {
+    const out: { name: string; image: RefImage }[] = [];
+    let size = 0;
+    for (const p of people) {
+      if (out.length >= max) break;
+      const row = (await db.query<any>('SELECT id, mime FROM pictures WHERE id = $1', [p.portrait_id]))[0];
+      if (!row || !existsSync(fileOf(row))) continue;
+      const data = readFileSync(fileOf(row));
+      const sent = Math.ceil(data.length / 3) * 4 + 100;
+      if (size + sent > REF_REQUEST_LIMIT) continue;
+      size += sent;
+      out.push({ name: p.name, image: { data, mime: sniffImage(data) ?? row.mime } });
+    }
+    return out;
+  }
+
+  const refPrompt = (names: string[], prompt: string) =>
+    [
+      `Reference pictures: ${names.map((n, i) => `picture ${i + 1} shows ${n}`).join(', ')}.`,
+      'Make a brand-new picture of the scene described below. Give each person the same face, hair, skin tone and build as in their reference picture, so they are clearly recognisable.',
+      "Don't copy the reference pictures' pose, framing, clothes or background: follow the description for those.",
+      '',
+      prompt,
+    ].join('\n');
 
   // ---------- writing the prompt ----------
   // Image generators draw one frozen instant from a description; they can't show a sequence,
@@ -271,8 +349,40 @@ export function registerPictures(
     chatId?: string | null;
     messageId?: string | null;
     characterId?: string | null;
+    // People who may be in the picture; those named in the description lend their portrait.
+    cast?: any[];
   }) {
     if (!dir) throw new PictureError('Pictures need a media folder on the server.', 503);
+    const quality = (await settings.option('picture_quality')) === 'high' ? 'high' : 'standard';
+
+    // First try to keep faces the same, from the portraits. If that doesn't work for any reason,
+    // the picture is made the usual way and the reason is passed back.
+    let faces: string[] = [];
+    let facesNote: string | undefined;
+    const people = opts.cast?.length ? castInPrompt(opts.cast, opts.prompt) : [];
+    if (people.length) {
+      const r = await refModelFor(opts.adult);
+      if (r) {
+        const refs = await loadRefs(people, r.maxImages);
+        if (refs.length) {
+          try {
+            const names = refs.map((x) => x.name);
+            const img = await tryKeys(r.keys, (k) =>
+              imageServices.venice.makeWithRefs!(k, r.model, refPrompt(names, opts.prompt), opts.shape, refs.map((x) => x.image), {
+                adult: opts.adult,
+                quality,
+              }),
+            );
+            faces = names;
+            const pic = await save(opts.req, { ...opts, mime: img.mime, data: img.data, model: `venice:${r.model}` });
+            return { ...pic, faces };
+          } catch (e: any) {
+            facesNote = isKeyProblem(e) ? e.message : `Couldn't keep the faces the same (${e.message.replace(/\.$/, '')}), so this one was made the usual way.`;
+          }
+        }
+      }
+    }
+
     const m = await modelFor(opts.adult);
     let img;
     try {
@@ -281,12 +391,12 @@ export function registerPictures(
         .map((x) => x.trim())
         .filter(Boolean);
       const negative = [BASE_NEGATIVE, ...extra].join(', ');
-      const quality = (await settings.option('picture_quality')) === 'high' ? 'high' : 'standard';
       img = await tryKeys(m.keys, (k) => imageServices[m.provider].make(k, m.model, opts.prompt, opts.shape, { adult: opts.adult, negative, quality }));
     } catch (e: any) {
       throw new PictureError(e.message, 502);
     }
-    return save(opts.req, { ...opts, mime: img.mime, data: img.data, model: `${m.provider}:${m.model}` });
+    const pic = await save(opts.req, { ...opts, mime: img.mime, data: img.data, model: `${m.provider}:${m.model}` });
+    return facesNote ? { ...pic, faces, faces_note: facesNote } : pic;
   }
 
   async function save(
@@ -324,9 +434,15 @@ export function registerPictures(
     const providers: Record<string, unknown> = {};
     for (const p of IMAGE_PROVIDERS) providers[p] = await listFor(p);
     const fmt = (c: { provider: string; model: string } | null) => (c ? `${c.provider}:${c.model}` : null);
+    const refs = await refList();
     return {
       providers,
       auto: { normal: fmt(await autoChoice(false)), ...(isUnlocked(req) ? { adult: fmt(await autoChoice(true)) } : {}) },
+      // Models that keep faces the same using the portraits (Venice only).
+      refs: {
+        ...refs,
+        auto: { normal: autoPickRef(false, refs.models), ...(isUnlocked(req) ? { adult: autoPickRef(true, refs.models) } : {}) },
+      },
     };
   });
 
@@ -357,7 +473,8 @@ export function registerPictures(
     }
     try {
       const prompt = body.data.prompt?.trim() || (await promptForChat(req, chat, messageId, 'picture', body.data.framing));
-      const pic = await make({ req, adult: chat.adult, prompt, shape: body.data.shape, chatId: chat.id, messageId });
+      const { cast } = await deps.chatContext(chat);
+      const pic = await make({ req, adult: chat.adult, prompt, shape: body.data.shape, chatId: chat.id, messageId, cast });
       return reply.code(201).send(pic);
     } catch (e) {
       return send(reply, e);

@@ -564,6 +564,8 @@ function PictureSettings({
     return `${m?.name ?? id} (${provider === 'venice' ? 'Venice' : 'OpenRouter'})`;
   };
 
+  const refName = (id: string | null | undefined) => (id ? (models?.refs?.models.find((m) => m.id === id)?.name ?? id) : 'none available');
+
   const picker = (label: string, value: string, auto: string | null | undefined, onChange: (v: string | null) => void) => (
     <label className="card-row stack">
       <span>{label}</span>
@@ -618,6 +620,42 @@ function PictureSettings({
             ))}
           </datalist>
         </label>
+        {models?.refs?.configured && (
+          <>
+            <label className="card-row toggle-row">
+              <span>Keep faces the same (uses the characters' portraits)</span>
+              <input
+                type="checkbox"
+                className="switch"
+                checked={settings.options.picture_refs !== 'off'}
+                onChange={(e) => void save({ options: { picture_refs: e.target.checked ? null : 'off' } })}
+              />
+            </label>
+            {settings.options.picture_refs !== 'off' && (
+              <label className="card-row stack">
+                <span>Model for keeping faces</span>
+                <select
+                  value={settings.options.image_ref_model ?? ''}
+                  onChange={(e) => void save({ options: { image_ref_model: e.target.value || null } })}
+                >
+                  <option value="">
+                    Automatic: {refName(models.refs.auto.normal)}
+                    {adultUnlocked && models.refs.auto.adult !== models.refs.auto.normal ? ` (adult: ${refName(models.refs.auto.adult)})` : ''}
+                  </option>
+                  {models.refs.models.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name}
+                      {m.detail ? ` · ${m.detail}` : ''}
+                    </option>
+                  ))}
+                  {settings.options.image_ref_model && !models.refs.models.some((m) => m.id === settings.options.image_ref_model) && (
+                    <option value={settings.options.image_ref_model}>{settings.options.image_ref_model}</option>
+                  )}
+                </select>
+              </label>
+            )}
+          </>
+        )}
         <label className="card-row toggle-row">
           <span>High quality (bigger and sharper, about twice the price)</span>
           <input
@@ -658,7 +696,10 @@ function PictureSettings({
         which follows detailed scene descriptions. The app writes each picture's description from the story like a shot list:
         one moment, who is where, the camera, the light. Pick the camera when you make a picture. Common faults (extra fingers,
         merged bodies, blur, text) are always avoided; add your own above, separated by commas. Some models ignore the list.
+        {models?.refs?.configured &&
+          " Keep faces the same: when a picture's description names characters who have a portrait, their portraits are sent along so they look like themselves every time (Venice, up to a few people per picture). Give your characters portraits first; a clear, front-on face works best. If it can't be done, the picture is made the usual way."}
       </p>
+      {models?.refs?.error && <p className="form-error">Keeping faces (Venice): {models.refs.error}</p>}
       {errors.map(([p, v]) => (
         <p key={p} className="form-error">
           {p === 'venice' ? 'Venice' : 'OpenRouter'}: {v.error}

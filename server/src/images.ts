@@ -15,6 +15,14 @@ export interface ImageModel {
   detail?: string; // e.g. the price
   uncensored?: boolean;
   isDefault?: boolean;
+  // Reference-picture models: how many pictures one request can take.
+  maxImages?: number;
+}
+
+// A picture the model copies people's looks from (a character's portrait).
+export interface RefImage {
+  data: Buffer;
+  mime: string;
 }
 
 export interface MadeImage {
@@ -33,6 +41,10 @@ export interface MakeOptions {
 export interface ImageService {
   list(apiKey: string): Promise<ImageModel[]>;
   make(apiKey: string, model: string, prompt: string, shape: ImageShape, opts: MakeOptions): Promise<MadeImage>;
+  // Optional: models that make a new picture from a description plus reference pictures,
+  // so faces stay the same from picture to picture.
+  listRef?(apiKey: string): Promise<ImageModel[]>;
+  makeWithRefs?(apiKey: string, model: string, prompt: string, shape: ImageShape, refs: RefImage[], opts: MakeOptions): Promise<MadeImage>;
 }
 
 // Common picture faults every picture is steered away from. Your own additions (Settings ›
@@ -109,22 +121,36 @@ interface VeniceSpec {
   promptCharacterLimit?: number;
 }
 
+interface VeniceRefSpec extends VeniceSpec {
+  maxInputImages?: number;
+}
+
 const veniceSpecs = new Map<string, VeniceSpec>();
 let veniceList: { at: number; key: string; list: ImageModel[] } | null = null;
+const veniceRefSpecs = new Map<string, VeniceRefSpec>();
+let veniceRefList: { at: number; key: string; list: ImageModel[] } | null = null;
+
+// Venice's reference-picture endpoint takes at most 32 MB per request (pictures are sent as text,
+// which makes them a third bigger), so pictures are added only while they fit.
+export const REF_REQUEST_LIMIT = 30 * 1024 * 1024;
+const priceOf = (spec: any) => spec?.pricing?.generation?.usd ?? spec?.pricing?.resolutions?.['1K']?.usd;
+
+// The offered aspect ratio closest to the shape ("auto" and odd values skipped).
+function closestRatio(ratios: string[] | undefined, shape: ImageShape): string | undefined {
+  const want = { portrait: 2 / 3, square: 1, landscape: 3 / 2 }[shape];
+  const value = (r: string) => {
+    const [w, h] = r.split(':').map(Number);
+    return w && h ? w / h : NaN;
+  };
+  return (ratios ?? [])
+    .filter((r) => Number.isFinite(value(r)))
+    .sort((a, b) => Math.abs(value(a) - want) - Math.abs(value(b) - want))[0];
+}
 
 function veniceSize(spec: VeniceSpec | undefined, shape: ImageShape): Record<string, unknown> {
   // Models that take an aspect ratio: pick the closest one they offer.
-  if (spec?.aspectRatios?.length) {
-    const want = { portrait: 2 / 3, square: 1, landscape: 3 / 2 }[shape];
-    const value = (r: string) => {
-      const [w, h] = r.split(':').map(Number);
-      return w && h ? w / h : NaN;
-    };
-    const best = spec.aspectRatios
-      .filter((r) => Number.isFinite(value(r)))
-      .sort((a, b) => Math.abs(value(a) - want) - Math.abs(value(b) - want))[0];
-    if (best) return { aspect_ratio: best };
-  }
+  const best = closestRatio(spec?.aspectRatios, shape);
+  if (best) return { aspect_ratio: best };
   // Models that take pixel sizes (each side at most 1280, a multiple of the divisor).
   const d = spec?.widthHeightDivisor || 8;
   const round = (n: number) => Math.floor(n / d) * d;
@@ -144,7 +170,7 @@ export const veniceImages: ImageService = {
       if (typeof id !== 'string' || /edit|upscal|inpaint/i.test(id)) continue;
       const spec = m.model_spec ?? {};
       veniceSpecs.set(id, spec.constraints ?? {});
-      const usd = spec.pricing?.generation?.usd ?? spec.pricing?.resolutions?.['1K']?.usd;
+      const usd = priceOf(spec);
       const uncensored = !!spec.uncensored || /lustify|uncensored/i.test(id);
       list.push({
         id,
@@ -184,6 +210,61 @@ export const veniceImages: ImageService = {
     if (!b64) throw new Error('Venice returned no picture. The prompt may have been refused; try rewording it.');
     return { data: Buffer.from(b64, 'base64'), mime: 'image/webp' };
   },
+
+  // Venice's editing models (listed under "inpaint"); only those that take several pictures.
+  async listRef(apiKey) {
+    if (veniceRefList && veniceRefList.key === apiKey && Date.now() - veniceRefList.at < 3_600_000) return veniceRefList.list;
+    const res = await fetch('https://api.venice.ai/api/v1/models?type=inpaint', { headers: { Authorization: `Bearer ${apiKey}` } });
+    if (!res.ok) throw await failure('Venice', res);
+    const body: any = await res.json();
+    const list: ImageModel[] = [];
+    for (const m of body.data ?? []) {
+      const id: string = m?.id;
+      if (typeof id !== 'string') continue;
+      const spec = m.model_spec ?? {};
+      const constraints: VeniceRefSpec = spec.constraints ?? {};
+      // Venice's rule: without a stated limit, a model takes 3 pictures (1 if it can't combine them).
+      const maxImages = constraints.maxInputImages ?? ((constraints as any).combineImages === false ? 1 : 3);
+      if (maxImages < 2) continue;
+      veniceRefSpecs.set(id, constraints);
+      const usd = priceOf(spec);
+      const uncensored = !!spec.uncensored || /uncensored/i.test(id);
+      list.push({
+        id,
+        name: spec.name || id,
+        detail: [uncensored && 'uncensored', `up to ${maxImages} faces`, typeof usd === 'number' && `$${usd} each`].filter(Boolean).join(' · '),
+        uncensored,
+        maxImages,
+      });
+    }
+    list.sort((a, b) => a.name.localeCompare(b.name));
+    veniceRefList = { at: Date.now(), key: apiKey, list };
+    return list;
+  },
+
+  async makeWithRefs(apiKey, model, prompt, shape, refs, { adult, quality }) {
+    if (!veniceRefSpecs.has(model)) await veniceImages.listRef!(apiKey).catch(() => {});
+    const spec = veniceRefSpecs.get(model);
+    const ratio = closestRatio(spec?.aspectRatios, shape);
+    const res = await fetch('https://api.venice.ai/api/v1/image/multi-edit', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        modelId: model,
+        prompt: prompt.slice(0, spec?.promptCharacterLimit || 4000),
+        images: refs.map((r) => `data:${r.mime};base64,${r.data.toString('base64')}`),
+        ...(ratio ? { aspect_ratio: ratio } : {}),
+        ...(quality === 'high' && spec?.resolutions?.includes('2K') ? { resolution: '2K' } : {}),
+        output_format: 'webp',
+        safe_mode: !adult,
+      }),
+    });
+    if (!res.ok) throw await failure('Venice', res);
+    const data = Buffer.from(await res.arrayBuffer());
+    const mime = sniffImage(data);
+    if (!mime) throw new Error('Venice returned no picture. The prompt may have been refused; try rewording it.');
+    return { data, mime };
+  },
 };
 
 export const defaultImageServices: Record<ImageProvider, ImageService> = { openrouter: openRouterImages, venice: veniceImages };
@@ -210,6 +291,15 @@ export function autoPick(
   if (or) return { provider: 'openrouter', model: or.id };
   const v = venice.find((m) => m.isDefault) ?? venice.find((m) => !m.uncensored) ?? venice[0];
   return v ? { provider: 'venice', model: v.id } : null;
+}
+
+// The reference-picture model to use when none is chosen. Seedream keeps faces well and
+// follows long scene descriptions; adult chats only use models Venice marks uncensored.
+export function autoPickRef(adult: boolean, list: ImageModel[]): string | null {
+  const usable = list.filter((m) => (m.maxImages ?? 3) >= 2 && (!adult || m.uncensored));
+  const preferred = ['seedream-v5-5-edit', 'seedream-v5-pro-edit', 'seedream-v4-edit', 'seedream-v5-lite-edit', 'qwen-image-2-1-pro-edit', 'flux-3-1-image-edit'];
+  const pick = preferred.map((id) => usable.find((m) => m.id === id)).find(Boolean) ?? usable.find((m) => /seedream/i.test(m.id));
+  return pick?.id ?? null;
 }
 
 // Works out what kind of picture a file is from its first bytes.
