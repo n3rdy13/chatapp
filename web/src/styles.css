@@ -2040,3 +2040,16 @@ button.row:hover:not(:disabled) {
   -webkit-appearance: none;
   appearance: none;
 }
+
+.card-hit.opening {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.card-opening {
+  margin: 6px 4px 2px;
+  font-size: 13px;
+  color: var(--accent);
+}
+.card-open-error {
+  margin: 6px 4px 2px;
+}

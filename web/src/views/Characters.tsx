@@ -21,6 +21,13 @@ export interface Editing {
   portraitId?: string | null;
 }
 
+// A card's picture can be big: made smaller first (like any picture you upload).
+async function shrinkBase64(b64: string): Promise<string> {
+  const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  const type = bytes[0] === 0xff ? 'image/jpeg' : bytes[0] === 0x52 ? 'image/webp' : bytes[0] === 0x47 ? 'image/gif' : 'image/png';
+  return pictureToBase64(new File([bytes], 'card', { type }));
+}
+
 // An imported card, ready for the editor.
 const fromCard = ({ lorebook, picture, adult, source: _source, ...card }: ImportedCard): Editing => ({
   id: null,
@@ -224,7 +231,9 @@ export function CharacterEditor({
       const saved = editing.id ? await api.updateCharacter(editing.id, body) : await api.createCharacter(body);
       // The card's picture becomes the portrait (if it can't, the character is saved anyway).
       if (!editing.id && editing.cardPicture && useCardPicture) {
-        await api.uploadPortrait(saved.id, editing.cardPicture).catch(() => {});
+        await shrinkBase64(editing.cardPicture)
+          .then((small) => api.uploadPortrait(saved.id, small))
+          .catch(() => {});
       }
       onSaved(saved.id);
     } catch (e) {

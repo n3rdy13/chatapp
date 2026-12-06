@@ -44,18 +44,21 @@ export class CardError extends Error {
 type Fetch = typeof fetch;
 const MAX_FILE = 15 * 1024 * 1024;
 const TIMEOUT = 20_000;
+const PICTURE_TIMEOUT = 12_000;
+// Bigger pictures are left out (the portrait can be at most 10 MB).
+const MAX_PICTURE = 8 * 1024 * 1024;
 const HEADERS = { Accept: 'application/json', 'User-Agent': 'StoryApp/1.0 (character import)' };
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
 const isAdultTag = (t: string) => /^(nsfw|nsfl|adult|18\+|explicit|smut|lewd)$/i.test(t.trim());
 
 // Redirects are followed by hand, so each address they lead to is checked too.
-async function get(f: Fetch, url: string, init: RequestInit = {}): Promise<Response> {
+async function get(f: Fetch, url: string, init: RequestInit = {}, timeout = TIMEOUT): Promise<Response> {
   let at = url;
   for (let hops = 0; hops <= 4; hops++) {
     let res: Response;
     try {
-      res = await f(at, { ...init, redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT) });
+      res = await f(at, { ...init, redirect: 'manual', signal: AbortSignal.timeout(timeout) });
     } catch (e: any) {
       throw new CardError(`Couldn't reach ${new URL(at).hostname}: ${e?.name === 'TimeoutError' ? 'it took too long' : e.message}`);
     }
@@ -95,6 +98,7 @@ function refused(site: string, res: Response, text: string): CardError {
 // ---------- Chub ----------
 
 const CHUB_API = 'https://api.chub.ai';
+const CHUB_AVATARS = 'https://avatars.charhub.io/avatars';
 export const CHUB_SORTS = ['download_count', 'star_count', 'last_activity_at', 'trending_downloads'] as const;
 export type ChubSort = (typeof CHUB_SORTS)[number];
 
@@ -158,7 +162,26 @@ export function chubPath(url: URL): string | null {
   return `${decodeURIComponent(creator)}/${decodeURIComponent(name)}`;
 }
 
+// A character from Chub. First Chub's own API (it has the lorebook and the full-size picture);
+// if that fails, the ready-made card file Chub keeps for every character.
 async function fromChub(f: Fetch, path: string): Promise<OnlineCard> {
+  const source = `https://chub.ai/characters/${path}`;
+  try {
+    return await fromChubApi(f, path, source);
+  } catch (first) {
+    console.warn(`Card import: Chub's API failed for ${path}: ${(first as Error).message}. Trying the card file.`);
+    try {
+      const res = await get(f, `${CHUB_AVATARS}/${path.split('/').map(encodeURIComponent).join('/')}/chara_card_v2.png`);
+      if (!res.ok) throw refused('Chub', res, await res.text().catch(() => ''));
+      return { ...fromFile(await body(res), source), source };
+    } catch (second) {
+      console.warn(`Card import: Chub's card file failed for ${path}: ${(second as Error).message}`);
+      throw first;
+    }
+  }
+}
+
+async function fromChubApi(f: Fetch, path: string, source: string): Promise<OnlineCard> {
   const res = await get(f, `${CHUB_API}/api/characters/${path.split('/').map(encodeURIComponent).join('/')}?full=true`, { headers: HEADERS });
   const text = await res.text();
   if (!res.ok) throw refused('Chub', res, text);
@@ -169,7 +192,7 @@ async function fromChub(f: Fetch, path: string): Promise<OnlineCard> {
     throw refused('Chub', res, text);
   }
   const d = node?.definition;
-  if (!d) throw new CardError("Chub didn't send the character.", 502);
+  if (!d || typeof d !== 'object') throw new CardError("Chub didn't send the character.", 502);
   const tags: string[] = Array.isArray(node.topics) ? node.topics : [];
   // Chub's own names for the card fields (its "personality" is the card's description).
   const card = {
@@ -187,8 +210,9 @@ async function fromChub(f: Fetch, path: string): Promise<OnlineCard> {
   };
   const out: OnlineCard = {
     ...normalizeCard(card),
-    adult: !!node.nsfw_image || !!node.nsfw || tags.some((t) => typeof t === 'string' && isAdultTag(t)),
-    source: `https://chub.ai/characters/${path}`,
+    // Adult when tagged so, the same test the search uses (a racy picture alone doesn't count).
+    adult: tags.some((t) => typeof t === 'string' && isAdultTag(t)),
+    source,
   };
   if (d.embedded_lorebook) {
     try {
@@ -197,16 +221,19 @@ async function fromChub(f: Fetch, path: string): Promise<OnlineCard> {
       // an empty or broken book: import the character anyway
     }
   }
-  const pictureUrl = str(node.max_res_url) || str(node.avatar_url);
-  if (pictureUrl && safeUrl(pictureUrl)) {
+  // The picture, if it comes quickly; the character comes in without it otherwise.
+  for (const pictureUrl of [str(node.max_res_url), str(node.avatar_url)]) {
+    if (!pictureUrl || !safeUrl(pictureUrl)) continue;
     try {
-      const pic = await get(f, pictureUrl);
-      if (pic.ok) {
-        const data = await body(pic);
-        if (sniffImage(data)) out.picture = data.toString('base64');
+      const pic = await get(f, pictureUrl, {}, PICTURE_TIMEOUT);
+      if (!pic.ok) continue;
+      const data = await body(pic);
+      if (sniffImage(data) && data.length <= MAX_PICTURE) {
+        out.picture = data.toString('base64');
+        break;
       }
     } catch {
-      // no picture: the character still comes in
+      // try the smaller one, or go without
     }
   }
   return out;

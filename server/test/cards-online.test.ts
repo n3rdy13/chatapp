@@ -110,6 +110,21 @@ test('bringing in a card from a link', async () => {
 
   routes['https://api.chub.ai/api/characters/anon/vex'] = () => json(chubNode({ name: 'Vex', topics: ['NSFW'] }));
   assert.equal((await importFromUrl(fakeFetch, 'https://chub.ai/characters/anon/vex')).adult, true);
+  // Only the tags count as adult, as in the search (not a racy picture flag).
+  routes['https://api.chub.ai/api/characters/anon/pic'] = () => json(chubNode({ nsfw_image: true }));
+  assert.equal((await importFromUrl(fakeFetch, 'https://chub.ai/characters/anon/pic')).adult, false);
+
+  // When Chub's API fails, the card file Chub keeps for each character is used instead.
+  const kept = cardPng({ spec: 'chara_card_v2', data: { name: 'Mo', description: 'A sailor.' } });
+  routes = {
+    'https://api.chub.ai/api/characters/anon/mo': () => json({ errors: 'oops' }, 500),
+    'https://avatars.charhub.io/avatars/anon/mo/chara_card_v2.png': () => new Response(kept, { headers: { 'content-type': 'image/png' } }),
+  };
+  c = await importFromUrl(fakeFetch, 'https://chub.ai/characters/anon/mo');
+  assert.deepEqual([c.name, c.source, !!c.picture], ['Mo', 'https://chub.ai/characters/anon/mo', true]);
+  // Both failing: the API's reason is given.
+  routes['https://avatars.charhub.io/avatars/anon/mo/chara_card_v2.png'] = () => new Response('nope', { status: 404 });
+  await assert.rejects(importFromUrl(fakeFetch, 'https://chub.ai/characters/anon/mo'), /Chub said no \(error 500\)/);
 
   // RisuRealm and direct links to card files.
   const png = cardPng({ spec: 'chara_card_v2', data: { name: 'Risa', description: 'A mage.', tags: ['magic'] } });

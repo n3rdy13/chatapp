@@ -554,8 +554,9 @@ export function buildApp(opts: {
       }
       return card;
     } catch (e) {
+      console.warn(`Card import failed for ${body.data.url}: ${(e as Error).message}`);
       if (e instanceof CardError) return reply.code(e.status).send({ error: e.message });
-      throw e;
+      return reply.code(502).send({ error: `Couldn't bring in that character: ${(e as Error).message}` });
     }
   });
 

@@ -25,6 +25,8 @@ export function CardSearchSheet({ onPick, onClose }: { onPick: (card: ImportedCa
   const [more, setMore] = useState(false);
   const [searching, setSearching] = useState(false);
   const [opening, setOpening] = useState<string | null>(null);
+  // Why a character couldn't be brought in, shown right under it.
+  const [failed, setFailed] = useState<{ url: string; error: string } | null>(null);
   const [link, setLink] = useState('');
   const [error, setError] = useState<string | null>(null);
   const asked = useRef(0);
@@ -55,14 +57,20 @@ export function CardSearchSheet({ onPick, onClose }: { onPick: (card: ImportedCa
   }, [sort, adultUnlocked, search]);
 
   const open = async (url: string) => {
+    if (opening) return;
     setOpening(url);
+    setFailed(null);
     setError(null);
     try {
-      onPick(await api.importCardUrl(url));
+      const card = await api.importCardUrl(url);
+      setOpening(null);
+      onPick(card);
     } catch (e) {
-      setError(errorText(e));
+      setOpening(null);
+      setFailed({ url, error: errorText(e) || "Couldn't bring in that character." });
+      // Make sure the message is seen, wherever it is in the list.
+      requestAnimationFrame(() => document.querySelector('.card-open-error')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
     }
-    setOpening(null);
   };
 
   return (
@@ -101,7 +109,13 @@ export function CardSearchSheet({ onPick, onClose }: { onPick: (card: ImportedCa
         <ul className="card-hits">
           {hits?.map((h) => (
             <li key={h.url}>
-              <button type="button" className="card-hit" disabled={!!opening} onClick={() => void open(h.url)}>
+              <button
+                type="button"
+                className={`card-hit${opening === h.url ? ' opening' : ''}`}
+                disabled={!!opening && opening !== h.url}
+                aria-busy={opening === h.url}
+                onClick={() => void open(h.url)}
+              >
                 {h.picture ? (
                   <img src={h.picture} alt="" loading="lazy" referrerPolicy="no-referrer" />
                 ) : (
@@ -121,8 +135,17 @@ export function CardSearchSheet({ onPick, onClose }: { onPick: (card: ImportedCa
                     {h.tags.length > 0 && ` · ${h.tags.slice(0, 4).join(', ')}`}
                   </span>
                 </span>
-                {opening === h.url && <span className="muted small">Opening…</span>}
               </button>
+              {opening === h.url && (
+                <p className="card-opening" role="status">
+                  Bringing in {h.name}… this can take a few seconds.
+                </p>
+              )}
+              {failed?.url === h.url && (
+                <p className="form-error card-open-error" role="alert">
+                  {failed.error}
+                </p>
+              )}
             </li>
           ))}
         </ul>
@@ -151,9 +174,14 @@ export function CardSearchSheet({ onPick, onClose }: { onPick: (card: ImportedCa
               }}
             />
             <button type="button" className="secondary" disabled={!link.trim() || !!opening} onClick={() => void open(link.trim())}>
-              {opening === link.trim() ? 'Opening…' : 'Open'}
+              {opening && opening === link.trim() ? 'Opening…' : 'Open'}
             </button>
           </div>
+          {failed && failed.url === link.trim() && !hits?.some((h) => h.url === failed.url) && (
+            <span className="form-error card-open-error" role="alert">
+              {failed.error}
+            </span>
+          )}
         </label>
         <p className="hint">
           Links from Chub, JannyAI (or JanitorAI), RisuRealm, or a link straight to a PNG or JSON card file. JannyAI sometimes
