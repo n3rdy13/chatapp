@@ -41,7 +41,7 @@ export function NotificationSettings() {
   }
 
   const blocked = Notification.permission === 'denied';
-  const prefs: PushPrefs = { together: status?.together ?? true, videos: status?.videos ?? true };
+  const prefs: PushPrefs = { together: status?.together ?? true, videos: status?.videos ?? true, stories: status?.stories ?? true };
   const setPref = (change: Partial<PushPrefs>) => run(async () => setStatus(await changePrefs({ ...prefs, ...change })));
 
   return (
@@ -77,6 +77,10 @@ export function NotificationSettings() {
               <span>Videos ready</span>
               <input type="checkbox" className="switch" checked={prefs.videos} disabled={busy} onChange={(e) => void setPref({ videos: e.target.checked })} />
             </label>
+            <label className="card-row toggle-row">
+              <span>Story chapters written</span>
+              <input type="checkbox" className="switch" checked={prefs.stories} disabled={busy} onChange={(e) => void setPref({ stories: e.target.checked })} />
+            </label>
             <button
               type="button"
               className="card-row link"
@@ -97,7 +101,7 @@ export function NotificationSettings() {
         {blocked
           ? "Notifications are blocked for this app. Allow them in your phone's Settings › Notifications, then come back here."
           : note ??
-            "Get a notification when the other person writes in a chat you play together, when the AI's reply is ready, or when a video is ready. Nothing is sent about the chat you're looking at. Adult chats never show their text on the lock screen."}
+            "Get a notification when the other person writes in a chat you play together, when the AI's reply is ready, when a video is ready, or when a story has finished writing chapters by itself. Nothing is sent about the chat you're looking at. Adult chats never show their text on the lock screen."}
       </p>
     </section>
   );

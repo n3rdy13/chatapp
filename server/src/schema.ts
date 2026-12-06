@@ -238,4 +238,17 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
   notify_videos    BOOLEAN NOT NULL DEFAULT true,
   created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Story writer mode: a chat whose AI writes a book with you. mode is 'chat' or 'story'.
+-- story holds the story's settings as JSON text (premise, outline, point of view...).
+ALTER TABLE chats ADD COLUMN IF NOT EXISTS mode TEXT NOT NULL DEFAULT 'chat';
+ALTER TABLE chats ADD COLUMN IF NOT EXISTS story TEXT;
+-- A story's cast: any number of characters (chats use character_id or a scenario instead).
+CREATE TABLE IF NOT EXISTS chat_characters (
+  chat_id       TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  character_id  TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+  position      INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (chat_id, character_id)
+);
+ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS notify_stories BOOLEAN NOT NULL DEFAULT true;
 `;

@@ -1718,3 +1718,208 @@ button.row:hover:not(:disabled) {
 .segments.wrap button {
   flex: 0 0 auto;
 }
+
+/* ---------- story writer mode: the book page ---------- */
+
+.book {
+  max-width: 680px;
+  margin: 0 auto;
+  padding: 20px 20px 24px;
+  font-family: var(--story-font);
+  font-size: 18px;
+  line-height: 1.7;
+  color: var(--ink);
+}
+.book p {
+  margin: 0;
+  text-indent: 1.4em;
+}
+/* No indent on the first paragraph of a part or after a heading, as in printed books. */
+.book .passage > p:first-child,
+.book .book-heading + p {
+  text-indent: 0;
+}
+.book-heading {
+  font-family: var(--story-font);
+  font-size: 22px;
+  font-weight: 600;
+  text-align: center;
+  margin: 1.6em 0 0.9em;
+  letter-spacing: 0.01em;
+}
+.passage {
+  border-radius: 8px;
+  margin: 0 -8px;
+  padding: 4px 8px;
+  transition: background 0.15s;
+}
+.passage + .passage {
+  margin-top: 0;
+}
+.passage.selected {
+  background: var(--accent-soft);
+}
+.passage.speaking {
+  background: color-mix(in srgb, var(--accent-soft) 60%, transparent);
+}
+.passage-actions {
+  margin: 4px 0 10px;
+  font-family: var(--ui-font);
+}
+.direction {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  margin: 10px 0 10px auto;
+  padding: 3px 10px;
+  border: 0;
+  border-right: 2px solid var(--accent);
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--ui-font);
+  font-size: 13px;
+  font-style: italic;
+  line-height: 1.4;
+  text-align: right;
+}
+.direction.is-button {
+  opacity: 0.75;
+}
+.direction:disabled {
+  color: var(--muted);
+}
+.book .edit-box {
+  font-family: var(--ui-font);
+  font-size: 16px;
+  margin: 8px 0;
+}
+.book-pictures {
+  margin: 12px 0;
+  font-family: var(--ui-font);
+}
+.book-start {
+  text-align: center;
+  padding: 24px 0 8px;
+  font-family: var(--ui-font);
+}
+.book-title {
+  font-family: var(--story-font);
+  font-size: 30px;
+  font-weight: 600;
+  margin: 0 0 12px;
+}
+.book-premise {
+  font-family: var(--story-font);
+  font-style: italic;
+  color: var(--muted);
+  margin: 0 auto 20px !important;
+  max-width: 34em;
+  text-indent: 0 !important;
+}
+.book-start-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 360px;
+  margin: 0 auto 12px;
+}
+.book-start-actions .secondary {
+  white-space: normal;
+}
+.book-cast {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding-top: 12px;
+  font-family: var(--ui-font);
+}
+.book-cast span {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+}
+.story-buttons {
+  max-width: 736px;
+  margin: 0 auto 8px;
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.story-buttons::-webkit-scrollbar {
+  display: none;
+}
+.pill:disabled {
+  opacity: 0.5;
+}
+.writing-bar .grow {
+  flex: 1;
+}
+.notice.as-button {
+  display: block;
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  text-align: left;
+  font: inherit;
+  font-size: 14px;
+}
+.story-cta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  margin-bottom: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+  color: var(--ink);
+  text-align: left;
+  font: inherit;
+}
+.story-cta-icon {
+  font-size: 26px;
+}
+.story-cta strong,
+.story-cta small {
+  display: block;
+}
+.story-cta small {
+  color: var(--muted);
+}
+.cast-pick {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.cast-pick label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px 6px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  cursor: pointer;
+}
+.cast-pick label.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.cast-pick input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+.cast-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}

@@ -27,6 +27,7 @@ import { defaultImageServices, type ImageProvider, type ImageService } from './i
 import { tryKeys } from './keys.js';
 import { registerBackups } from './backups.js';
 import { preview, registerPush, type PushSender } from './push.js';
+import { NEXT_CHAPTER, buildStoryPrompt, isButton, outlinePrompt, storyOf, storyOptionsSchema, storyPatchSchema } from './story.js';
 
 const characterBody = z.object({
   name: z.string().min(1),
@@ -493,6 +494,10 @@ export function buildApp(opts: {
     db.query(
       `SELECT c.*, ch.name AS character_name, s.name AS scenario_name, u.name AS owner_name,
          COALESCE(ch.portrait_id, (
+           SELECT c3.portrait_id FROM chat_characters cc JOIN characters c3 ON c3.id = cc.character_id
+           WHERE cc.chat_id = c.id AND c3.portrait_id IS NOT NULL AND ($1::boolean OR c3.adult = false)
+           ORDER BY cc.position LIMIT 1
+         ), (
            SELECT c2.portrait_id FROM scenario_characters sc JOIN characters c2 ON c2.id = sc.character_id
            WHERE sc.scenario_id = c.scenario_id AND c2.portrait_id IS NOT NULL AND ($1::boolean OR c2.adult = false)
            ORDER BY sc.position LIMIT 1
@@ -580,6 +585,7 @@ export function buildApp(opts: {
       rulebook: ctx.rulebook
         ? { id: ctx.rulebook.id, name: ctx.rulebook.name, player_dice: ctx.rulebook.player_dice, ai_dice: ctx.rulebook.ai_dice }
         : null,
+      ...(chat.mode === 'story' ? { story: storyOf(chat), writing: writing.get(chat.id) ?? null, write_error: takeWriteError(chat.id) } : {}),
     };
   });
 
@@ -604,6 +610,16 @@ export function buildApp(opts: {
       }
     } else if (chat.character_id) {
       cast = await db.query<any>('SELECT * FROM characters WHERE id = $1', [chat.character_id]);
+    }
+    // A story's own cast, added to its scenario's (if any).
+    if (chat.mode === 'story') {
+      const own = await db.query<any>(
+        'SELECT c.* FROM chat_characters cc JOIN characters c ON c.id = cc.character_id WHERE cc.chat_id = $1 ORDER BY cc.position',
+        [chat.id],
+      );
+      cast = [...cast, ...own.filter((c) => !cast.some((x) => x.id === c.id))];
+      // A story's scenario sets the scene; its rulebook and dice are for playing, not writing.
+      rulebook = null;
     }
     if (cast.length) {
       const links = await db.query<any>('SELECT lorebook_id FROM character_lorebooks WHERE character_id = ANY($1)', [cast.map((c) => c.id)]);
@@ -744,112 +760,340 @@ export function buildApp(opts: {
     return chat.together ? sorted : sorted.slice(0, 1);
   }
 
-  async function replyTo(req: any, reply: any, chat: any, leafId: string, stream: boolean) {
+  // Writes the AI's next message after `leafId` (a chat reply, or the next part of a story) and
+  // saves it. onPiece gets the words as they arrive. Throws if every model fails.
+  async function generate(
+    chat: any,
+    leafId: string,
+    user: { id: string; name: string },
+    sender: string | undefined,
+    onPiece?: (piece: string) => void,
+  ) {
     const ctx = await chatContext(chat);
     const players = await playersOf(chat);
     const memories = (
       await db.query<{ fact: string }>('SELECT fact FROM memories WHERE chat_id = $1 ORDER BY pinned DESC, created_at', [chat.id])
     ).map((r) => r.fact);
     const path = await pathTo(db, leafId);
+    const story = chat.mode === 'story';
 
     // Lore notes whose trigger words appear in the recent messages.
     const entries = ctx.books.length
       ? (await db.query<any>('SELECT * FROM lore_entries WHERE lorebook_id = ANY($1)', [ctx.books.map((b) => b.id)])).map(entryFromRow)
       : [];
     const lore = chooseLore(ctx.books, entries, path.map((m) => m.content));
-    const dice = ctx.rulebook?.ai_dice ? rollAiDice() : null;
+    const dice = !story && ctx.rulebook?.ai_dice ? rollAiDice() : null;
+    const own = [await settings.option('system_prompt'), chat.adult ? await settings.option('system_prompt_adult') : '']
+      .map((t) => t.trim())
+      .filter(Boolean)
+      .join('\n\n');
+    const authorNames = Object.fromEntries(players.map((p) => [p.id, p.name]));
 
-    const messages = buildPrompt({
-      cast: ctx.cast,
-      scenario: ctx.scenario,
-      lore: lore.map((l) => ({ title: l.entry.title, content: l.entry.content })),
-      rulebook: ctx.rulebook,
-      aiDice: dice,
-      memories,
-      path,
-      playerName: req.user.name,
-      players: players.map((p) => p.name),
-      authorNames: Object.fromEntries(players.map((p) => [p.id, p.name])),
-      instructions: {
-        own: [await settings.option('system_prompt'), chat.adult ? await settings.option('system_prompt_adult') : '']
-          .map((t) => t.trim())
-          .filter(Boolean)
-          .join('\n\n'),
-        replaceBuiltIn: (await settings.option('system_prompt_replace')) === '1',
-        chat: chat.system_prompt ?? '',
-      },
-    });
-    // Adult chats always use the adult list; normal chats put their own model (if any) first.
-    let models: string[];
-    if (chat.adult) {
-      models = (await settings.models('adult')).list;
-    } else {
-      const normal = (await settings.models('normal')).list;
-      models = chat.model ? [chat.model, ...normal.filter((m) => m !== chat.model)] : normal;
-    }
+    const messages = story
+      ? buildStoryPrompt({
+          title: chat.title,
+          options: storyOf(chat),
+          cast: ctx.cast,
+          scenario: ctx.scenario,
+          lore: lore.map((l) => ({ title: l.entry.title, content: l.entry.content })),
+          memories,
+          path,
+          authors: players.map((p) => p.name),
+          authorNames,
+          // Your Settings instructions are added, never replace the story writer's own.
+          instructions: { own, chat: chat.system_prompt ?? '' },
+        })
+      : buildPrompt({
+          cast: ctx.cast,
+          scenario: ctx.scenario,
+          lore: lore.map((l) => ({ title: l.entry.title, content: l.entry.content })),
+          rulebook: ctx.rulebook,
+          aiDice: dice,
+          memories,
+          path,
+          playerName: user.name,
+          players: players.map((p) => p.name),
+          authorNames,
+          instructions: {
+            own,
+            replaceBuiltIn: (await settings.option('system_prompt_replace')) === '1',
+            chat: chat.system_prompt ?? '',
+          },
+        });
     const result: FallbackResult = { usedBackup: false, failures: [] };
     const pieces = completeWithFallback(
       completer,
-      { models, messages, apiKey: (await settings.key('openrouter')).value, firstTokenMs },
+      { models: await modelsFor(chat), messages, apiKey: (await settings.key('openrouter')).value, firstTokenMs },
       result,
     );
-    const save = () =>
-      addMessage(db, {
-        chatId: chat.id,
-        parentId: leafId,
-        role: 'assistant',
-        content: text,
-        model: result.model,
-        usedBackup: result.usedBackup,
-        rolls: dice ? { ai: dice } : undefined,
-        loreUsed: lore.length ? lore.map((l) => ({ title: l.entry.title, reason: l.reason })) : undefined,
-      });
 
     let text = '';
-    // The other player sees the reply being written, a few times a second.
-    const sender = clientOf(req);
+    // Everyone else looking at it sees the words being written, a few times a second.
     hub.emit(chat.id, { type: 'changed' }, sender);
     let lastShown = 0;
-    const showLive = (force = false) => {
-      if (!force && Date.now() - lastShown < 250) return;
+    const showLive = () => {
+      if (Date.now() - lastShown < 250) return;
       lastShown = Date.now();
       hub.emit(chat.id, { type: 'streaming', parentId: leafId, text }, sender);
     };
     const finished = () => hub.emit(chat.id, { type: 'changed' }, sender);
+    try {
+      for await (const piece of pieces) {
+        text += piece;
+        onPiece?.(piece);
+        showLive();
+      }
+    } catch (e) {
+      finished();
+      throw e;
+    }
+    const saved = await addMessage(db, {
+      chatId: chat.id,
+      parentId: leafId,
+      role: 'assistant',
+      content: text,
+      model: result.model,
+      usedBackup: result.usedBackup,
+      rolls: dice ? { ai: dice } : undefined,
+      loreUsed: lore.length ? lore.map((l) => ({ title: l.entry.title, reason: l.reason })) : undefined,
+    });
     // In a chat played together, whoever isn't looking hears that the story moved on.
-    const announce = () => notifyPlayers(chat, players, null, chat.title, text);
+    notifyPlayers(chat, players, null, chat.title, text);
+    finished();
+    return saved;
+  }
+
+  // Adult chats always use the adult list; normal chats put their own model (if any) first.
+  async function modelsFor(chat: any): Promise<string[]> {
+    if (chat.adult) return (await settings.models('adult')).list;
+    const normal = (await settings.models('normal')).list;
+    return chat.model ? [chat.model, ...normal.filter((m) => m !== chat.model)] : normal;
+  }
+
+  // Generates the reply to `leafId` and either streams it (SSE) or returns JSON.
+  async function replyTo(req: any, reply: any, chat: any, leafId: string, stream: boolean) {
+    const user = { id: req.user.id, name: req.user.name };
+    const sender = clientOf(req);
     if (stream) {
       reply.raw.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
       try {
-        for await (const piece of pieces) {
-          text += piece;
-          reply.raw.write(`data: ${JSON.stringify({ delta: piece })}\n\n`);
-          showLive();
-        }
-        const saved = await save();
-        announce();
+        const saved = await generate(chat, leafId, user, sender, (piece) => reply.raw.write(`data: ${JSON.stringify({ delta: piece })}\n\n`));
         reply.raw.write(`data: ${JSON.stringify({ done: true, message: saved })}\n\n`);
       } catch (e: any) {
         reply.raw.write(`data: ${JSON.stringify({ error: e.message })}\n\n`);
       }
-      finished();
       reply.raw.end();
       return reply;
     }
     try {
-      for await (const piece of pieces) {
-        text += piece;
-        showLive();
-      }
+      return reply.code(201).send(await generate(chat, leafId, user, sender));
     } catch (e: any) {
-      finished();
       return reply.code(502).send({ error: e.message });
     }
-    const saved = await save();
-    announce();
-    finished();
-    return reply.code(201).send(saved);
   }
+
+  // ---- stories ----
+  // "Write chapters by itself": runs here on the server, so it carries on with the phone locked.
+  const writing = new Map<string, { done: number; total: number; stop: boolean; by: string }>();
+  const writeErrors = new Map<string, string>();
+  const takeWriteError = (chatId: string) => {
+    const e = writeErrors.get(chatId);
+    writeErrors.delete(chatId);
+    return e ?? null;
+  };
+
+  async function writeChapters(chatId: string, user: { id: string; name: string }, total: number) {
+    const job = { done: 0, total, stop: false, by: user.name };
+    writing.set(chatId, job);
+    let last = '';
+    try {
+      while (job.done < job.total && !job.stop) {
+        const ok = await locks.run(chatId, async () => {
+          const chat = (await db.query<any>('SELECT * FROM chats WHERE id = $1', [chatId]))[0];
+          if (!chat) return false;
+          // A direction still waiting for its passage is answered first; otherwise the next chapter.
+          const leaf = chat.active_leaf && (await db.query<any>('SELECT id, role FROM messages WHERE id = $1', [chat.active_leaf]))[0];
+          const ask =
+            leaf?.role === 'user'
+              ? leaf
+              : await addMessage(db, { chatId, parentId: chat.active_leaf ?? null, role: 'user', authorId: user.id, content: NEXT_CHAPTER });
+          last = (await generate(chat, ask.id, user, undefined)).content;
+          return true;
+        });
+        if (!ok) break;
+        job.done++;
+        hub.emit(chatId, { type: 'changed' });
+      }
+    } catch (e: any) {
+      writeErrors.set(chatId, `Stopped after ${job.done} of ${job.total}: ${e.message}`);
+    } finally {
+      writing.delete(chatId);
+      hub.emit(chatId, { type: 'changed' });
+    }
+    // Tell whoever isn't looking that it's done.
+    const chat = (await db.query<any>('SELECT * FROM chats WHERE id = $1', [chatId]))[0];
+    if (!chat || !job.done) return;
+    const here = hub.present(chatId);
+    const to = (await playersOf(chat)).map((p) => p.id).filter((id) => !here.has(id));
+    void push.notify(to, 'stories', {
+      title: chat.title,
+      body: chat.adult || !last ? `${job.done} new ${job.done === 1 ? 'chapter is' : 'chapters are'} ready.` : `${job.done === 1 ? 'A new chapter is' : `${job.done} new chapters are`} ready: ${preview(last.replace(/^#+\s*/, ''), 100)}`,
+      url: `#/chats/${chatId}`,
+      tag: `story-${chatId}`,
+    });
+  }
+
+  app.post('/stories', { preHandler: auth }, async (req, reply) => {
+    const body = z
+      .object({
+        title: z.string().trim().min(1).max(200),
+        characterIds: z.array(z.string()).max(20).default([]),
+        scenarioId: z.string().optional(),
+        adult: z.boolean().default(false),
+        model: z.string().optional(),
+        story: storyOptionsSchema.default(storyOptionsSchema.parse({})),
+      })
+      .safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    const unlocked = isUnlocked(req);
+    if (body.data.adult && !unlocked) return reply.code(403).send({ error: 'Turn on Adult mode first.' });
+    let adult = body.data.adult;
+    let scenarioId: string | null = null;
+    if (body.data.scenarioId) {
+      const sc = await library.visible('scenarios', body.data.scenarioId, req);
+      if (!sc) return reply.code(404).send({ error: 'scenario not found' });
+      scenarioId = sc.id;
+      adult ||= !!sc.adult;
+    }
+    const ids = [...new Set(body.data.characterIds)];
+    const chars = ids.length ? await db.query<any>('SELECT id, adult FROM characters WHERE id = ANY($1)', [ids]) : [];
+    if (chars.length !== ids.length || chars.some((c) => c.adult && !unlocked)) return reply.code(404).send({ error: 'character not found' });
+    adult ||= chars.some((c) => c.adult);
+    if (adult && !(await adultReady())) return reply.code(409).send({ error: NO_ADULT_MODEL });
+    const chatId = newId();
+    await db.transaction(async (q) => {
+      await q(
+        `INSERT INTO chats (id, created_by, character_id, scenario_id, title, model, adult, mode, story)
+         VALUES ($1,$2,NULL,$3,$4,$5,$6,'story',$7)`,
+        [chatId, req.user!.id, scenarioId, body.data.title, body.data.model ?? null, adult, JSON.stringify(body.data.story)],
+      );
+      for (const [i, id] of ids.entries()) {
+        await q('INSERT INTO chat_characters (chat_id, character_id, position) VALUES ($1,$2,$3)', [chatId, id, i]);
+      }
+    });
+    return reply.code(201).send((await db.query('SELECT * FROM chats WHERE id = $1', [chatId]))[0]);
+  });
+
+  async function storyFor(req: FastifyRequest, reply: FastifyReply) {
+    const chat = await chatFor(req, reply, (req.params as any).id);
+    if (!chat) return null;
+    if (chat.mode !== 'story') {
+      reply.code(400).send({ error: 'This is a chat, not a story.' });
+      return null;
+    }
+    return chat;
+  }
+
+  // Change a story's title, cast and settings (premise, outline, point of view...).
+  app.put('/chats/:id/story', { preHandler: auth }, async (req, reply) => {
+    const body = z
+      .object({
+        title: z.string().trim().min(1).max(200).optional(),
+        characterIds: z.array(z.string()).max(20).optional(),
+        story: storyPatchSchema.optional(),
+      })
+      .safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    const chat = await storyFor(req, reply);
+    if (!chat) return reply;
+    const story = { ...storyOf(chat), ...(body.data.story ?? {}) };
+    let adult = chat.adult;
+    if (body.data.characterIds) {
+      const ids = [...new Set(body.data.characterIds)];
+      const chars = ids.length ? await db.query<any>('SELECT id, adult FROM characters WHERE id = ANY($1)', [ids]) : [];
+      if (chars.length !== ids.length || chars.some((c) => c.adult && !isUnlocked(req))) return reply.code(404).send({ error: 'character not found' });
+      // Adult characters make the story adult (and once adult, it stays adult).
+      if (chars.some((c) => c.adult) && !adult) {
+        if (!(await adultReady())) return reply.code(409).send({ error: NO_ADULT_MODEL });
+        adult = true;
+      }
+      await db.transaction(async (q) => {
+        await q('DELETE FROM chat_characters WHERE chat_id = $1', [chat.id]);
+        for (const [i, id] of ids.entries()) {
+          await q('INSERT INTO chat_characters (chat_id, character_id, position) VALUES ($1,$2,$3)', [chat.id, id, i]);
+        }
+      });
+    }
+    const rows = await db.query<any>('UPDATE chats SET title = $2, story = $3, adult = $4, updated_at = now() WHERE id = $1 RETURNING *', [
+      chat.id,
+      body.data.title ?? chat.title,
+      JSON.stringify(story),
+      adult,
+    ]);
+    return { chat: rows[0], story };
+  });
+
+  // "Plan the story": writes an outline from the premise and cast (and the story so far), saves it.
+  app.post('/chats/:id/outline', { preHandler: auth }, async (req, reply) => {
+    const body = z.object({ chapters: z.number().int().min(1).max(50).optional() }).safeParse(req.body ?? {});
+    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    const chat = await storyFor(req, reply);
+    if (!chat) return reply;
+    if (chat.adult && !(await adultReady())) return reply.code(409).send({ error: NO_ADULT_MODEL });
+    const ctx = await chatContext(chat);
+    const options = { ...storyOf(chat), ...(body.data.chapters ? { chapters: body.data.chapters } : {}) };
+    const path = await pathTo(db, chat.active_leaf);
+    const own = [await settings.option('system_prompt'), chat.adult ? await settings.option('system_prompt_adult') : '', chat.system_prompt ?? '']
+      .map((t) => t.trim())
+      .filter(Boolean)
+      .join('\n\n');
+    const messages = outlinePrompt({
+      title: chat.title,
+      options,
+      cast: ctx.cast,
+      scenario: ctx.scenario,
+      storySoFar: path.filter((m) => m.role === 'assistant').map((m) => m.content).join('\n\n'),
+      own,
+    });
+    let text = '';
+    try {
+      for await (const piece of completeWithFallback(
+        completer,
+        { models: await modelsFor(chat), messages, apiKey: (await settings.key('openrouter')).value, firstTokenMs },
+        { usedBackup: false, failures: [] },
+      )) {
+        text += piece;
+      }
+    } catch (e: any) {
+      return reply.code(502).send({ error: `Couldn't plan the story: ${e.message}` });
+    }
+    const outline = text.replace(/^```\w*|```$/g, '').trim().slice(0, 30000);
+    if (!outline) return reply.code(502).send({ error: "Couldn't plan the story. Try again." });
+    const story = { ...options, outline };
+    const rows = await db.query<any>('UPDATE chats SET story = $2, updated_at = now() WHERE id = $1 RETURNING *', [chat.id, JSON.stringify(story)]);
+    return { chat: rows[0], story };
+  });
+
+  app.post('/chats/:id/write', { preHandler: auth }, async (req, reply) => {
+    const body = z.object({ chapters: z.number().int().min(1).max(20) }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    const chat = await storyFor(req, reply);
+    if (!chat) return reply;
+    if (chat.adult && !(await adultReady())) return reply.code(409).send({ error: NO_ADULT_MODEL });
+    if (writing.has(chat.id)) return reply.code(409).send({ error: 'This story is already being written.' });
+    writeErrors.delete(chat.id);
+    void writeChapters(chat.id, { id: req.user!.id, name: req.user!.name }, body.data.chapters);
+    return reply.code(202).send({ writing: writing.get(chat.id) });
+  });
+
+  app.post('/chats/:id/write/stop', { preHandler: auth }, async (req, reply) => {
+    const chat = await storyFor(req, reply);
+    if (!chat) return reply;
+    const job = writing.get(chat.id);
+    // Stops after the chapter being written now.
+    if (job) job.stop = true;
+    return { writing: job ?? null };
+  });
 
   // Send a message. parentId lets you continue from an earlier message (that starts a new branch).
   app.post('/chats/:id/messages', { preHandler: auth }, async (req, reply) => {
@@ -875,7 +1119,7 @@ export function buildApp(opts: {
       if (!p || p.chat_id !== chat.id) return reply.code(404).send({ error: 'parent not in chat' });
     }
     // "/roll 1d20+3 …": the server rolls and writes the result into your message.
-    const rolled = applyRollCommand(body.data.content);
+    const rolled = chat.mode === 'story' ? null : applyRollCommand(body.data.content);
     if (rolled && 'error' in rolled) return reply.code(400).send({ error: rolled.error });
     const userMsg = await addMessage(db, {
       chatId: chat.id,
@@ -885,7 +1129,9 @@ export function buildApp(opts: {
       content: rolled ? rolled.content : body.data.content,
       rolls: rolled ? { player: rolled.roll } : undefined,
     });
-    if (chat.together) notifyPlayers(chat, await playersOf(chat), req.user!.id, `${req.user!.name} · ${chat.title}`, userMsg.content);
+    if (chat.together && !isButton(userMsg.content)) {
+      notifyPlayers(chat, await playersOf(chat), req.user!.id, `${req.user!.name} · ${chat.title}`, userMsg.content);
+    }
     if (!body.data.reply) return reply.code(201).send(userMsg);
     return replyTo(req, reply, chat, userMsg.id, body.data.stream);
     });

@@ -9,6 +9,7 @@ import type { Settings } from './settings.js';
 import { isKeyProblem, tryKeys, type NamedKey } from './keys.js';
 import { isUnlocked } from './library.js';
 import { pathTo } from './tree.js';
+import { storyOf } from './story.js';
 import {
   BASE_NEGATIVE,
   IMAGE_PROVIDERS,
@@ -291,30 +292,39 @@ export function registerPictures(
     const leaf = messageId ?? chat.active_leaf;
     const path = await pathTo(db, leaf);
     if (messageId && !path.length) throw new PictureError('message not found', 404);
-    const recent = path.filter((m) => m.role !== 'system').slice(-6);
+    const story = chat.mode === 'story';
+    // In a story, your directions aren't part of what happens; the passages are.
+    const recent = path.filter((m) => m.role !== 'system' && !(story && m.role === 'user')).slice(story ? -3 : -6);
     const users = await db.query<any>('SELECT id, name, appearance FROM users ORDER BY created_at');
     const names = new Map(users.map((u: any) => [u.id, u.name]));
     const speaker = (m: any) =>
-      m.role === 'user'
+      story
+        ? 'Story'
+        : m.role === 'user'
         ? (names.get(m.author_id) ?? req.user!.name)
         : ctx.cast.length === 1 && !ctx.scenario
           ? ctx.cast[0].name
           : 'Narrator';
     // The players: whoever is playing this chat (both of you when it's played together).
-    const players = users.filter((u: any) => (chat.together ? true : u.id === (chat.created_by ?? req.user!.id)));
+    // (A story's authors aren't in it.)
+    const players = story ? [] : users.filter((u: any) => (chat.together ? true : u.id === (chat.created_by ?? req.user!.id)));
     const parts: string[] = [];
     if (ctx.cast.length) parts.push(`## Characters\n${ctx.cast.map((c: any) => `### ${c.name}\n${appearanceOf(c)}`).join('\n\n')}`);
-    parts.push(
+    if (players.length) parts.push(
       `## The player${players.length > 1 ? 's' : ''}\n${players
         .map((u: any) => `### ${u.name}\n${u.appearance?.trim() ? `Appearance: ${clip(u.appearance, 600)}` : 'Appearance: not described (if shown, keep them generic, or show only hands and arms)'}`)
         .join('\n\n')}`,
     );
-    const setting = ctx.scenario?.premise || (ctx.cast.length === 1 ? ctx.cast[0].scenario : '');
+    const setting = (story ? storyOf(chat).premise : '') || ctx.scenario?.premise || (ctx.cast.length === 1 ? ctx.cast[0].scenario : '');
     if (setting?.trim()) parts.push(`## Setting\n${clip(setting, 800)}`);
-    parts.push(`## The story so far (most recent last)\n${recent.map((m) => `${speaker(m)}: ${clip(m.content, 1200)}`).join('\n\n')}`);
+    parts.push(`## The story so far (most recent last)\n${recent.map((m) => `${speaker(m)}: ${story ? `…${clip(m.content.slice(-3000), 3000)}` : clip(m.content, 1200)}`).join('\n\n')}`);
     const who = players.map((u: any) => u.name).join(' and ');
     parts.push(
-      framing === 'pov'
+      story
+        ? `${kind === 'picture' ? 'Show the single moment at the very end of the last passage as one picture.' : 'Show the moment at the very end of the last passage as one short video shot.'}${
+            framing === 'pov' ? " The camera is the eyes of the story's main character." : ''
+          }`
+        : framing === 'pov'
         ? `The camera is the eyes of ${req.user!.name} (a player). Show the moment at the very end of the last message from there.`
         : `${who} ${players.length > 1 ? 'are the players' : 'is the player'}: show them only if the moment includes them. ${
             kind === 'picture' ? 'Show the single moment at the very end of the last message as one picture.' : 'Show the moment at the very end of the last message as one short video shot.'

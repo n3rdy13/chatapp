@@ -7,6 +7,7 @@ const sections: LibrarySection[] = ['characters', 'scenarios', 'lorebooks', 'rul
 export type Route =
   | { name: 'chats' }
   | { name: 'chat'; id: string }
+  | { name: 'story'; id: string }
   | { name: 'library'; section: LibrarySection }
   | { name: 'settings' }
   | { name: 'assistant' }
@@ -15,6 +16,7 @@ export type Route =
 function parse(hash: string): Route {
   const parts = hash.replace(/^#\/?/, '').split('/').filter(Boolean);
   if (parts[0] === 'chats' && parts[1]) return { name: 'chat', id: decodeURIComponent(parts[1]) };
+  if (parts[0] === 'stories' && parts[1]) return { name: 'story', id: decodeURIComponent(parts[1]) };
   // #/characters is the old address of the Library tab.
   if (parts[0] === 'characters') return { name: 'library', section: 'characters' };
   if (parts[0] === 'library') {

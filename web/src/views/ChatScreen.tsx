@@ -94,6 +94,11 @@ export function ChatScreen({ id }: { id: string }) {
       try {
         const detail = await api.chatDetail(id);
         if (!live) return;
+        // A story (e.g. opened from a notification) has its own screen.
+        if (detail.chat.mode === 'story') {
+          location.replace(`#/stories/${id}`);
+          return;
+        }
         setChat(detail.chat);
         setMessages(detail.messages);
         setCast(detail.cast);
@@ -965,7 +970,7 @@ function ChatOptionsSheet({
 }
 
 // Editing a message in place. Your own messages can also be sent again for a new reply.
-function EditBox({
+export function EditBox({
   initial,
   isUser,
   busy,
@@ -1032,7 +1037,7 @@ function EditBox({
 }
 
 // Select any words in a message, then Speak or Copy them.
-function SelectionBar({ voiceId }: { voiceId: string | null }) {
+export function SelectionBar({ voiceId }: { voiceId: string | null }) {
   const [text, setText] = useState('');
   useEffect(() => {
     const onChange = () => {
@@ -1065,7 +1070,7 @@ function SelectionBar({ voiceId }: { voiceId: string | null }) {
 }
 
 // Facts the story should remember. Pinned ones go first in the prompt.
-function MemorySheet({ chat, onChatChange, onClose }: { chat: Chat; onChatChange: (c: Chat) => void; onClose: () => void }) {
+export function MemorySheet({ chat, onChatChange, onClose }: { chat: Chat; onChatChange: (c: Chat) => void; onClose: () => void }) {
   const chatId = chat.id;
   const [items, setItems] = useState<Memory[] | null>(null);
   const [draft, setDraft] = useState('');
@@ -1318,7 +1323,7 @@ function Stepper({
 }
 
 // Make a picture of a moment: the description is written for you, and you can change it.
-function PictureSheet({
+export function PictureSheet({
   chatId,
   message,
   autoOn,

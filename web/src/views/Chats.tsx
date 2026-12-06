@@ -5,6 +5,7 @@ import { useApp } from '../state';
 import type { Chat, Scenario, StoryCharacter } from '../types';
 import { AdultBadge, Empty, ErrorBanner, Header, IconButton, Sheet } from '../ui';
 import { Avatar } from '../pictures';
+import { NewStorySheet } from './StoryScreen';
 
 export function timeAgo(iso?: string) {
   if (!iso) return '';
@@ -21,6 +22,7 @@ export function Chats() {
   const [chats, setChats] = useState<Chat[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
+  const [newStory, setNewStory] = useState(false);
   const [editing, setEditing] = useState(false);
 
   // Your own chats can be deleted; a together chat someone else started can be left.
@@ -68,20 +70,21 @@ export function Chats() {
       <main className="page">
         <ErrorBanner error={error} onClose={() => setError(null)} />
         {chats && chats.length === 0 && (
-          <Empty title="No chats yet">Tap + to pick a character or scenario and start one.</Empty>
+          <Empty title="No chats yet">Tap + to pick a character or scenario and start one, or to write a story with the AI.</Empty>
         )}
         <ul className="list">
           {chats?.map((chat) => (
             <li key={chat.id} className={editing ? 'row-with-action' : undefined}>
-              <a className="row" href={`#/chats/${chat.id}`}>
+              <a className="row" href={chat.mode === 'story' ? `#/stories/${chat.id}` : `#/chats/${chat.id}`}>
                 <Avatar id={chat.portrait_id} name={chat.character_name ?? chat.scenario_name ?? chat.title} size={44} />
                 <div className="row-main">
                   <div className="row-title">
                     {chat.title} {chat.adult && <AdultBadge />} {chat.together && <span className="badge-together">Together</span>}
                   </div>
-                  {(chat.character_name || chat.scenario_name || chat.together) && (
+                  {(chat.character_name || chat.scenario_name || chat.together || chat.mode === 'story') && (
                     <div className="row-sub">
                       {[
+                        chat.mode === 'story' ? '📖 Story' : null,
                         chat.character_name ?? (chat.scenario_name ? `Scenario · ${chat.scenario_name}` : null),
                         chat.together && chat.created_by !== me?.id ? `shared by ${chat.owner_name}` : null,
                       ]
@@ -106,12 +109,21 @@ export function Chats() {
           ))}
         </ul>
       </main>
-      {picking && <CharacterPicker onClose={() => setPicking(false)} />}
+      {picking && (
+        <CharacterPicker
+          onClose={() => setPicking(false)}
+          onStory={() => {
+            setPicking(false);
+            setNewStory(true);
+          }}
+        />
+      )}
+      {newStory && <NewStorySheet onClose={() => setNewStory(false)} />}
     </>
   );
 }
 
-function CharacterPicker({ onClose }: { onClose: () => void }) {
+function CharacterPicker({ onClose, onStory }: { onClose: () => void; onStory: () => void }) {
   const [tab, setTab] = useState<'characters' | 'scenarios'>('characters');
   const [characters, setCharacters] = useState<StoryCharacter[] | null>(null);
   const [scenarios, setScenarios] = useState<Scenario[] | null>(null);
@@ -140,6 +152,13 @@ function CharacterPicker({ onClose }: { onClose: () => void }) {
 
   return (
     <Sheet title="New chat" onClose={onClose}>
+      <button type="button" className="story-cta" onClick={onStory}>
+        <span className="story-cta-icon" aria-hidden="true">📖</span>
+        <span>
+          <strong>Write a story instead</strong>
+          <small>The AI writes a book with you, chapter by chapter</small>
+        </span>
+      </button>
       <div className="segments in-sheet" role="tablist">
         <button type="button" role="tab" aria-selected={tab === 'characters'} className={tab === 'characters' ? 'current' : ''} onClick={() => setTab('characters')}>
           Characters

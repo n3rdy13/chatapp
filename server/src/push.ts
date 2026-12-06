@@ -1,6 +1,7 @@
 // Notifications on your phone (web push), for when the app isn't open:
 //  - in a chat you play together, when the other person writes or the AI's reply is ready
 //  - when a video you asked for is ready
+//  - when the chapters you asked a story to write by itself are done
 // Nothing is sent about a chat you're looking at right now. Adult chats never show their
 // text on the lock screen.
 //
@@ -13,7 +14,8 @@ import { z } from 'zod';
 import type { Db } from './db.js';
 import { newId } from './db.js';
 
-export type PushKind = 'together' | 'videos';
+export type PushKind = 'together' | 'videos' | 'stories';
+const COLUMN: Record<PushKind, string> = { together: 'notify_together', videos: 'notify_videos', stories: 'notify_stories' };
 
 export interface PushMessage {
   title: string;
@@ -51,6 +53,7 @@ const subscriptionBody = z.object({
   }),
   together: z.boolean().default(true),
   videos: z.boolean().default(true),
+  stories: z.boolean().default(true),
 });
 
 export function registerPush(app: FastifyInstance, db: Db, auth: preHandlerHookHandler, opts: { sender?: PushSender }) {
@@ -99,8 +102,7 @@ export function registerPush(app: FastifyInstance, db: Db, auth: preHandlerHookH
   async function notify(userIds: string[], kind: PushKind, message: PushMessage) {
     if (!userIds.length) return;
     try {
-      const column = kind === 'together' ? 'notify_together' : 'notify_videos';
-      const rows = await db.query<any>(`SELECT * FROM push_subscriptions WHERE user_id = ANY($1) AND ${column}`, [userIds]);
+      const rows = await db.query<any>(`SELECT * FROM push_subscriptions WHERE user_id = ANY($1) AND ${COLUMN[kind]}`, [userIds]);
       await deliver(rows, message);
     } catch (e) {
       console.error('notify failed', e);
@@ -113,23 +115,23 @@ export function registerPush(app: FastifyInstance, db: Db, auth: preHandlerHookH
   app.post('/push/status', { preHandler: auth }, async (req) => {
     const endpoint = z.object({ endpoint: z.string() }).safeParse(req.body).data?.endpoint ?? '';
     const row = (await db.query<any>('SELECT * FROM push_subscriptions WHERE endpoint = $1 AND user_id = $2', [endpoint, req.user!.id]))[0];
-    return row ? { on: true, together: row.notify_together, videos: row.notify_videos } : { on: false };
+    return row ? { on: true, together: row.notify_together, videos: row.notify_videos, stories: row.notify_stories } : { on: false };
   });
 
   // Turn notifications on for this phone, or change which ones it gets.
   app.put('/push/subscription', { preHandler: auth }, async (req, reply) => {
     const body = subscriptionBody.safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: 'invalid subscription' });
-    const { subscription: s, together, videos } = body.data;
+    const { subscription: s, together, videos, stories } = body.data;
     await rememberSite(req.headers.host);
     await db.query(
-      `INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, notify_together, notify_videos)
-       VALUES ($1,$2,$3,$4,$5,$6,$7)
+      `INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, notify_together, notify_videos, notify_stories)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
        ON CONFLICT (endpoint) DO UPDATE SET user_id = EXCLUDED.user_id, p256dh = EXCLUDED.p256dh, auth = EXCLUDED.auth,
-         notify_together = EXCLUDED.notify_together, notify_videos = EXCLUDED.notify_videos`,
-      [newId(), req.user!.id, s.endpoint, s.keys.p256dh, s.keys.auth, together, videos],
+         notify_together = EXCLUDED.notify_together, notify_videos = EXCLUDED.notify_videos, notify_stories = EXCLUDED.notify_stories`,
+      [newId(), req.user!.id, s.endpoint, s.keys.p256dh, s.keys.auth, together, videos, stories],
     );
-    return { on: true, together, videos };
+    return { on: true, together, videos, stories };
   });
 
   app.delete('/push/subscription', { preHandler: auth }, async (req, reply) => {

@@ -20,6 +20,7 @@ import type {
   RulebookDraft,
   Scenario,
   ScenarioDraft,
+  StoryOptions,
   Me,
   AppSettings,
   Memory,
@@ -124,6 +125,15 @@ class Api {
   createChat = (characterId: string, together = false) => this.json<Chat>('POST', '/chats', { characterId, together });
   startScenario = (scenarioId: string, together = false) => this.json<Chat>('POST', '/chats', { scenarioId, together });
   users = () => this.json<{ id: string; name: string }[]>('GET', '/users');
+
+  // ---- stories (story writer mode) ----
+  createStory = (d: { title: string; characterIds: string[]; scenarioId?: string; adult?: boolean; story: Partial<StoryOptions> }) =>
+    this.json<Chat>('POST', '/stories', d);
+  updateStory = (chatId: string, d: { title?: string; characterIds?: string[]; story?: Partial<StoryOptions> }) =>
+    this.json<{ chat: Chat; story: StoryOptions }>('PUT', `/chats/${chatId}/story`, d);
+  planStory = (chatId: string, chapters?: number) => this.json<{ chat: Chat; story: StoryOptions }>('POST', `/chats/${chatId}/outline`, { chapters });
+  writeChapters = (chatId: string, chapters: number) => this.json<{ writing: ChatDetail['writing'] }>('POST', `/chats/${chatId}/write`, { chapters });
+  stopWriting = (chatId: string) => this.json<{ writing: ChatDetail['writing'] }>('POST', `/chats/${chatId}/write/stop`);
   setTogether = (chatId: string, on: boolean) => this.json<Chat>('PUT', `/chats/${chatId}/together`, { on });
   deleteChat = (chatId: string) => this.json<void>('DELETE', `/chats/${chatId}`);
   // Adds your message without asking the AI to reply yet.
@@ -133,9 +143,10 @@ class Api {
 
   // ---- notifications ----
   pushKey = () => this.json<{ publicKey: string }>('GET', '/push/key');
-  pushStatus = (endpoint: string) => this.json<{ on: boolean; together?: boolean; videos?: boolean }>('POST', '/push/status', { endpoint });
-  savePush = (subscription: PushSubscriptionJSON, prefs: { together: boolean; videos: boolean }) =>
-    this.json<{ on: true; together: boolean; videos: boolean }>('PUT', '/push/subscription', { subscription, ...prefs });
+  pushStatus = (endpoint: string) =>
+    this.json<{ on: boolean; together?: boolean; videos?: boolean; stories?: boolean }>('POST', '/push/status', { endpoint });
+  savePush = (subscription: PushSubscriptionJSON, prefs: { together: boolean; videos: boolean; stories: boolean }) =>
+    this.json<{ on: true; together: boolean; videos: boolean; stories: boolean }>('PUT', '/push/subscription', { subscription, ...prefs });
   deletePush = (endpoint: string) => this.json<void>('DELETE', '/push/subscription', { endpoint });
   testPush = (endpoint: string) => this.json<{ ok: true }>('POST', '/push/test', { endpoint });
 

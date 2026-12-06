@@ -9,6 +9,7 @@ export const isInstalled = () => matchMedia('(display-mode: standalone)').matche
 export interface PushPrefs {
   together: boolean;
   videos: boolean;
+  stories: boolean;
 }
 
 // Starts the small background script that shows notifications. Also lets a tapped

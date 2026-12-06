@@ -90,9 +90,9 @@ test('turning notifications on, checking, and changing them', async () => {
   assert.match((await as(james, 'GET', '/push/key')).json().publicKey, /^[A-Za-z0-9_-]{80,}$/);
   assert.deepEqual((await as(james, 'POST', '/push/status', { endpoint: sub('james').endpoint })).json(), { on: false });
   const r = await as(james, 'PUT', '/push/subscription', { subscription: sub('james') }, { host: 'stories.example.com' });
-  assert.deepEqual(r.json(), { on: true, together: true, videos: true });
+  assert.deepEqual(r.json(), { on: true, together: true, videos: true, stories: true });
   await as(stacey, 'PUT', '/push/subscription', { subscription: sub('stacey') });
-  assert.deepEqual((await as(james, 'POST', '/push/status', { endpoint: sub('james').endpoint })).json(), { on: true, together: true, videos: true });
+  assert.deepEqual((await as(james, 'POST', '/push/status', { endpoint: sub('james').endpoint })).json(), { on: true, together: true, videos: true, stories: true });
   // Someone else's phone isn't yours to see.
   assert.deepEqual((await as(stacey, 'POST', '/push/status', { endpoint: sub('james').endpoint })).json(), { on: false });
 

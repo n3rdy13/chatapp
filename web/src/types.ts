@@ -63,6 +63,20 @@ export interface Chat {
   portrait_id?: string | null;
   active_leaf: string | null;
   updated_at?: string;
+  // 'story': the AI writes a book with you (story writer mode).
+  mode?: 'chat' | 'story';
+}
+
+// A story's settings.
+export interface StoryOptions {
+  premise: string;
+  outline: string;
+  pov: 'first' | 'third' | 'second';
+  tense: 'past' | 'present';
+  length: 'short' | 'medium' | 'long';
+  chapters: number;
+  style: string;
+  focus: string;
 }
 
 export interface Message {
@@ -95,6 +109,11 @@ export interface ChatDetail {
   players?: { id: string; name: string }[];
   scenario: { id: string; name: string } | null;
   rulebook: { id: string; name: string; player_dice: boolean; ai_dice: boolean } | null;
+  // Stories only.
+  story?: StoryOptions;
+  // Chapters being written by themselves on the server.
+  writing?: { done: number; total: number; stop: boolean; by: string } | null;
+  write_error?: string | null;
 }
 
 // ---- library: lorebooks, rulebooks, scenarios ----

@@ -5,6 +5,7 @@ import { Icon, PasswordPrompt } from './ui';
 import { Login } from './views/Login';
 import { Chats } from './views/Chats';
 import { ChatScreen } from './views/ChatScreen';
+import { StoryScreen } from './views/StoryScreen';
 import { Library } from './views/Library';
 import { AssistantList, AssistantThreadScreen } from './views/Assistant';
 import { Settings } from './views/Settings';
@@ -25,12 +26,13 @@ export function App() {
   if (!ready && (!me || !api.token)) content = <div className="splash" />;
   else if (!me) content = <Login />;
   else {
-    const inChat = route.name === 'chat' || route.name === 'assistantThread';
+    const inChat = route.name === 'chat' || route.name === 'story' || route.name === 'assistantThread';
     content = (
       <div className={`shell${inChat ? ' in-chat' : ''}`}>
         <div className="shell-content">
           {route.name === 'chats' && <Chats />}
           {route.name === 'chat' && <ChatScreen id={route.id} />}
+          {route.name === 'story' && <StoryScreen id={route.id} />}
           {route.name === 'library' && <Library section={route.section} />}
           {route.name === 'settings' && <Settings />}
           {route.name === 'assistant' && <AssistantList />}
