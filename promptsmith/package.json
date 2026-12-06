@@ -1,0 +1,7 @@
+{
+  "name": "promptsmith",
+  "private": true,
+  "type": "module",
+  "scripts": { "dev": "tsx cli.ts" },
+  "devDependencies": { "tsx": "^4.7.0", "typescript": "^5.4.0" }
+}
