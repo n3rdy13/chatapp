@@ -7,6 +7,7 @@ import type { Chat, ChatDetail, Message, Picture, PictureShape, Scenario, StoryC
 import { Avatar, PictureImg, PictureViewer } from '../pictures';
 import { AdultBadge, ErrorBanner, Header, Icon, IconButton, Sheet, StoryText } from '../ui';
 import { EditBox, MemorySheet, PictureSheet, SelectionBar } from './ChatScreen';
+import { blockNonsenseHost } from '../nonsense';
 
 // Story writer mode: the AI writes a book with you. You steer with directions or the buttons
 // (Continue, Next chapter); it can also write chapters by itself on the server.
@@ -618,6 +619,23 @@ export function StoryScreen({ id }: { id: string }) {
                     <IconButton icon="image" label="Picture this" onClick={() => setPictureFor(m)} size={18} />
                     <IconButton icon="edit" label="Change the words" onClick={() => setEditingId(m.id)} disabled={busy} size={18} />
                     {m.parent_id && <IconButton icon="retry" label="Write it again" onClick={() => void regenerate(m)} disabled={busy} size={18} />}
+                    {m.parent_id && m.model && (
+                      <IconButton
+                        icon="thumbsDown"
+                        label="Nonsense? Write it again with another host"
+                        disabled={busy}
+                        size={18}
+                        onClick={() =>
+                          void blockNonsenseHost(m.id).then(
+                            (n) => {
+                              setNote(n);
+                              void regenerate(m);
+                            },
+                            (e) => setError(errorText(e)),
+                          )
+                        }
+                      />
+                    )}
                   </div>
                 )}
               </Fragment>

@@ -1,4 +1,5 @@
 import type { Db } from './db.js';
+import type { ModelTuning } from './llm.js';
 
 // Settings either of you can change from the app (Settings tab). Values saved in the app
 // win over the server file (/etc/story.env); the file is the fallback.
@@ -31,6 +32,10 @@ export const OPTION_DEFAULTS = {
   system_prompt_adult: '',
   // '1' means your instructions replace the app's built-in opening instruction.
   system_prompt_replace: '',
+  // How replies are written: '' balanced, 'steady' (calmer, fewer odd turns) or 'lively'.
+  reply_creativity: '',
+  // '' only uses hosts that run models at good quality; 'any' lets OpenRouter use any host.
+  reply_hosts: '',
   // Video models, like the picture ones; empty means pick automatically.
   video_model: '',
   video_model_adult: '',
@@ -47,6 +52,10 @@ export interface EnvDefaults {
 }
 
 export type Source = 'app' | 'server' | 'default' | null;
+
+export const CREATIVITY: Record<string, number> = { steady: 0.6, '': 0.8, lively: 1.0 };
+// Hosts (companies running a model) marked as writing nonsense, per model.
+export type BlockedHosts = Record<string, string[]>;
 
 const dbKey = {
   key: (name: KeyName) => `key:${name}`,
@@ -125,6 +134,40 @@ export class Settings {
     if (kind === 'adult') return this.env.adultModel ? { list: [this.env.adultModel], source: 'server' } : { list: [], source: null };
     if (this.env.defaultModel) return { list: [this.env.defaultModel], source: 'server' };
     return { list: [this.env.builtinModel], source: 'default' };
+  }
+
+  async blockedHosts(): Promise<BlockedHosts> {
+    try {
+      const v = JSON.parse((await this.raw('hosts:blocked')) ?? '{}');
+      return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+    } catch {
+      return {};
+    }
+  }
+
+  async setBlockedHosts(hosts: BlockedHosts | null) {
+    const clean: BlockedHosts = {};
+    for (const [model, list] of Object.entries(hosts ?? {})) {
+      const l = [...new Set((Array.isArray(list) ? list : []).filter((h) => typeof h === 'string' && h.trim()))];
+      if (l.length) clean[model] = l;
+    }
+    await this.put('hosts:blocked', Object.keys(clean).length ? JSON.stringify(clean) : null);
+    return clean;
+  }
+
+  async blockHost(model: string, host: string) {
+    const all = await this.blockedHosts();
+    return this.setBlockedHosts({ ...all, [model]: [...(all[model] ?? []), host] });
+  }
+
+  // How every reply is asked for (see ModelTuning in llm.ts).
+  async tuning(): Promise<Omit<ModelTuning, 'ignore'> & { blocked: BlockedHosts }> {
+    return {
+      temperature: CREATIVITY[await this.option('reply_creativity')] ?? CREATIVITY[''],
+      minP: 0.05,
+      skipLowQuality: (await this.option('reply_hosts')) !== 'any',
+      blocked: await this.blockedHosts(),
+    };
   }
 
   // null goes back to the server file's choice.

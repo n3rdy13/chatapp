@@ -212,6 +212,9 @@ class Api {
   chatDetail = (id: string) => this.json<ChatDetail>('GET', `/chats/${id}`);
   setChatInstructions = (chatId: string, systemPrompt: string) =>
     this.json<Chat>('PUT', `/chats/${chatId}/instructions`, { system_prompt: systemPrompt });
+  // "This reply is nonsense": stop using the host that wrote it (for that model).
+  badHost = (messageId: string) =>
+    this.json<{ model: string; host: string | null; blocked: string[] }>('POST', `/messages/${messageId}/bad-host`);
   editMessage = (id: string, content: string) => this.json<Message>('PUT', `/messages/${id}`, { content });
   siblings = (messageId: string) => this.json<Message[]>('GET', `/messages/${messageId}/siblings`);
   setBranch = (chatId: string, messageId: string) =>

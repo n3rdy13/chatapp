@@ -88,6 +88,8 @@ export interface Message {
   branch_index?: number;
   branch_count?: number;
   model?: string | null;
+  // The company (host) that ran the model for this reply, when known.
+  provider?: string | null;
   used_backup?: boolean;
   rolls?: { player?: Roll; ai?: { d20: number[]; d100: number } } | null;
   lore_used?: { title: string; reason: string }[] | null;
@@ -193,7 +195,11 @@ export type Source = 'app' | 'server' | 'default' | null;
 
 export interface AppSettings {
   keys: Record<string, { set: boolean; hint?: string; source: Source }>;
+  // Hosts marked as writing nonsense, per model.
+  blocked_hosts?: Record<string, string[]>;
   options: {
+    reply_creativity?: '' | 'steady' | 'lively';
+    reply_hosts?: '' | 'any';
     elevenlabs_model: string;
     image_model: string;
     image_model_adult?: string;
@@ -217,7 +223,10 @@ export interface AppSettings {
 
 export interface SettingsUpdate {
   keys?: Record<string, string | null>;
+  blocked_hosts?: Record<string, string[]> | null;
   options?: {
+    reply_creativity?: '' | 'steady' | 'lively' | null;
+    reply_hosts?: '' | 'any' | null;
     elevenlabs_model?: string | null;
     image_model?: string | null;
     image_model_adult?: string | null;

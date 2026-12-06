@@ -266,6 +266,7 @@ export function registerPictures(
             { role: 'user', content: material },
           ],
           apiKey: (await settings.key('openrouter')).value,
+          tuning: await settings.tuning(),
           firstTokenMs,
         },
         result,

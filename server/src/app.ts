@@ -11,7 +11,7 @@ import { cookieToken, createUser, endSession, login, loginCookie, requireAuth, u
 import { parseCard } from './cards.js';
 import { addMessage, editMessage, newestLeafUnder, pathTo, siblings } from './tree.js';
 import { buildPrompt, fillNames } from './prompt.js';
-import { DEFAULT_MODEL, completeWithFallback, type Completer, type FallbackResult } from './llm.js';
+import { DEFAULT_MODEL, completeWithFallback, lookUpProvider, type Completer, type FallbackResult } from './llm.js';
 import { ADULT_ONLY_OPTIONS, KEY_NAMES, OPTION_DEFAULTS, Settings, hint, type KeyName, type ModelKind, type OptionName } from './settings.js';
 import { defaultVoiceServices, parseVoice, type VoiceOption, type VoiceProvider, type VoiceService } from './voices.js';
 import { fetchOpenRouterModels, type ModelInfo } from './models.js';
@@ -277,7 +277,19 @@ export function buildApp(opts: {
       if (ADULT_ONLY_OPTIONS.includes(name) && !isUnlocked(req)) continue;
       options[name] = await settings.option(name);
     }
-    return { keys, models, options };
+    return { keys, models, options, blocked_hosts: await visibleBlockedHosts(req) };
+  }
+
+  // Blocked hosts, leaving out adult-only models while Adult mode is off.
+  async function visibleBlockedHosts(req: FastifyRequest) {
+    const all = await settings.blockedHosts();
+    if (isUnlocked(req)) return all;
+    const hidden = await adultOnlyModels();
+    return Object.fromEntries(Object.entries(all).filter(([m]) => !hidden.has(m)));
+  }
+  async function adultOnlyModels() {
+    const normal = new Set((await settings.models('normal')).list);
+    return new Set((await settings.models('adult')).list.filter((m) => !normal.has(m)));
   }
 
   app.get('/settings', { preHandler: auth }, async (req) => settingsView(req));
@@ -308,8 +320,12 @@ export function buildApp(opts: {
             system_prompt_replace: z.enum(['', '1']).nullable().optional(),
             video_model: z.string().max(300).nullable().optional(),
             video_model_adult: z.string().max(300).nullable().optional(),
+            reply_creativity: z.enum(['', 'steady', 'lively']).nullable().optional(),
+            reply_hosts: z.enum(['', 'any']).nullable().optional(),
           })
           .optional(),
+        // The whole list of blocked hosts, e.g. after unblocking one.
+        blocked_hosts: z.record(z.string(), z.array(z.string().max(200)).max(100)).nullable().optional(),
       })
       .safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
@@ -324,6 +340,12 @@ export function buildApp(opts: {
     }
     for (const [name, value] of Object.entries(body.data.options ?? {})) {
       if (value !== undefined) await settings.setOption(name as OptionName, value);
+    }
+    if (body.data.blocked_hosts !== undefined) {
+      // While Adult mode is off, the adult models' entries (not shown) are kept as they are.
+      const hidden = isUnlocked(req) ? new Set<string>() : await adultOnlyModels();
+      const kept = Object.fromEntries(Object.entries(await settings.blockedHosts()).filter(([m]) => hidden.has(m)));
+      await settings.setBlockedHosts({ ...kept, ...(body.data.blocked_hosts ?? {}) });
     }
     // A changed key may unlock a different set of voices.
     if (body.data.keys) voiceCache.clear();
@@ -739,6 +761,24 @@ export function buildApp(opts: {
     return editMessage(db, id, body.data.content);
   });
 
+  // "This reply is nonsense": the host that wrote it isn't used for that model again.
+  // The app then writes the reply again (Try again), now on another host.
+  app.post('/messages/:id/bad-host', { preHandler: auth }, async (req, reply) => {
+    const id = (req.params as any).id;
+    const msg = (await db.query<any>('SELECT * FROM messages WHERE id = $1', [id]))[0];
+    if (!msg || (await chatIsHidden(req, msg.chat_id))) return reply.code(404).send({ error: 'not found' });
+    if (msg.role !== 'assistant' || !msg.model) return reply.code(400).send({ error: "This message wasn't written by a model." });
+    let host: string | null = msg.provider ?? null;
+    const key = (await settings.key('openrouter')).value;
+    if (!host && msg.generation_id && key) {
+      host = await lookUpProvider(key, msg.generation_id);
+      if (host) await db.query('UPDATE messages SET provider = $2 WHERE id = $1', [id, host]);
+    }
+    if (!host) return { model: msg.model, host: null, blocked: [] };
+    const all = await settings.blockHost(msg.model, host);
+    return { model: msg.model, host, blocked: all[msg.model] ?? [] };
+  });
+
   // Switch to another branch: jump to the newest leaf below the chosen message.
   app.put('/chats/:id/branch', { preHandler: auth }, async (req, reply) => {
     const body = z.object({ messageId: z.string() }).safeParse(req.body);
@@ -823,7 +863,7 @@ export function buildApp(opts: {
     const result: FallbackResult = { usedBackup: false, failures: [] };
     const pieces = completeWithFallback(
       completer,
-      { models: await modelsFor(chat), messages, apiKey: (await settings.key('openrouter')).value, firstTokenMs },
+      { models: await modelsFor(chat), messages, apiKey: (await settings.key('openrouter')).value, firstTokenMs, tuning: await settings.tuning() },
       result,
     );
 
@@ -853,6 +893,8 @@ export function buildApp(opts: {
       role: 'assistant',
       content: text,
       model: result.model,
+      provider: result.provider,
+      generationId: result.generationId,
       usedBackup: result.usedBackup,
       rolls: dice ? { ai: dice } : undefined,
       loreUsed: lore.length ? lore.map((l) => ({ title: l.entry.title, reason: l.reason })) : undefined,
@@ -1059,7 +1101,7 @@ export function buildApp(opts: {
     try {
       for await (const piece of completeWithFallback(
         completer,
-        { models: await modelsFor(chat), messages, apiKey: (await settings.key('openrouter')).value, firstTokenMs },
+        { models: await modelsFor(chat), messages, apiKey: (await settings.key('openrouter')).value, firstTokenMs, tuning: await settings.tuning() },
         { usedBackup: false, failures: [] },
       )) {
         text += piece;

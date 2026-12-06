@@ -395,7 +395,7 @@ export function registerAssistant(
     const result: FallbackResult = { usedBackup: false, failures: [] };
     const pieces = completeWithFallback(
       completer,
-      { models, messages, apiKey: (await settings.key('openrouter')).value, firstTokenMs },
+      { models, messages, apiKey: (await settings.key('openrouter')).value, firstTokenMs, tuning: await settings.tuning() },
       result,
     );
 

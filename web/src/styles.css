@@ -1923,3 +1923,10 @@ button.row:hover:not(:disabled) {
   align-items: center;
   gap: 10px;
 }
+
+.blocked-host {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}

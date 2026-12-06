@@ -251,4 +251,8 @@ CREATE TABLE IF NOT EXISTS chat_characters (
   PRIMARY KEY (chat_id, character_id)
 );
 ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS notify_stories BOOLEAN NOT NULL DEFAULT true;
+-- Which host (company) ran the model for a reply, and OpenRouter's id for it, so a host that
+-- writes nonsense can be blocked.
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS provider TEXT;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS generation_id TEXT;
 `;

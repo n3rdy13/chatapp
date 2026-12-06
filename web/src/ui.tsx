@@ -36,6 +36,12 @@ const paths: Record<string, ReactNode> = {
     </>
   ),
   plus: <path d="M12 5v14M5 12h14" />,
+  thumbsDown: (
+    <>
+      <path d="M17 3.5h3v10h-3z" />
+      <path d="M17 13.5l-3.8 7a2.2 2.2 0 0 1-2.2-2.4l.4-3.6H6a2 2 0 0 1-2-2.4l1.3-6A2 2 0 0 1 7.3 4.5H17" />
+    </>
+  ),
   back: <path d="M15 5l-7 7 7 7" />,
   left: <path d="M14.5 6l-6 6 6 6" />,
   right: <path d="M9.5 6l6 6-6 6" />,

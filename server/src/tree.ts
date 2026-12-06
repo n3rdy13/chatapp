@@ -35,6 +35,8 @@ export async function addMessage(
     authorId?: string | null;
     content: string;
     model?: string | null;
+    provider?: string | null;
+    generationId?: string | null;
     usedBackup?: boolean;
     rolls?: unknown;
     loreUsed?: unknown;
@@ -42,8 +44,8 @@ export async function addMessage(
 ): Promise<Message> {
   const id = newId();
   const rows = await db.query<Message>(
-    `INSERT INTO messages (id, chat_id, parent_id, role, author_id, content, model, used_backup, rolls, lore_used)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+    `INSERT INTO messages (id, chat_id, parent_id, role, author_id, content, model, used_backup, rolls, lore_used, provider, generation_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
     [
       id,
       m.chatId,
@@ -55,6 +57,8 @@ export async function addMessage(
       m.usedBackup ?? false,
       m.rolls === undefined ? null : JSON.stringify(m.rolls),
       m.loreUsed === undefined ? null : JSON.stringify(m.loreUsed),
+      m.provider ?? null,
+      m.generationId ?? null,
     ],
   );
   await db.query('UPDATE chats SET active_leaf = $1, updated_at = now() WHERE id = $2', [id, m.chatId]);

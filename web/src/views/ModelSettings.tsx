@@ -148,6 +148,8 @@ export function ModelSettings({ adultUnlocked }: { adultUnlocked: boolean }) {
 
       <InstructionSettings settings={settings} adultUnlocked={adultUnlocked} save={save} />
 
+      <ReplySettings settings={settings} save={save} />
+
       <PictureSettings settings={settings} adultUnlocked={adultUnlocked} save={save} />
 
       <VideoSettings settings={settings} adultUnlocked={adultUnlocked} save={save} />
@@ -166,6 +168,73 @@ export function ModelSettings({ adultUnlocked }: { adultUnlocked: boolean }) {
         />
       )}
     </>
+  );
+}
+
+// How replies are written: creativity, good hosts only, and hosts blocked for writing nonsense.
+function ReplySettings({ settings, save }: { settings: AppSettings; save: (update: Parameters<typeof api.saveSettings>[0]) => Promise<void> }) {
+  const creativity = settings.options.reply_creativity ?? '';
+  const blocked = Object.entries(settings.blocked_hosts ?? {}).flatMap(([model, hosts]) => hosts.map((host) => ({ model, host })));
+  const unblock = (model: string, host: string) => {
+    const next = { ...(settings.blocked_hosts ?? {}) };
+    next[model] = (next[model] ?? []).filter((h) => h !== host);
+    if (!next[model].length) delete next[model];
+    void save({ blocked_hosts: next });
+  };
+  return (
+    <section className="group">
+      <h2>Replies</h2>
+      <div className="card">
+        <div className="card-row stack">
+          <span>Creativity</span>
+          <div className="segments in-sheet" role="radiogroup" aria-label="Creativity">
+            {(
+              [
+                ['steady', 'Steady'],
+                ['', 'Balanced'],
+                ['lively', 'Lively'],
+              ] as const
+            ).map(([v, label]) => (
+              <button
+                key={v}
+                type="button"
+                role="radio"
+                aria-checked={creativity === v}
+                className={creativity === v ? 'current' : ''}
+                onClick={() => void save({ options: { reply_creativity: v || null } })}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <label className="card-row toggle-row">
+          <span>Only use good-quality hosts</span>
+          <input
+            type="checkbox"
+            className="switch"
+            checked={settings.options.reply_hosts !== 'any'}
+            onChange={(e) => void save({ options: { reply_hosts: e.target.checked ? null : 'any' } })}
+          />
+        </label>
+        {blocked.map(({ model, host }) => (
+          <div key={`${model}|${host}`} className="card-row blocked-host">
+            <span>
+              {host} <span className="muted small">· {model}</span>
+            </span>
+            <button type="button" className="text-btn small" onClick={() => unblock(model, host)}>
+              Unblock
+            </button>
+          </div>
+        ))}
+      </div>
+      <p className="footnote">
+        If replies sometimes come out as nonsense, try Steady. OpenRouter runs most models at several companies ("hosts"); some run
+        cut-down copies that can write gibberish, so the app only uses good-quality ones (if a model has none, any host is used).
+        When a reply is nonsense, tap 👎 under it: that host is skipped for that model from then on, and the reply is written
+        again.{blocked.length ? ' Hosts you have skipped are listed above.' : ''}
+      </p>
+    </section>
   );
 }
 

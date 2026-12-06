@@ -7,6 +7,7 @@ import type { Chat, ChatDetail, Framing, Memory, Message, Picture, PictureShape,
 import { VideoCard, VideoSheet } from '../videos';
 import { Avatar, CameraPicker, PictureImg, PictureViewer, rememberedFraming } from '../pictures';
 import { AdultBadge, ErrorBanner, Header, Icon, IconButton, Sheet, StoryText } from '../ui';
+import { blockNonsenseHost } from '../nonsense';
 
 const STREAMING = 'streaming';
 const LOCAL_USER = 'local-user';
@@ -420,6 +421,18 @@ export function ChatScreen({ id }: { id: string }) {
     await runStream(`/chats/${id}/regenerate`, { messageId: message.id });
   };
 
+  // Gibberish: stop using the host that wrote it, then write it again.
+  const nonsense = async (message: Message) => {
+    if (sending) return;
+    try {
+      setNote(await blockNonsenseHost(message.id));
+    } catch (e) {
+      setError(errorText(e));
+      return;
+    }
+    await regenerate(message);
+  };
+
   // Change a message's words in place. Nothing is re-sent.
   const saveEdit = async (message: Message, text: string) => {
     try {
@@ -581,6 +594,7 @@ export function ChatScreen({ id }: { id: string }) {
               busy={sending}
               onSpeak={() => toggleSpeak(m)}
               onRegenerate={() => void regenerate(m)}
+              onNonsense={() => void nonsense(m)}
               editing={editingId === m.id}
               onEdit={() => setEditingId(m.id)}
               onCancelEdit={() => setEditingId(null)}
@@ -769,6 +783,7 @@ function MessageBubble({
   busy,
   onSpeak,
   onRegenerate,
+  onNonsense,
   editing,
   onEdit,
   onCancelEdit,
@@ -791,6 +806,7 @@ function MessageBubble({
   busy: boolean;
   onSpeak: () => void;
   onRegenerate: () => void;
+  onNonsense: () => void;
   editing: boolean;
   onEdit: () => void;
   onCancelEdit: () => void;
@@ -884,6 +900,9 @@ function MessageBubble({
           <IconButton icon="edit" label="Edit message" onClick={onEdit} disabled={busy} size={18} />
           {!isUser && message.parent_id && (
             <IconButton icon="retry" label="Try again" onClick={onRegenerate} disabled={busy} size={18} />
+          )}
+          {!isUser && message.parent_id && message.model && (
+            <IconButton icon="thumbsDown" label="Nonsense? Write it again with another host" onClick={onNonsense} disabled={busy} size={18} />
           )}
         </div>
       )}
