@@ -277,7 +277,7 @@ class Api {
   videoModels = () => this.json<VideoModels>('GET', '/video-models');
   videoPrompt = (chatId: string, body: { messageId?: string; pictureId?: string; framing?: Framing }) =>
     this.json<{ prompt: string }>('POST', `/chats/${chatId}/video-prompt`, body);
-  videoQuote = (chatId: string, body: { pictureId?: string; duration: number; shape: PictureShape; audio: boolean }) =>
+  videoQuote = (chatId: string, body: { pictureId?: string; prompt?: string; duration: number; shape: PictureShape; audio: boolean }) =>
     this.json<VideoQuote>('POST', `/chats/${chatId}/video-quote`, body);
   makeVideo = (
     chatId: string,

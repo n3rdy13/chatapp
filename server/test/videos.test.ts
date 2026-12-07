@@ -13,6 +13,7 @@ import {
   pickDuration,
   pickRatio,
   pickResolution,
+  pickRefVideo,
   type VideoInput,
   type VideoModel,
   type VideoService,
@@ -52,6 +53,15 @@ test('choosing what a model supports', () => {
   assert.deepEqual(autoPickVideo(false, true, { venice, openrouter }), { provider: 'openrouter', model: 'google/veo-3.1-lite' });
   assert.deepEqual(autoPickVideo(false, false, { venice }), { provider: 'venice', model: 'kling-v3-standard-text-to-video' });
   assert.equal(autoPickVideo(true, false, { openrouter }), null);
+
+  // Reference-to-video models are never picked for a plain video, only when there are pictures.
+  const seedance = { ...base, id: 'seedance-2-0-reference-to-video-basic', name: 'S', kind: 'text' as const, refs: 6 };
+  const klingRef = { ...base, id: 'kling-v3-standard-reference-to-video', name: 'KR', kind: 'text' as const, refs: 3 };
+  assert.deepEqual(autoPickVideo(false, false, { venice: [seedance, ...venice] }), { provider: 'venice', model: 'kling-v3-standard-text-to-video' });
+  assert.equal(pickRefVideo(false, { venice: [klingRef, seedance, ...venice] })?.id, 'seedance-2-0-reference-to-video-basic');
+  assert.equal(pickRefVideo(false, { venice: [klingRef, seedance] }, 'kling-v3-standard-text-to-video')?.id, 'kling-v3-standard-reference-to-video', 'same family as the chosen model');
+  assert.equal(pickRefVideo(true, { venice: [klingRef, seedance] }), null, 'adult videos need an uncensored one');
+  assert.equal(pickRefVideo(false, { venice }), null);
 });
 
 let db: Db;
@@ -76,12 +86,15 @@ const veniceModels: VideoModel[] = [
   { id: 'kling-text-to-video', name: 'Kling', kind: 'text', durations: [5, 10], aspectRatios: ['16:9', '9:16'], resolutions: [], audio: true, audioOptional: true },
   { id: 'kling-image-to-video', name: 'Kling (animate)', kind: 'image', durations: [5, 10], aspectRatios: [], resolutions: [], audio: true },
   { id: 'wan-2-7-enhanced-text-to-video', name: 'Wan', kind: 'text', durations: [5, 10, 15], aspectRatios: [], resolutions: ['720p'], audio: false, uncensored: true },
+  // Keeps faces the same from reference pictures; only used when there are some.
+  { id: 'seedance-2-0-reference-to-video-basic', name: 'Seedance (keeps faces)', kind: 'text', durations: [4, 8, 12], aspectRatios: ['9:16'], resolutions: ['720p'], audio: true, refs: 6 },
 ];
 const fakeVideos = (provider: string, models: VideoModel[]): VideoService => ({
   list: async () => models,
   quote: async (_k, model, input) => ({ usd: provider === 'venice' ? 0.07 * input.duration * 100 / 100 : null, estimated: provider !== 'venice' }),
   start: async (_k, model, input) => {
     if (input.prompt.includes('REFUSE')) throw new Error('Venice says no');
+    if (model.refs && input.prompt.includes('NOREFS')) throw new Error('Venice: reference pictures were rejected');
     started.push({ provider, model: model.id, input });
     const id = `job${started.length}`;
     jobs.set(id, { left: 1, fail: input.prompt.includes('BREAK') ? 'Venice couldn\'t make the video: content policy.' : undefined });
@@ -255,4 +268,60 @@ test('adult videos: uncensored model, hidden while Adult mode is off', async () 
   const models = (await call('GET', '/video-models', LOCKED)).json();
   assert.equal(models.auto.adult, undefined);
   assert.equal(models.auto.normal, 'venice:kling-text-to-video');
+});
+
+test("videos keep faces the same: the portraits go to a reference model, with the reference list before the description", async () => {
+  const miraId = (await call('GET', `/chats/${chatId}`)).json().cast[0].id;
+  assert.equal((await call('POST', `/characters/${miraId}/portrait/upload`, LOCKED, { fileBase64: PNG.toString('base64') })).statusCode, 201);
+
+  // Not every description names her, but in a one-character chat she counts anyway.
+  const q = (await call('POST', `/chats/${chatId}/video-quote`, LOCKED, { prompt: 'Mira walks to the gate.', duration: 5 })).json();
+  assert.equal(q.model, 'venice:seedance-2-0-reference-to-video-basic');
+  assert.deepEqual(q.faces, ['Mira']);
+  assert.equal(q.duration, 4);
+  // Without a description yet, the usual model.
+  assert.equal((await call('POST', `/chats/${chatId}/video-quote`, LOCKED, {})).json().model, 'venice:kling-text-to-video');
+
+  const r = await call('POST', `/chats/${chatId}/videos`, LOCKED, { prompt: 'Mira walks to the gate.', duration: 5 });
+  assert.equal(r.statusCode, 202, r.body);
+  assert.deepEqual(r.json().faces, ['Mira']);
+  assert.equal(r.json().prompt, 'Mira walks to the gate.', 'your description is what is kept');
+  const s = started.at(-1)!;
+  assert.equal(s.model, 'seedance-2-0-reference-to-video-basic');
+  assert.equal(s.input.refs?.length, 1);
+  assert.equal(s.input.image, null);
+  assert.match(s.input.prompt, /^Reference pictures:\n- <Image 1>: Mira\nMake a brand-new video of the scene described below\./);
+  assert.match(s.input.prompt, /\n\nMira walks to the gate\.$/);
+  assert.equal((await waitFor(r.json().id)).status, 'done');
+});
+
+test("if the reference pictures can't be used, the video is made without them", async () => {
+  const r = await call('POST', `/chats/${chatId}/videos`, LOCKED, { prompt: 'Mira waves. NOREFS', duration: 5 });
+  assert.equal(r.statusCode, 202, r.body);
+  assert.match(r.json().faces_note, /Couldn't use the reference pictures/);
+  assert.equal(started.at(-1)!.model, 'kling-text-to-video');
+  assert.equal(started.at(-1)!.input.refs, undefined);
+  assert.equal(started.at(-1)!.input.prompt, 'Mira waves. NOREFS');
+
+  // "Keep faces the same" off: the usual model, no pictures.
+  await call('PUT', '/settings', LOCKED, { options: { picture_refs: 'off' } });
+  await call('POST', `/chats/${chatId}/videos`, LOCKED, { prompt: 'Mira waves.' });
+  assert.equal(started.at(-1)!.model, 'kling-text-to-video');
+  await call('PUT', '/settings', LOCKED, { options: { picture_refs: null } });
+
+  // Animating a picture never uses reference pictures (the picture already shows her).
+  const pic = (await db.query<any>("SELECT id FROM pictures WHERE chat_id = $1 LIMIT 1", [chatId]))[0];
+  if (pic) {
+    await call('POST', `/chats/${chatId}/videos`, LOCKED, { pictureId: pic.id, prompt: 'Mira turns.' });
+    assert.equal(started.at(-1)!.input.refs, undefined);
+  }
+
+  // Adult chats: there's no uncensored reference model, so the usual uncensored one, no error.
+  const v = (await call('POST', '/characters', UNLOCKED, { name: 'Selene', adult: true })).json().id;
+  await call('POST', `/characters/${v}/portrait/upload`, UNLOCKED, { fileBase64: PNG.toString('base64') });
+  const chat = (await call('POST', '/chats', UNLOCKED, { characterId: v })).json().id;
+  const a = await call('POST', `/chats/${chat}/videos`, UNLOCKED, { prompt: 'Selene smiles.' });
+  assert.equal(a.statusCode, 202, a.body);
+  assert.equal(started.at(-1)!.model, 'wan-2-7-enhanced-text-to-video');
+  assert.equal(started.at(-1)!.input.refs, undefined);
 });

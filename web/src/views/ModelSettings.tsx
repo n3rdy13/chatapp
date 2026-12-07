@@ -568,7 +568,7 @@ function VideoSettings({
     return `${m?.name ?? id} (${label(provider)})`;
   };
   // Venice lists text and picture versions separately; pick the text one and the app uses its twin to animate.
-  const choices = (p: 'openrouter' | 'venice') => (models?.providers[p]?.models ?? []).filter((m) => m.kind !== 'image');
+  const choices = (p: 'openrouter' | 'venice') => (models?.providers[p]?.models ?? []).filter((m) => m.kind !== 'image' && !m.refs);
 
   const picker = (title: string, value: string, auto: string | null | undefined, onChange: (v: string | null) => void) => (
     <label className="card-row stack">

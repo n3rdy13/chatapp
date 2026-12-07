@@ -22,6 +22,9 @@ export interface VideoModel {
   audioOptional?: boolean; // sound can be turned off (it's usually cheaper without)
   uncensored?: boolean;
   pricing?: Record<string, string>; // OpenRouter's price list for this model
+  // A reference-to-video model (Venice): how many reference pictures it takes. It needs at
+  // least one, so it's only used when there are pictures to keep faces the same.
+  refs?: number;
 }
 
 export interface VideoInput {
@@ -30,6 +33,8 @@ export interface VideoInput {
   shape: ImageShape;
   audio: boolean;
   image?: { data: Buffer; mime: string } | null;
+  // Reference pictures (portraits) for a reference-to-video model.
+  refs?: { data: Buffer; mime: string }[];
 }
 
 export type VideoCheck =
@@ -97,6 +102,14 @@ const dataUrl = (img: { data: Buffer; mime: string }) => `data:${img.mime};base6
 // ---------- Venice ----------
 
 const VENICE = 'https://api.venice.ai/api/v1';
+
+// How many reference pictures to send a reference-to-video model. The models take more
+// (Seedance 2.0 up to 9), but each is sent inside the request, which Venice caps at 25 MB.
+export function veniceRefLimit(id: string): number {
+  if (/^wan/.test(id)) return 5;
+  if (/^kling/.test(id)) return 3;
+  return 6;
+}
 let veniceList: { at: number; key: string; list: VideoModel[] } | null = null;
 
 function veniceBody(model: VideoModel, input: Omit<VideoInput, 'prompt'>) {
@@ -122,17 +135,20 @@ export const veniceVideos: VideoService = {
       const spec = m?.model_spec ?? {};
       const c = spec.constraints ?? {};
       if (typeof id !== 'string' || spec.offline) continue;
-      // Only plain text-to-video and picture-to-video (not editing, references or motion transfer).
-      if (c.model_type !== 'text-to-video' && c.model_type !== 'image-to-video') continue;
-      if (/reference|multi-angle|motion|recast|edit/i.test(id)) continue;
+      // Text-to-video, picture-to-video and reference-to-video (faces kept the same from
+      // reference pictures). Not editing, extending or motion transfer.
+      const isRef = /reference-to-video/i.test(id);
+      if (!isRef && c.model_type !== 'text-to-video' && c.model_type !== 'image-to-video') continue;
+      if (/multi-angle|motion|recast|edit|extend/i.test(id) || (!isRef && /reference/i.test(id))) continue;
       const durations = (c.durations ?? [])
         .map((d: unknown) => parseInt(String(d), 10))
         .filter((n: number) => Number.isFinite(n) && n > 0);
       const uncensored = !!spec.uncensored || (spec.model_sets ?? []).includes('uncensored');
-      const kind = c.model_type === 'text-to-video' ? 'text' : 'image';
+      const kind = isRef || c.model_type === 'text-to-video' ? 'text' : 'image';
       list.push({
         id,
-        name: `${spec.name || id}${kind === 'image' ? ' (animate a picture)' : ''}`,
+        name: `${spec.name || id}${isRef ? ' (keeps faces)' : kind === 'image' ? ' (animate a picture)' : ''}`,
+        ...(isRef ? { refs: veniceRefLimit(id) } : {}),
         detail: [uncensored && 'uncensored', c.audio && 'sound'].filter(Boolean).join(' · ') || undefined,
         kind,
         durations,
@@ -162,6 +178,7 @@ export const veniceVideos: VideoService = {
   async start(apiKey, model, input) {
     const body: Record<string, unknown> = { ...veniceBody(model, input), prompt: input.prompt.slice(0, 2500) };
     if (input.image) body.image_url = dataUrl(input.image);
+    if (input.refs?.length) body.reference_image_urls = input.refs.map(dataUrl);
     const res = await fetch(`${VENICE}/video/queue`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
@@ -320,7 +337,7 @@ export function autoPickVideo(
   needImage: boolean,
   lists: Partial<Record<VideoProvider, VideoModel[]>>,
 ): { provider: VideoProvider; model: string } | null {
-  const fits = (m: VideoModel) => (needImage ? m.kind !== 'text' : m.kind !== 'image');
+  const fits = (m: VideoModel) => !m.refs && (needImage ? m.kind !== 'text' : m.kind !== 'image');
   const venice = (lists.venice ?? []).filter(fits);
   const openrouter = (lists.openrouter ?? []).filter(fits);
   const byPrefix = (list: VideoModel[], prefixes: string[]) =>
@@ -336,4 +353,19 @@ export function autoPickVideo(
   const v =
     byPrefix(venice, ['seedance-2-0-fast', 'veo3.1-fast', 'kling-v3-standard', 'wan-2.6']) ?? venice.find((m) => !m.uncensored) ?? venice[0];
   return v ? { provider: 'venice', model: v.id } : null;
+}
+
+// A reference-to-video model (Venice) for a video whose people have reference pictures:
+// the same family as the chosen video model if there is one, otherwise Seedance first.
+// Adult videos only use uncensored ones. Null when there isn't one: the video is then made
+// the usual way, without the pictures.
+export function pickRefVideo(adult: boolean, lists: Partial<Record<VideoProvider, VideoModel[]>>, chosen?: string): VideoModel | null {
+  const refs = (lists.venice ?? []).filter((m) => m.refs && (!adult || m.uncensored));
+  if (!refs.length) return null;
+  if (chosen) {
+    const family = chosen.replace(/-(text|image|reference)-to-video.*$/, '');
+    const same = refs.find((m) => m.id.startsWith(`${family}-reference-to-video`));
+    if (same) return same;
+  }
+  return ['seedance-2-0-fast', 'seedance-2-0', 'seedance', 'wan'].map((p) => refs.find((m) => m.id.startsWith(p))).find(Boolean) ?? refs[0];
 }

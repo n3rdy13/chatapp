@@ -220,7 +220,7 @@ export function registerPictures(
   // The pictures to send, in order of importance, up to what the model takes. In adult pictures
   // only pictures the app made are used, never uploaded photos, so explicit pictures can't be
   // made of real people from their photos.
-  async function loadRefs(sources: RefSource[], max: number, adult: boolean) {
+  async function loadRefs(sources: RefSource[], max: number, adult: boolean, limit = REF_REQUEST_LIMIT) {
     const out: Ref[] = [];
     let size = 0;
     let leftOut = 0;
@@ -243,25 +243,29 @@ export function registerPictures(
         continue;
       }
       const sent = Math.ceil(data.length / 3) * 4 + 100;
-      if (size + sent > REF_REQUEST_LIMIT) continue;
+      if (size + sent > limit) continue;
       size += sent;
       out.push({ person: s.person, what: s.what, image: { data, mime: sniffImage(data) ?? mime }, madeByApp });
     }
     return { refs: out, leftOut };
   }
 
-  const refLine = (r: Ref, i: number) =>
-    `- picture ${i + 1}: ${r.person && r.what ? `${r.person}, ${r.what}` : r.person ? r.person : r.what || 'something to include'}`;
+  // Videos name the pictures the way reference-to-video models read them: <Image 1>, <Image 2>...
+  const refName = (i: number, kind: 'picture' | 'video') => (kind === 'video' ? `<Image ${i + 1}>` : `picture ${i + 1}`);
+  const refLine = (r: Ref, i: number, kind: 'picture' | 'video') =>
+    `- ${refName(i, kind)}: ${r.person && r.what ? `${r.person}, ${r.what}` : r.person ? r.person : r.what || 'something to include'}`;
 
-  const refPrompt = (refs: Ref[], prompt: string) => {
+  // The reference block, put in front of the description.
+  const refPrompt = (refs: Ref[], prompt: string, kind: 'picture' | 'video' = 'picture') => {
     const people = refs.some((r) => r.person);
     const things = refs.some((r) => !r.person || r.what);
+    const thing = kind === 'video' ? 'video' : 'picture';
     return [
       'Reference pictures:',
-      ...refs.map(refLine),
-      'Make a brand-new picture of the scene described below.',
+      ...refs.map((r, i) => refLine(r, i, kind)),
+      `Make a brand-new ${thing} of the scene described below.`,
       people ? 'Give each person the same face, hair, skin tone and build as in their reference pictures, so they are clearly recognisable.' : '',
-      things ? 'Where a reference picture shows clothes, a place or an object, make it look the same in the new picture.' : '',
+      things ? `Where a reference picture shows clothes, a place or an object, make it look the same in the new ${thing}.` : '',
       "Take the pose, framing and background from the description, not from the reference pictures; take clothes from the description unless a reference picture is of clothes.",
       '',
       prompt,
@@ -882,6 +886,23 @@ export function registerPictures(
         });
         if (p.id === from?.portrait_id) await db.query('UPDATE characters SET portrait_id = $2 WHERE id = $1', [toId, copy.id]);
       }
+    },
+    // Reference pictures for a video of this description (the portraits of the people it
+    // names, like pictures), and the description with the reference block in front.
+    // Null when there are none, or "Keep faces the same" is off.
+    async videoRefs(req: FastifyRequest, chat: any, prompt: string, max: number) {
+      if ((await settings.option('picture_refs')) === 'off') return null;
+      const { cast } = await deps.chatContext(chat);
+      const sources = await refSources({ prompt, cast, players: await playersFor(req, chat) });
+      if (!sources.length) return null;
+      // Videos are sent in one request that Venice caps at 25 MB.
+      const { refs } = await loadRefs(sources, max, !!chat.adult, 18 * 1024 * 1024);
+      if (!refs.length) return null;
+      return {
+        images: refs.map((r) => r.image),
+        prompt: refPrompt(refs, prompt, 'video'),
+        people: [...new Set(refs.map((r) => r.person).filter((n): n is string => !!n))],
+      };
     },
     // Chat pictures for GET /chats/:id.
     picturesOf: (chatId: string) =>

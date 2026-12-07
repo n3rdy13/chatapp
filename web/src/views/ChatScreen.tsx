@@ -802,6 +802,7 @@ export function ChatScreen({ id }: { id: string }) {
           onStarted={(v) => {
             setVideos((vs) => [...vs, v]);
             setVideoFor(null);
+            if (v.faces_note) setNote(v.faces_note);
           }}
           onClose={() => setVideoFor(null)}
         />

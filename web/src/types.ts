@@ -365,6 +365,9 @@ export interface ImageModel {
 
 export interface Video {
   id: string;
+  // Just after starting: whose faces are kept the same from their pictures, or why they weren't.
+  faces?: string[];
+  faces_note?: string;
   chat_id: string;
   message_id: string | null;
   picture_id: string | null;
@@ -385,6 +388,8 @@ export interface VideoModel {
   kind: 'text' | 'image' | 'both';
   durations: number[];
   uncensored?: boolean;
+  // A model that keeps faces the same from reference pictures: used automatically, not picked.
+  refs?: number;
 }
 
 export interface VideoModels {
@@ -402,6 +407,8 @@ export interface VideoQuote {
   usd: number | null;
   estimated: boolean;
   priceError?: string;
+  // Whose faces this video keeps the same from their pictures.
+  faces?: string[];
 }
 
 export interface ImageModels {

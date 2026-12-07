@@ -144,10 +144,19 @@ export function VideoSheet({
     void write();
   }, [write]);
 
+  // The description goes along with the price check (a moment after you stop typing): when
+  // the people in it have portraits, a model that keeps their faces the same is used.
+  const [quotePrompt, setQuotePrompt] = useState('');
+  useEffect(() => {
+    if (writing || pictureId) return;
+    const t = setTimeout(() => setQuotePrompt(prompt.trim()), 700);
+    return () => clearTimeout(t);
+  }, [prompt, writing, pictureId]);
+
   useEffect(() => {
     let live = true;
     setQuoting(true);
-    api.videoQuote(chatId, { pictureId, duration, shape, audio }).then(
+    api.videoQuote(chatId, { pictureId, prompt: quotePrompt || undefined, duration, shape, audio }).then(
       (q) => {
         if (!live) return;
         setQuote(q);
@@ -163,7 +172,7 @@ export function VideoSheet({
     return () => {
       live = false;
     };
-  }, [chatId, pictureId, duration, shape, audio]);
+  }, [chatId, pictureId, quotePrompt, duration, shape, audio]);
 
   const pickShape = (s: PictureShape) => {
     setShape(s);
@@ -250,6 +259,11 @@ export function VideoSheet({
               <span className="small muted">
                 {quote.name} · {shown} seconds{quote.audio ? (audio || !quote.audioOptional ? ' · with sound' : ' · no sound') : ''}
               </span>
+              {!!quote.faces?.length && (
+                <span className="small muted">
+                  Keeps {quote.faces.join(' and ')} looking like {quote.faces.length === 1 ? 'their picture' : 'their pictures'}
+                </span>
+              )}
             </>
           ) : null}
         </div>

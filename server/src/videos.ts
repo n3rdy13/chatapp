@@ -12,6 +12,7 @@ import {
   autoPickVideo,
   parseVideoModel,
   pickDuration,
+  pickRefVideo,
   type VideoModel,
   type VideoProvider,
   type VideoService,
@@ -41,6 +42,12 @@ export interface PictureHelpers {
   writeVideoPrompt: (req: FastifyRequest, chat: any, messageId: string | null, framing?: 'auto' | 'side' | 'behind' | 'pov' | 'wide' | 'close') => Promise<string>;
   writeMotionPrompt: (req: FastifyRequest, chat: any, picture: { prompt: string; message_id: string | null }) => Promise<string>;
   pictureFile: (req: FastifyRequest, id: string) => Promise<{ row: any; data: Buffer } | null>;
+  videoRefs: (
+    req: FastifyRequest,
+    chat: any,
+    prompt: string,
+    max: number,
+  ) => Promise<{ images: { data: Buffer; mime: string }[]; prompt: string; people: string[] } | null>;
 }
 
 export function registerVideos(
@@ -93,7 +100,7 @@ export function registerVideos(
   // picture-to-video twin), otherwise an automatic pick.
   async function modelFor(adult: boolean, needImage: boolean): Promise<{ provider: VideoProvider; model: VideoModel; keys: NamedKey[] }> {
     const all = await lists();
-    const fits = (m: VideoModel) => (needImage ? m.kind !== 'text' : m.kind !== 'image');
+    const fits = (m: VideoModel) => !m.refs && (needImage ? m.kind !== 'text' : m.kind !== 'image');
     const find = (p: VideoProvider, id: string) => all[p]?.find((m) => m.id === id);
     let pick: { provider: VideoProvider; model: VideoModel } | null = null;
     const chosen = parseVideoModel(await settings.option(adult ? 'video_model_adult' : 'video_model'));
@@ -123,6 +130,21 @@ export function registerVideos(
     const keys = await settings.keys(pick.provider);
     if (!keys.length) throw new VideoError(`The chosen video model uses ${pick.provider === 'venice' ? 'Venice' : 'OpenRouter'}, but there's no key for it.`);
     return { ...pick, keys };
+  }
+
+  // For a video made from a description (not from a picture): when the people in it have
+  // reference pictures (portraits), a Venice reference-to-video model and the pictures, so
+  // their faces stay the same. Null when there's no such model or no pictures: the video is
+  // then made the usual way.
+  async function referenceFor(req: FastifyRequest, chat: any, prompt: string) {
+    const venice = (await listFor('venice')).models;
+    const chosen = parseVideoModel(await settings.option(chat.adult ? 'video_model_adult' : 'video_model'));
+    const model = pickRefVideo(!!chat.adult, { venice }, chosen?.provider === 'venice' ? chosen.model : undefined);
+    if (!model) return null;
+    const keys = await settings.keys('venice');
+    if (!keys.length) return null;
+    const refs = await pictures.videoRefs(req, chat, prompt, model.refs ?? 3);
+    return refs ? { model, keys, refs } : null;
   }
 
   const send = (reply: FastifyReply, e: unknown) => {
@@ -182,13 +204,21 @@ export function registerVideos(
   // Which model will be used, what lengths it can make, and the price, before you commit.
   app.post('/chats/:id/video-quote', { preHandler: auth }, async (req, reply) => {
     const body = z
-      .object({ pictureId: z.string().optional(), duration: z.number().int().min(1).max(60).default(5), shape: shapeSchema, audio: z.boolean().default(true) })
+      .object({
+        pictureId: z.string().optional(),
+        // The description, if written yet: when its people have portraits, a model that keeps faces is used.
+        prompt: z.string().max(4000).optional(),
+        duration: z.number().int().min(1).max(60).default(5),
+        shape: shapeSchema,
+        audio: z.boolean().default(true),
+      })
       .safeParse(req.body ?? {});
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
     const chat = await deps.chatFor(req, reply, (req.params as any).id);
     if (!chat) return reply;
     try {
-      const m = await modelFor(chat.adult, !!body.data.pictureId);
+      const ref = !body.data.pictureId && body.data.prompt?.trim() ? await referenceFor(req, chat, body.data.prompt) : null;
+      const m = ref ? { provider: 'venice' as const, model: ref.model, keys: ref.keys } : await modelFor(chat.adult, !!body.data.pictureId);
       const duration = pickDuration(body.data.duration, m.model.durations);
       const audio = body.data.audio && m.model.audio;
       let price: { usd: number | null; estimated: boolean } = { usd: null, estimated: true };
@@ -208,6 +238,8 @@ export function registerVideos(
         usd: price.usd,
         estimated: price.estimated,
         priceError,
+        // Whose faces are kept the same from their pictures.
+        faces: ref?.refs.people ?? [],
       };
     } catch (e) {
       return send(reply, e);
@@ -233,22 +265,53 @@ export function registerVideos(
     try {
       const pic = await pictureFor(req, chat, body.data.pictureId);
       const messageId = (await messageIn(chat, body.data.messageId ?? pic?.row.message_id ?? chat.active_leaf)) ?? null;
-      const m = await modelFor(chat.adult, !!pic);
-      const duration = pickDuration(body.data.duration, m.model.durations);
-      let started: { jobId: string; keyName: string };
-      try {
-        started = await tryKeys(m.keys, async (k, keyName) => ({
-          keyName,
-          jobId: await videoServices[m.provider].start(k, m.model, {
-            prompt: body.data.prompt,
-            duration,
-            shape: body.data.shape,
-            audio: body.data.audio && m.model.audio,
-            image: pic ? { data: pic.data, mime: pic.row.mime } : null,
-          }),
-        }));
-      } catch (e: any) {
-        throw new VideoError(e.message, 502);
+      // First with the people's reference pictures, if they have any and there's a model that
+      // takes them; if that's not possible or doesn't work, the usual way.
+      let m: { provider: VideoProvider; model: VideoModel } | null = null;
+      let duration = body.data.duration;
+      let started: { jobId: string; keyName: string } | null = null;
+      let faces: string[] = [];
+      let facesNote: string | undefined;
+      const ref = pic ? null : await referenceFor(req, chat, body.data.prompt);
+      if (ref) {
+        duration = pickDuration(body.data.duration, ref.model.durations);
+        try {
+          started = await tryKeys(ref.keys, async (k, keyName) => ({
+            keyName,
+            jobId: await videoServices.venice.start(k, ref.model, {
+              prompt: ref.refs.prompt,
+              duration,
+              shape: body.data.shape,
+              audio: body.data.audio && ref.model.audio,
+              image: null,
+              refs: ref.refs.images,
+            }),
+          }));
+          m = { provider: 'venice', model: ref.model };
+          faces = ref.refs.people;
+        } catch (e: any) {
+          console.warn(`Video with reference pictures failed (${ref.model.id}): ${e.message}`);
+          facesNote = `Couldn't use the reference pictures (${String(e.message).replace(/\.$/, '')}), so this video is made without them.`;
+        }
+      }
+      if (!started || !m) {
+        const plain = await modelFor(chat.adult, !!pic);
+        m = plain;
+        duration = pickDuration(body.data.duration, plain.model.durations);
+        try {
+          started = await tryKeys(plain.keys, async (k, keyName) => ({
+            keyName,
+            jobId: await videoServices[plain.provider].start(k, plain.model, {
+              prompt: body.data.prompt,
+              duration,
+              shape: body.data.shape,
+              audio: body.data.audio && plain.model.audio,
+              image: pic ? { data: pic.data, mime: pic.row.mime } : null,
+            }),
+          }));
+        } catch (e: any) {
+          throw new VideoError(e.message, 502);
+        }
       }
       // The job is checked with the same key that started it.
       const rows = await db.query(
@@ -257,7 +320,7 @@ export function registerVideos(
         [newId(), req.user!.id, chat.id, messageId, pic?.row.id ?? null, body.data.prompt, m.provider, m.model.id, started.jobId, duration, chat.adult, started.keyName],
       );
       kick();
-      return reply.code(202).send(rows[0]);
+      return reply.code(202).send({ ...rows[0], faces, ...(facesNote ? { faces_note: facesNote } : {}) });
     } catch (e) {
       return send(reply, e);
     }
