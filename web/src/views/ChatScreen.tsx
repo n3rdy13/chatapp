@@ -1524,7 +1524,7 @@ export function PictureSheet({
             }}
           />
           <p className="hint">
-            Clothes, a place, an object or a person to copy into this picture. Say what each one shows. Uses Venice; not used for adult pictures.
+            Clothes, a place, an object or a person to copy into this picture. Say what each one shows. Uses Venice; in normal and adult chats alike.
           </p>
         </div>
         <button type="button" className="primary" disabled={!prompt.trim() || writing} onClick={create}>
