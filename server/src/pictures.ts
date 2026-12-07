@@ -238,7 +238,7 @@ export function registerPictures(
         mime = row.mime;
         madeByApp = !!row.model;
       }
-    
+
       const sent = Math.ceil(data.length / 3) * 4 + 100;
       if (size + sent > REF_REQUEST_LIMIT) {
         leftOut++;
@@ -460,8 +460,9 @@ export function registerPictures(
         // (Said only when you added pictures for this one.)
         const skipped =
           leftOut > 0 && yours > 0
-            ? 'One of your pictures were too big to send, so yours were left out of this one.'
-            : `${leftout} of your pictures were too bigto send, so they were left out of this one.'
+            ? leftOut === 1
+              ? 'One of your pictures was too big to send, so it was left out of this one.'
+              : `${leftOut} of your pictures were too big to send, so they were left out of this one.`
             : undefined;
         if (refs.length) {
           try {
