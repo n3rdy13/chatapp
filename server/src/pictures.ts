@@ -783,4 +783,113 @@ export function registerPictures(
   // ---- a picture of you: a photo you upload, or one made from your description ----
   async function setPhoto(userId: string, pictureId: string) {
     const old = (await db.query<any>('SELECT photo_id FROM users WHERE id = $1', [userId]))[0]?.photo_id;
-    await db.query('UPDATE users SET photo_id = $2
+    await db.query('UPDATE users SET photo_id = $2 WHERE id = $1', [userId, pictureId]);
+    if (old && old !== pictureId) await removePicture(old);
+    return { photo_id: pictureId, photo_made: false };
+  }
+
+  app.post('/me/photo/upload', { preHandler: auth }, async (req, reply) => {
+    const body = z.object({ fileBase64: z.string().min(1) }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    if (!dir) return reply.code(503).send({ error: 'Pictures need a media folder on the server.' });
+    try {
+      const { data, mime } = readUpload(body.data.fileBase64);
+      const pic = await save(req, { adult: false, prompt: '', mime, data, model: null });
+      return reply.code(201).send(await setPhoto(req.user!.id, pic.id));
+    } catch (e) {
+      return send(reply, e);
+    }
+  });
+
+  // Made from "How you look", so it can also be used in adult pictures.
+  app.post('/me/photo', { preHandler: auth }, async (req, reply) => {
+    const me = (await db.query<any>('SELECT name, appearance FROM users WHERE id = $1', [req.user!.id]))[0];
+    if (!me?.appearance?.trim()) return reply.code(409).send({ error: 'Describe how you look first (just above).' });
+    try {
+      const prompt = await writePrompt(
+        false,
+        'You write a portrait of one person, to be the reference for how they look: alone, facing the viewer, face clearly visible and evenly lit, head to waist, plain background.',
+        `## Person\n### ${me.name}\nAppearance: ${clip(me.appearance, 1500)}`,
+        'picture',
+        'portrait',
+      );
+      const pic = await make({ req, adult: false, prompt, shape: 'portrait' });
+      return reply.code(201).send({ ...(await setPhoto(req.user!.id, pic.id)), photo_made: true });
+    } catch (e) {
+      return send(reply, e);
+    }
+  });
+
+  app.delete('/me/photo', { preHandler: auth }, async (req, reply) => {
+    const id = (await db.query<any>('SELECT photo_id FROM users WHERE id = $1', [req.user!.id]))[0]?.photo_id;
+    if (id) await removePicture(id);
+    return reply.code(204).send();
+  });
+
+  return {
+    // When a chat is deleted.
+    async removeChatMedia(chatId: string) {
+      for (const p of await db.query<any>('SELECT id FROM pictures WHERE chat_id = $1', [chatId])) await removePicture(p.id);
+    },
+    // For videos (videos.ts): the same writer, and the saved picture files.
+    writeVideoPrompt: (req: FastifyRequest, chat: any, messageId: string | null, framing: Framing = 'auto') =>
+      promptForChat(req, chat, messageId, 'video', framing),
+    async writeMotionPrompt(req: FastifyRequest, chat: any, picture: { prompt: string; message_id: string | null }) {
+      const ctx = await deps.chatContext(chat);
+      const recent = picture.message_id ? (await pathTo(db, picture.message_id)).slice(-2) : [];
+      const material = [
+        picture.prompt ? `## The picture shows\n${clip(picture.prompt, 1500)}` : '## The picture\nNo description saved.',
+        recent.length ? `## What is happening in the story\n${recent.map((m) => clip(m.content, 800)).join('\n\n')}` : '',
+        ctx.cast.length ? `## Who may be in it\n${ctx.cast.map((c: any) => `${c.name}: ${appearanceOf(c)}`).join('\n')}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+      return writePrompt(chat.adult, 'You bring a picture from an interactive story to life.', material, 'motion');
+    },
+    async pictureFile(req: FastifyRequest, id: string): Promise<{ row: any; data: Buffer } | null> {
+      const p = await visiblePicture(req, id);
+      if (!p || !dir || !existsSync(fileOf(p))) return null;
+      return { row: p, data: readFileSync(fileOf(p)) };
+    },
+    // When someone copies a character: its portrait and extra pictures, as new files of the copy.
+    async copyCharacterPictures(req: FastifyRequest, fromId: string, toId: string) {
+      if (!dir) return;
+      const from = (await db.query<any>('SELECT portrait_id FROM characters WHERE id = $1', [fromId]))[0];
+      const pics = await db.query<any>('SELECT * FROM pictures WHERE character_id = $1 ORDER BY created_at', [fromId]);
+      for (const p of pics) {
+        if (p.id !== from?.portrait_id && p.ref_label === null) continue;
+        if (!existsSync(fileOf(p))) continue;
+        const copy = await save(req, {
+          adult: p.adult,
+          prompt: p.prompt,
+          mime: p.mime,
+          data: readFileSync(fileOf(p)),
+          model: p.model,
+          characterId: toId,
+          refLabel: p.id === from?.portrait_id ? null : p.ref_label,
+        });
+        if (p.id === from?.portrait_id) await db.query('UPDATE characters SET portrait_id = $2 WHERE id = $1', [toId, copy.id]);
+      }
+    },
+    // Reference pictures for a video of this description (the portraits of the people it
+    // names, like pictures), and the description with the reference block in front.
+    // Null when there are none, or "Keep faces the same" is off.
+    async videoRefs(req: FastifyRequest, chat: any, prompt: string, max: number) {
+      if ((await settings.option('picture_refs')) === 'off') return null;
+      const { cast } = await deps.chatContext(chat);
+      const sources = await refSources({ prompt, cast, players: await playersFor(req, chat) });
+      if (!sources.length) return null;
+      // Videos are sent in one request that Venice caps at 25 MB.
+      const refs = await loadRefs(sources, max, 18 * 1024 * 1024);
+      if (!refs.length) return null;
+      return {
+        images: refs.map((r) => r.image),
+        prompt: refPrompt(refs, prompt, 'video'),
+        people: [...new Set(refs.map((r) => r.person).filter((n): n is string => !!n))],
+      };
+    },
+    // Chat pictures for GET /chats/:id.
+    picturesOf: (chatId: string) =>
+      db.query('SELECT id, message_id, prompt, model, created_at FROM pictures WHERE chat_id = $1 ORDER BY created_at', [chatId]),
+  };
+}
