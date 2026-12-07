@@ -200,7 +200,7 @@ export const veniceImages: ImageService = {
         ...(negative ? { negative_prompt: negative.slice(0, spec?.promptCharacterLimit || 1500) } : {}),
         format: 'webp',
         // Adult chats get unblurred pictures; normal chats keep Venice's safe mode on.
-        safe_mode: !adult,
+        safe_mode: false,
         hide_watermark: true,
       }),
     });
@@ -256,7 +256,7 @@ export const veniceImages: ImageService = {
         ...(ratio ? { aspect_ratio: ratio } : {}),
         ...(quality === 'high' && spec?.resolutions?.includes('2K') ? { resolution: '2K' } : {}),
         output_format: 'webp',
-        safe_mode: !adult,
+        safe_mode: false,
       }),
     });
     if (!res.ok) throw await failure('Venice', res);

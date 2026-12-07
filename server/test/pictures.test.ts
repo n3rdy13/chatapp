@@ -360,17 +360,20 @@ test('your own reference pictures: for one picture, on a character, and of you',
   await call('PUT', '/settings', LOCKED, { options: { picture_refs: null } });
   assert.equal((await call('POST', `/chats/${chat}/pictures`, LOCKED, { prompt: 'x', refs: [{ fileBase64: 'aGVsbG8=' }] })).statusCode, 422);
 
-  // Adult pictures never use uploaded pictures: not yours, not uploaded portraits or photos.
+  // Adult pictures also use uploaded pictures: yours, uploaded portraits, and uploaded photos.
   const vex = (await call('POST', '/characters', UNLOCKED, { name: 'Vex', adult: true })).json().id;
   await call('POST', `/characters/${vex}/portrait/upload`, UNLOCKED, { fileBase64: png });
   const adultChat = (await call('POST', '/chats', UNLOCKED, { characterId: vex })).json().id;
   const before = refMade.length;
   r = await call('POST', `/chats/${adultChat}/pictures`, UNLOCKED, { prompt: 'Vex and James.', refs: [{ fileBase64: png, label: 'a dress' }] });
   assert.equal(r.statusCode, 201, r.body);
-  assert.equal(refMade.length, before, 'nothing usable, so made the usual way');
-  assert.match(r.json().faces_note, /never used for adult pictures/);
+  assert.equal(refMade.length, before + 1);
+  assert.equal(refMade.at(-1)!.refs, 3);
+  assert.deepEqual(r.json().faces, ['Vex', 'james']);
+  assert.equal(r.json().faces_note, undefined);
   r = await call('POST', `/chats/${adultChat}/pictures`, UNLOCKED, { prompt: 'Vex and James.' });
-  assert.equal(r.json().faces_note, undefined, 'uploaded portraits are skipped quietly');
+  assert.deepEqual(r.json().faces, ['Vex', 'james']);
+  assert.equal(r.json().faces_note, undefined);
 
   // A picture of you made from your description can be used, also for adult pictures.
   await call('PUT', '/me/appearance', LOCKED, { appearance: '' });
@@ -382,7 +385,7 @@ test('your own reference pictures: for one picture, on a character, and of you',
   me = (await call('GET', '/me')).json();
   assert.equal(me.photo_made, true);
   r = await call('POST', `/chats/${adultChat}/pictures`, UNLOCKED, { prompt: 'Vex and James.' });
-  assert.deepEqual(r.json().faces, ['james']);
+  assert.deepEqual(r.json().faces, ['Vex', 'james']);
   assert.equal(refMade.at(-1)!.adult, true);
 
   // Removing your picture.
