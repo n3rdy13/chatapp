@@ -1,8 +1,14 @@
 import type { Db } from './db.js';
 import type { ModelTuning } from './llm.js';
+import { currentUserId } from './scope.js';
 
-// Settings either of you can change from the app (Settings tab). Values saved in the app
-// win over the server file (/etc/story.env); the file is the fallback.
+// Settings from the app (Settings tab). Values saved in the app win over the server file
+// (/etc/story.env); the file is the fallback.
+//
+// API keys are shared: everyone uses the keys the owner added. Everything else (models,
+// instructions, picture and reply settings, blocked hosts) is each person's own. A person's
+// own value is saved as "user:<id>:<setting>"; until they change a setting they get the
+// shared value from before settings were per person, so nothing changes for anyone at first.
 
 export type ModelKind = 'normal' | 'adult';
 export type KeyName = 'openrouter' | 'elevenlabs' | 'venice' | 'venice_backup';
@@ -66,18 +72,47 @@ const dbKey = {
 // Shows enough of a key to recognise it, never the whole thing.
 export const hint = (v: string) => (v.length > 12 ? `${v.slice(0, 6)}…${v.slice(-4)}` : '••••');
 
+// Saved for a person who cleared a setting: use the built-in default, not the shared value.
+const CLEARED = '␀cleared␀';
+
 export class Settings {
   constructor(
     private db: Db,
     private env: EnvDefaults,
+    // Whose settings; when not given, the person the current request is for.
+    private userId?: string | null,
   ) {}
 
+  // The same settings, for one person (for work that isn't part of their request).
+  for(userId: string | null) {
+    return new Settings(this.db, this.env, userId);
+  }
+
+  private who(key: string): string | null {
+    if (key.startsWith('key:')) return null; // keys are shared
+    return this.userId !== undefined ? this.userId : currentUserId();
+  }
+
   private async raw(key: string): Promise<string | null> {
+    const user = this.who(key);
+    if (user) {
+      const own = await this.db.query<{ value: string }>('SELECT value FROM settings WHERE key = $1', [`user:${user}:${key}`]);
+      if (own[0]) return own[0].value === CLEARED ? null : own[0].value;
+    }
     const rows = await this.db.query<{ value: string }>('SELECT value FROM settings WHERE key = $1', [key]);
     return rows[0]?.value ?? null;
   }
 
   private async put(key: string, value: string | null) {
+    const user = this.who(key);
+    if (user) {
+      await this.db.query(
+        `INSERT INTO settings (key, value) VALUES ($1, $2)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
+        [`user:${user}:${key}`, value ?? CLEARED],
+      );
+      return;
+    }
     if (value === null) {
       await this.db.query('DELETE FROM settings WHERE key = $1', [key]);
     } else {

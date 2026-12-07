@@ -1,6 +1,8 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { api, errorText } from '../api';
 import { useApp } from '../state';
 import type { LibrarySection } from '../router';
+import type { LibraryKind, Owned } from '../types';
 import { AdultBadge, Header, Icon, IconButton } from '../ui';
 
 const sectionNames: Record<LibrarySection, string> = {
@@ -112,5 +114,112 @@ export function AdultToggle({ checked, onChange, what }: { checked: boolean; onC
           : `Turn on Adult mode in Settings to make an adult ${what}.`}
       </p>
     </>
+  );
+}
+
+// Next to a name in a list: "Shared" on your things the other person can use, or whose it is.
+export function OwnerTag({ item }: { item: Owned }) {
+  if (item.mine === false) return <span className="owner-tag from">From {item.owner_name ?? 'the other person'}</span>;
+  if (item.shared) return <span className="owner-tag">Shared</span>;
+  return null;
+}
+
+// Is this something shared with you (so you can use it but not change it)?
+export const readOnly = (item: Owned | null | undefined) => item?.mine === false;
+
+// The other person's name (for "Share with Stacey"), or null when you're the only one.
+let otherCache: { me: string; name: Promise<string | null> } | null = null;
+function useOtherPerson() {
+  const { me } = useApp();
+  const [name, setName] = useState<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (!me) return;
+    if (otherCache?.me !== me.id) {
+      otherCache = { me: me.id, name: api.users().then((users) => users.find((u) => u.id !== me.id)?.name ?? null, () => null) };
+    }
+    void otherCache.name.then(setName);
+  }, [me]);
+  return name;
+}
+
+// In an editor: share your thing with the other person, or (when it was shared with you)
+// say whose it is and offer your own copy.
+const KIND_WORD: Record<LibraryKind, string> = {
+  characters: 'character',
+  scenarios: 'scenario',
+  lorebooks: 'lorebook',
+  rulebooks: 'rulebook',
+};
+const SHARES_TOO: Partial<Record<LibraryKind, string>> = {
+  scenarios: ' Its characters, lorebooks and rulebook are shared too, so they can play it.',
+  characters: ' Its lorebooks are shared too.',
+};
+
+export function Sharing<T>({
+  kind,
+  item,
+  onCopied,
+}: {
+  kind: LibraryKind;
+  item: Owned & { id: string; name: string };
+  onCopied: (copy: T) => void;
+}) {
+  const other = useOtherPerson();
+  const [shared, setShared] = useState(!!item.shared);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const word = KIND_WORD[kind];
+
+  if (readOnly(item)) {
+    const copy = async () => {
+      setBusy(true);
+      setError(null);
+      try {
+        onCopied(await api.copyItem<T>(kind, item.id));
+      } catch (e) {
+        setError(errorText(e));
+        setBusy(false);
+      }
+    };
+    return (
+      <div className="shared-note">
+        <p>
+          <strong>{item.owner_name ?? 'The other person'}</strong> shared this {word} with you. You can use it, but only they can
+          change it. Make a copy to change your own version.
+        </p>
+        <button type="button" className="secondary" disabled={busy} onClick={() => void copy()}>
+          {busy ? 'Copying…' : 'Make a copy'}
+        </button>
+        {error && <p className="form-error">{error}</p>}
+      </div>
+    );
+  }
+
+  const toggle = async (on: boolean) => {
+    setBusy(true);
+    setError(null);
+    try {
+      setShared((await api.setSharing(kind, item.id, on)).shared);
+    } catch (e) {
+      setError(errorText(e));
+    }
+    setBusy(false);
+  };
+  if (other === undefined) return null;
+  return (
+    <div className="field">
+      <label className={`toggle${other ? '' : ' disabled'}`}>
+        <input type="checkbox" checked={shared} disabled={!other || busy} onChange={(e) => void toggle(e.target.checked)} />
+        <span>{other ? `Share with ${other}` : 'Share'}</span>
+      </label>
+      <p className="hint">
+        {other
+          ? shared
+            ? `${other} can see this ${word} and play with it, but can't change it.${SHARES_TOO[kind] ?? ''}`
+            : `Only you can see this ${word}. Share it to let ${other} play with it too (they can't change it).${SHARES_TOO[kind] ?? ''}`
+          : `Only you can see this ${word}. When someone else has an account, you can share it with them.`}
+      </p>
+      {error && <p className="form-error">{error}</p>}
+    </div>
   );
 }

@@ -1,3 +1,4 @@
+import { requestScope } from './scope.js';
 import { randomBytes, scryptSync, timingSafeEqual, createHash } from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { Db } from './db.js';
@@ -49,8 +50,11 @@ export async function login(db: Db, name: string, password: string) {
 }
 
 export async function userFromToken(db: Db, token: string) {
-  const rows = await db.query<{ id: string; name: string }>(
-    `SELECT u.id, u.name FROM sessions s JOIN users u ON u.id = s.user_id
+  // owner: the first account, made when the server was set up. Only the owner can change the
+  // API keys and make or restore backups (a backup holds everyone's chats).
+  const rows = await db.query<{ id: string; name: string; owner: boolean }>(
+    `SELECT u.id, u.name, (u.id = (SELECT id FROM users ORDER BY created_at, id LIMIT 1)) AS owner
+     FROM sessions s JOIN users u ON u.id = s.user_id
      WHERE s.token_hash = $1`,
     [hashToken(token)],
   );
@@ -59,7 +63,7 @@ export async function userFromToken(db: Db, token: string) {
 
 declare module 'fastify' {
   interface FastifyRequest {
-    user?: { id: string; name: string };
+    user?: { id: string; name: string; owner?: boolean };
   }
 }
 
@@ -94,5 +98,7 @@ export function requireAuth(db: Db) {
       return;
     }
     req.user = user;
+    const scope = requestScope.getStore();
+    if (scope) scope.userId = user.id;
   };
 }

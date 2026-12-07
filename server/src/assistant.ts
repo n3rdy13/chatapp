@@ -207,6 +207,7 @@ Rules:
 - Valid JSON only: double quotes, escape quotes and newlines inside strings (\\" and \\n).
 - Write full, finished text in every field, never "…" or placeholders.
 - To change something already in the library, include its "id" and give the complete updated item (every field, not only the changed ones). For a lorebook, include the entries you're adding or changing (matched by title) and list titles to delete in "remove"; entries you leave out stay as they are.
+- Things marked read-only were shared by the other person: you can't change them. To make a changed version, draft a new item without an "id" (a copy with a new name).
 - A scenario can name characters, lorebooks and a rulebook that you are drafting in the same reply. They need to be saved before the scenario.
 - Outside the blocks, say in a sentence or two what you made and what you could do next. Don't repeat the draft's content in your text.
 - Only make drafts when they're wanted or clearly useful. Just talk when ${userName} is still deciding.`);
@@ -277,16 +278,20 @@ export function registerAssistant(
     return (await db.query<any>('SELECT * FROM assistant_messages WHERE thread_id = $1 ORDER BY created_at, id', [threadId])).map(decode);
   }
 
-  // Everything the assistant may see. Adult items only in adult conversations.
-  async function library(adult: boolean): Promise<LibraryItem[]> {
-    const where = adult ? '' : 'WHERE adult = false';
+  // Everything the assistant may see: your own things and things shared with you.
+  // Adult items only in adult conversations.
+  async function library(adult: boolean, userId: string): Promise<LibraryItem[]> {
+    const where = `WHERE (created_by = $1 OR shared)${adult ? '' : ' AND adult = false'}`;
+    const names = new Map((await db.query<any>('SELECT id, name FROM users')).map((u: any) => [u.id, u.name]));
+    // Things shared with you can't be changed, only copied.
+    const note = (row: any) => (row.created_by === userId ? '' : ` [shared by ${names.get(row.created_by) ?? 'the other person'}: read-only]`);
     const items: LibraryItem[] = [];
-    for (const c of await db.query<any>(`SELECT * FROM characters ${where} ORDER BY name LIMIT 200`)) {
+    for (const c of await db.query<any>(`SELECT * FROM characters ${where} ORDER BY name LIMIT 200`, [userId])) {
       items.push({
         type: 'character',
         id: c.id,
         name: c.name,
-        summary: clip(c.description, 120),
+        summary: clip(c.description, 120) + note(c),
         full: {
           name: c.name,
           description: c.description,
@@ -299,7 +304,7 @@ export function registerAssistant(
         },
       });
     }
-    const books = await db.query<any>(`SELECT * FROM lorebooks ${where} ORDER BY name LIMIT 100`);
+    const books = await db.query<any>(`SELECT * FROM lorebooks ${where} ORDER BY name LIMIT 100`, [userId]);
     const entries = books.length
       ? (await db.query<any>('SELECT * FROM lore_entries WHERE lorebook_id = ANY($1) ORDER BY priority DESC, title', [books.map((b) => b.id)])).map(
           entryFromRow,
@@ -311,7 +316,7 @@ export function registerAssistant(
         type: 'lorebook',
         id: b.id,
         name: b.name,
-        summary: clip(`${mine.length} entries${b.description ? `. ${b.description}` : ''}`, 120),
+        summary: clip(`${mine.length} entries${b.description ? `. ${b.description}` : ''}`, 120) + note(b),
         full: {
           name: b.name,
           description: b.description,
@@ -320,16 +325,16 @@ export function registerAssistant(
         },
       });
     }
-    for (const r of await db.query<any>(`SELECT * FROM rulebooks ${where} ORDER BY name LIMIT 100`)) {
+    for (const r of await db.query<any>(`SELECT * FROM rulebooks ${where} ORDER BY name LIMIT 100`, [userId])) {
       items.push({
         type: 'rulebook',
         id: r.id,
         name: r.name,
-        summary: clip(r.rules, 100),
+        summary: clip(r.rules, 100) + note(r),
         full: { name: r.name, rules: r.rules, player_dice: r.player_dice, ai_dice: r.ai_dice, adult: r.adult },
       });
     }
-    for (const s of await db.query<any>(`SELECT * FROM scenarios ${where} ORDER BY name LIMIT 100`)) {
+    for (const s of await db.query<any>(`SELECT * FROM scenarios ${where} ORDER BY name LIMIT 100`, [userId])) {
       const cast = await db.query<any>(
         'SELECT c.name FROM scenario_characters sc JOIN characters c ON c.id = sc.character_id WHERE sc.scenario_id = $1 ORDER BY sc.position',
         [s.id],
@@ -343,7 +348,7 @@ export function registerAssistant(
         type: 'scenario',
         id: s.id,
         name: s.name,
-        summary: clip(`${cast.map((c) => c.name).join(', ')}${cast.length ? '. ' : ''}${s.premise}`, 120),
+        summary: clip(`${cast.map((c) => c.name).join(', ')}${cast.length ? '. ' : ''}${s.premise}`, 120) + note(s),
         full: {
           name: s.name,
           premise: s.premise,
@@ -381,7 +386,7 @@ export function registerAssistant(
 
   async function generate(req: FastifyRequest, reply: any, thread: any) {
     const msgs = await messagesOf(thread.id);
-    const lib = await library(thread.adult);
+    const lib = await library(thread.adult, req.user!.id);
     // Items named in the last two of your messages get their full details.
     const recentText = msgs
       .filter((m) => m.role === 'user')

@@ -11,7 +11,17 @@ export interface Me {
   adult_model_configured?: boolean;
 }
 
-export interface StoryCharacter {
+// Who a library item belongs to. Everything is private to whoever made it unless they share
+// it; shared things can be used by the other person but only changed by the one who made it.
+export interface Owned {
+  created_by?: string;
+  shared?: boolean;
+  mine?: boolean;
+  owner_name?: string | null;
+}
+export type LibraryKind = 'characters' | 'scenarios' | 'lorebooks' | 'rulebooks';
+
+export interface StoryCharacter extends Owned {
   id: string;
   name: string;
   description: string;
@@ -27,7 +37,7 @@ export interface StoryCharacter {
   portrait_id?: string | null;
 }
 
-export type CharacterDraft = Omit<StoryCharacter, 'id' | 'portrait_id'>;
+export type CharacterDraft = Omit<StoryCharacter, 'id' | 'portrait_id' | keyof Owned>;
 
 export const emptyDraft = (): CharacterDraft => ({
   name: '',
@@ -165,7 +175,7 @@ export interface LoreEntry {
   priority: number;
 }
 
-export interface Lorebook {
+export interface Lorebook extends Owned {
   id: string;
   name: string;
   description: string;
@@ -176,7 +186,7 @@ export interface Lorebook {
   entries?: LoreEntry[];
 }
 
-export type LorebookDraft = Omit<Lorebook, 'id' | 'entry_count' | 'entries' | 'adult'> & {
+export type LorebookDraft = Omit<Lorebook, 'id' | 'entry_count' | 'entries' | 'adult' | keyof Owned> & {
   adult?: boolean;
   entries: LoreEntry[];
 };
@@ -184,7 +194,7 @@ export type LorebookDraft = Omit<Lorebook, 'id' | 'entry_count' | 'entries' | 'a
 export const emptyEntry = (): LoreEntry => ({ title: '', keys: [], content: '', always_on: false, enabled: true, priority: 0 });
 export const emptyLorebook = (): LorebookDraft => ({ name: '', description: '', scan_depth: 4, budget: 4000, adult: false, entries: [] });
 
-export interface Rulebook {
+export interface Rulebook extends Owned {
   id: string;
   name: string;
   rules: string;
@@ -192,10 +202,10 @@ export interface Rulebook {
   ai_dice: boolean;
   adult: boolean;
 }
-export type RulebookDraft = Omit<Rulebook, 'id'>;
+export type RulebookDraft = Omit<Rulebook, 'id' | keyof Owned>;
 export const emptyRulebook = (): RulebookDraft => ({ name: '', rules: '', player_dice: true, ai_dice: false, adult: false });
 
-export interface Scenario {
+export interface Scenario extends Owned {
   id: string;
   name: string;
   premise: string;
@@ -230,6 +240,9 @@ export type Source = 'app' | 'server' | 'default' | null;
 
 export interface AppSettings {
   keys: Record<string, { set: boolean; hint?: string; source: Source }>;
+  // The keys are shared; only the account that set up the app (keys_owner) changes them.
+  keys_editable?: boolean;
+  keys_owner?: string | null;
   // Hosts marked as writing nonsense, per model.
   blocked_hosts?: Record<string, string[]>;
   options: {

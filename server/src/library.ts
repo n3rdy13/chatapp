@@ -5,10 +5,60 @@ import { newId } from './db.js';
 import { readCardJson } from './cards.js';
 import { normalizeLorebook, type LoreEntry } from './lore.js';
 
-// The shared library beyond characters: lorebooks, rulebooks and scenarios.
+// The library beyond characters: lorebooks, rulebooks and scenarios.
 // Like characters, anything marked adult is invisible while the adult profile is locked.
+//
+// Everything in the library is private to the person who made it, unless they share it.
+// The other person can then see it and use it (start chats with it, link it), but not change
+// or delete it; they can make their own copy. Sharing a scenario also shares its characters,
+// lorebooks and rulebook, and sharing a character shares its lorebooks, because a chat needs them.
 
 export const isUnlocked = (req: FastifyRequest) => req.headers['x-adult-unlocked'] === '1';
+
+export type LibraryTable = 'lorebooks' | 'rulebooks' | 'scenarios' | 'characters';
+export const LIBRARY_TABLES: LibraryTable[] = ['characters', 'scenarios', 'lorebooks', 'rulebooks'];
+
+// May this person see this row right now?
+export const canSee = (row: any, req: FastifyRequest) =>
+  !!row && (!row.adult || isUnlocked(req)) && (row.created_by === req.user?.id || !!row.shared);
+
+// SQL for "mine or shared with me" (the user id is parameter $n).
+export const seeSql = (n: number, alias = '') => `(${alias}created_by = $${n} OR ${alias}shared)`;
+
+// Adds whose it is: mine (you made it) and owner_name.
+export async function withOwner<T extends { created_by: string }>(db: Db, rows: T[], req: FastifyRequest) {
+  const names = new Map((await db.query<any>('SELECT id, name FROM users')).map((u: any) => [u.id, u.name]));
+  return rows.map((r) => ({ ...r, mine: r.created_by === req.user?.id, owner_name: names.get(r.created_by) ?? null }));
+}
+
+const NOT_YOURS = "This was shared with you, so only the person who made it can change it. Make a copy to change it.";
+
+// When something shared uses other things, they're shared too (only ones the same person made).
+export async function shareLinked(db: Db, table: LibraryTable, rowId: string) {
+  const row = (await db.query<any>(`SELECT * FROM ${table} WHERE id = $1`, [rowId]))[0];
+  if (!row?.shared) return;
+  const owner = row.created_by;
+  if (table === 'scenarios') {
+    await db.query(
+      'UPDATE characters SET shared = true WHERE created_by = $2 AND id IN (SELECT character_id FROM scenario_characters WHERE scenario_id = $1)',
+      [rowId, owner],
+    );
+    await db.query(
+      'UPDATE lorebooks SET shared = true WHERE created_by = $2 AND id IN (SELECT lorebook_id FROM scenario_lorebooks WHERE scenario_id = $1)',
+      [rowId, owner],
+    );
+    if (row.rulebook_id) await db.query('UPDATE rulebooks SET shared = true WHERE created_by = $2 AND id = $1', [row.rulebook_id, owner]);
+    for (const c of await db.query<any>('SELECT character_id FROM scenario_characters WHERE scenario_id = $1', [rowId])) {
+      await shareLinked(db, 'characters', c.character_id);
+    }
+  }
+  if (table === 'characters') {
+    await db.query(
+      'UPDATE lorebooks SET shared = true WHERE created_by = $2 AND id IN (SELECT lorebook_id FROM character_lorebooks WHERE character_id = $1)',
+      [rowId, owner],
+    );
+  }
+}
 
 const entryBody = z.object({
   title: z.string().max(200).default(''),
@@ -76,9 +126,23 @@ export function registerLibrary(app: FastifyInstance, db: Db, auth: preHandlerHo
   const notFound = (reply: FastifyReply) => reply.code(404).send({ error: 'not found' });
 
   // A row that exists and may be seen right now, or null.
-  async function visible(table: 'lorebooks' | 'rulebooks' | 'scenarios' | 'characters', rowId: string, req: FastifyRequest) {
+  async function visible(table: LibraryTable, rowId: string, req: FastifyRequest) {
     const row = (await db.query<any>(`SELECT * FROM ${table} WHERE id = $1`, [rowId]))[0];
-    return row && (!row.adult || isUnlocked(req)) ? row : null;
+    return canSee(row, req) ? row : null;
+  }
+
+  // A row this person made (so may change), or null after sending the reason.
+  async function owned(table: LibraryTable, rowId: string, req: FastifyRequest, reply: FastifyReply) {
+    const row = await visible(table, rowId, req);
+    if (!row) {
+      notFound(reply);
+      return null;
+    }
+    if (row.created_by !== req.user!.id) {
+      reply.code(403).send({ error: NOT_YOURS });
+      return null;
+    }
+    return row;
   }
 
   // Checks that every id exists and is visible. Returns the rows, or the first bad id.
@@ -96,9 +160,9 @@ export function registerLibrary(app: FastifyInstance, db: Db, auth: preHandlerHo
   app.get('/lorebooks', { preHandler: auth }, async (req) =>
     db.query(
       `SELECT l.*, (SELECT count(*)::int FROM lore_entries e WHERE e.lorebook_id = l.id) AS entry_count
-       FROM lorebooks l WHERE ($1::boolean OR l.adult = false) ORDER BY l.name`,
-      [isUnlocked(req)],
-    ),
+       FROM lorebooks l WHERE ($1::boolean OR l.adult = false) AND ${seeSql(2, 'l.')} ORDER BY l.name`,
+      [isUnlocked(req), req.user!.id],
+    ).then((rows) => withOwner(db, rows as any[], req)),
   );
 
   async function insertEntries(bookId: string, entries: z.infer<typeof entryBody>[]) {
@@ -123,38 +187,39 @@ export function registerLibrary(app: FastifyInstance, db: Db, auth: preHandlerHo
       [bookId, req.user!.id, b.name, b.description, b.scan_depth, b.budget, b.adult],
     );
     await insertEntries(bookId, b.entries);
-    return reply.code(201).send(await lorebookWithEntries(bookId));
+    return reply.code(201).send(await lorebookWithEntries(bookId, req));
   });
 
-  async function lorebookWithEntries(bookId: string) {
+  async function lorebookWithEntries(bookId: string, req: FastifyRequest) {
     const book = (await db.query<any>('SELECT * FROM lorebooks WHERE id = $1', [bookId]))[0];
     const entries = await db.query<any>(
       'SELECT * FROM lore_entries WHERE lorebook_id = $1 ORDER BY always_on DESC, priority DESC, title',
       [bookId],
     );
-    return { ...book, entries: entries.map(entryFromRow) };
+    return { ...(await withOwner(db, [book], req))[0], entries: entries.map(entryFromRow) };
   }
 
   app.get('/lorebooks/:id', { preHandler: auth }, async (req, reply) => {
     if (!(await visible('lorebooks', id(req), req))) return notFound(reply);
-    return lorebookWithEntries(id(req));
+    return lorebookWithEntries(id(req), req);
   });
 
   app.put('/lorebooks/:id', { preHandler: auth }, async (req, reply) => {
     const body = lorebookBody.safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
     const b = body.data;
-    if (!(await visible('lorebooks', id(req), req)) || (b.adult && !isUnlocked(req))) return notFound(reply);
+    if (b.adult && !isUnlocked(req)) return notFound(reply);
+    if (!(await owned('lorebooks', id(req), req, reply))) return reply;
     await db.query(
       `UPDATE lorebooks SET name=$2, description=$3, scan_depth=$4, budget=$5, adult=$6, updated_at=now() WHERE id=$1`,
       [id(req), b.name, b.description, b.scan_depth, b.budget, b.adult],
     );
     await spreadAdult(db);
-    return lorebookWithEntries(id(req));
+    return lorebookWithEntries(id(req), req);
   });
 
   app.delete('/lorebooks/:id', { preHandler: auth }, async (req, reply) => {
-    if (!(await visible('lorebooks', id(req), req))) return notFound(reply);
+    if (!(await owned('lorebooks', id(req), req, reply))) return reply;
     await db.query('DELETE FROM lorebooks WHERE id = $1', [id(req)]);
     return reply.code(204).send();
   });
@@ -162,7 +227,7 @@ export function registerLibrary(app: FastifyInstance, db: Db, auth: preHandlerHo
   app.post('/lorebooks/:id/entries', { preHandler: auth }, async (req, reply) => {
     const body = entryBody.safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
-    if (!(await visible('lorebooks', id(req), req))) return notFound(reply);
+    if (!(await owned('lorebooks', id(req), req, reply))) return reply;
     const e = body.data;
     const rows = await db.query(
       `INSERT INTO lore_entries (id, lorebook_id, title, keys, content, always_on, enabled, priority)
@@ -173,15 +238,20 @@ export function registerLibrary(app: FastifyInstance, db: Db, auth: preHandlerHo
     return reply.code(201).send(entryFromRow(rows[0]));
   });
 
-  async function entryVisible(entryId: string, req: FastifyRequest) {
+  // An entry in a lorebook this person made (so may change), or null after sending the reason.
+  async function entryOwned(entryId: string, req: FastifyRequest, reply: FastifyReply) {
     const e = (await db.query<any>('SELECT lorebook_id FROM lore_entries WHERE id = $1', [entryId]))[0];
-    return e && (await visible('lorebooks', e.lorebook_id, req)) ? e : null;
+    if (!e) {
+      notFound(reply);
+      return null;
+    }
+    return (await owned('lorebooks', e.lorebook_id, req, reply)) ? e : null;
   }
 
   app.put('/lore-entries/:id', { preHandler: auth }, async (req, reply) => {
     const body = entryBody.safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
-    if (!(await entryVisible(id(req), req))) return notFound(reply);
+    if (!(await entryOwned(id(req), req, reply))) return reply;
     const e = body.data;
     const rows = await db.query(
       `UPDATE lore_entries SET title=$2, keys=$3, content=$4, always_on=$5, enabled=$6, priority=$7 WHERE id=$1 RETURNING *`,
@@ -191,7 +261,7 @@ export function registerLibrary(app: FastifyInstance, db: Db, auth: preHandlerHo
   });
 
   app.delete('/lore-entries/:id', { preHandler: auth }, async (req, reply) => {
-    if (!(await entryVisible(id(req), req))) return notFound(reply);
+    if (!(await entryOwned(id(req), req, reply))) return reply;
     await db.query('DELETE FROM lore_entries WHERE id = $1', [id(req)]);
     return reply.code(204).send();
   });
@@ -212,7 +282,9 @@ export function registerLibrary(app: FastifyInstance, db: Db, auth: preHandlerHo
 
   // ================= rulebooks =================
   app.get('/rulebooks', { preHandler: auth }, async (req) =>
-    db.query('SELECT * FROM rulebooks WHERE ($1::boolean OR adult = false) ORDER BY name', [isUnlocked(req)]),
+    db
+      .query(`SELECT * FROM rulebooks WHERE ($1::boolean OR adult = false) AND ${seeSql(2)} ORDER BY name`, [isUnlocked(req), req.user!.id])
+      .then((rows) => withOwner(db, rows as any[], req)),
   );
 
   app.post('/rulebooks', { preHandler: auth }, async (req, reply) => {
@@ -225,37 +297,39 @@ export function registerLibrary(app: FastifyInstance, db: Db, auth: preHandlerHo
        VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
       [newId(), req.user!.id, r.name, r.rules, r.player_dice, r.ai_dice, r.adult],
     );
-    return reply.code(201).send(rows[0]);
+    return reply.code(201).send((await withOwner(db, rows as any[], req))[0]);
   });
 
   app.get('/rulebooks/:id', { preHandler: auth }, async (req, reply) => {
     const row = await visible('rulebooks', id(req), req);
-    return row ?? notFound(reply);
+    return row ? (await withOwner(db, [row], req))[0] : notFound(reply);
   });
 
   app.put('/rulebooks/:id', { preHandler: auth }, async (req, reply) => {
     const body = rulebookBody.safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
     const r = body.data;
-    if (!(await visible('rulebooks', id(req), req)) || (r.adult && !isUnlocked(req))) return notFound(reply);
+    if (r.adult && !isUnlocked(req)) return notFound(reply);
+    if (!(await owned('rulebooks', id(req), req, reply))) return reply;
     const rows = await db.query(
       `UPDATE rulebooks SET name=$2, rules=$3, player_dice=$4, ai_dice=$5, adult=$6, updated_at=now() WHERE id=$1 RETURNING *`,
       [id(req), r.name, r.rules, r.player_dice, r.ai_dice, r.adult],
     );
     await spreadAdult(db);
-    return rows[0];
+    return (await withOwner(db, rows as any[], req))[0];
   });
 
   app.delete('/rulebooks/:id', { preHandler: auth }, async (req, reply) => {
-    if (!(await visible('rulebooks', id(req), req))) return notFound(reply);
+    if (!(await owned('rulebooks', id(req), req, reply))) return reply;
     await db.query('DELETE FROM rulebooks WHERE id = $1', [id(req)]);
     return reply.code(204).send();
   });
 
   // ================= scenarios =================
-  async function scenarioView(scenarioId: string) {
-    const s = (await db.query<any>('SELECT * FROM scenarios WHERE id = $1', [scenarioId]))[0];
-    if (!s) return null;
+  async function scenarioView(scenarioId: string, req?: FastifyRequest) {
+    const found = (await db.query<any>('SELECT * FROM scenarios WHERE id = $1', [scenarioId]))[0];
+    if (!found) return null;
+    const s = req ? (await withOwner(db, [found], req))[0] : found;
     const cast = await db.query<any>(
       `SELECT c.id, c.name, c.adult FROM scenario_characters sc JOIN characters c ON c.id = sc.character_id
        WHERE sc.scenario_id = $1 ORDER BY sc.position`,
@@ -281,11 +355,11 @@ export function registerLibrary(app: FastifyInstance, db: Db, auth: preHandlerHo
 
   app.get('/scenarios', { preHandler: auth }, async (req) => {
     const rows = await db.query<any>(
-      'SELECT id FROM scenarios WHERE ($1::boolean OR adult = false) ORDER BY name',
-      [isUnlocked(req)],
+      `SELECT id FROM scenarios WHERE ($1::boolean OR adult = false) AND ${seeSql(2)} ORDER BY name`,
+      [isUnlocked(req), req.user!.id],
     );
     const out = [];
-    for (const r of rows) out.push(await scenarioView(r.id));
+    for (const r of rows) out.push(await scenarioView(r.id, req));
     return out;
   });
 
@@ -332,16 +406,16 @@ export function registerLibrary(app: FastifyInstance, db: Db, auth: preHandlerHo
       [scenarioId, req.user!.id, s.name, s.premise, s.opening, s.rulebook_id, s.adult],
     );
     await saveLinks(scenarioId, s.character_ids, s.lorebook_ids);
-    return reply.code(201).send(await scenarioView(scenarioId));
+    return reply.code(201).send(await scenarioView(scenarioId, req));
   });
 
   app.get('/scenarios/:id', { preHandler: auth }, async (req, reply) => {
     if (!(await visible('scenarios', id(req), req))) return notFound(reply);
-    return scenarioView(id(req));
+    return scenarioView(id(req), req);
   });
 
   app.put('/scenarios/:id', { preHandler: auth }, async (req, reply) => {
-    if (!(await visible('scenarios', id(req), req))) return notFound(reply);
+    if (!(await owned('scenarios', id(req), req, reply))) return reply;
     const s = await prepareScenario(req, reply);
     if (!s) return;
     await db.query(
@@ -351,16 +425,69 @@ export function registerLibrary(app: FastifyInstance, db: Db, auth: preHandlerHo
     await saveLinks(id(req), s.character_ids, s.lorebook_ids);
     // Chats from this scenario follow its adult setting.
     await db.query('UPDATE chats SET adult = $2 WHERE scenario_id = $1', [id(req), s.adult]);
-    return scenarioView(id(req));
+    await shareLinked(db, 'scenarios', id(req));
+    return scenarioView(id(req), req);
   });
 
   app.delete('/scenarios/:id', { preHandler: auth }, async (req, reply) => {
-    if (!(await visible('scenarios', id(req), req))) return notFound(reply);
+    if (!(await owned('scenarios', id(req), req, reply))) return reply;
     const inUse = await db.query('SELECT 1 FROM chats WHERE scenario_id = $1 LIMIT 1', [id(req)]);
     if (inUse.length) return reply.code(409).send({ error: 'scenario has chats' });
     await db.query('DELETE FROM scenarios WHERE id = $1', [id(req)]);
     return reply.code(204).send();
   });
 
-  return { scenarioView, visible, allVisible };
+  // ================= sharing and copies =================
+  const tableOf = (req: FastifyRequest) => {
+    const t = (req.params as any).kind;
+    return LIBRARY_TABLES.includes(t) ? (t as LibraryTable) : null;
+  };
+
+  // Share something you made with the other person, or stop sharing it.
+  app.put('/:kind/:id/sharing', { preHandler: auth }, async (req, reply) => {
+    const table = tableOf(req);
+    const body = z.object({ shared: z.boolean() }).safeParse(req.body);
+    if (!table || !body.success) return reply.code(400).send({ error: 'invalid body' });
+    if (!(await owned(table, id(req), req, reply))) return reply;
+    await db.query(`UPDATE ${table} SET shared = $2 WHERE id = $1`, [id(req), body.data.shared]);
+    await shareLinked(db, table, id(req));
+    return { shared: body.data.shared };
+  });
+
+  // Your own copy of something shared with you (or of your own), private to you.
+  // Characters are copied in app.ts (their portrait comes along).
+  app.post('/:kind/:id/copy', { preHandler: auth }, async (req, reply) => {
+    const table = tableOf(req);
+    if (!table || table === 'characters') return reply.code(400).send({ error: 'invalid body' });
+    const row = await visible(table, id(req), req);
+    if (!row) return notFound(reply);
+    const newRowId = newId();
+    const me = req.user!.id;
+    const name = `${row.name} (copy)`.slice(0, 200);
+    if (table === 'lorebooks') {
+      await db.query(
+        'INSERT INTO lorebooks (id, created_by, name, description, scan_depth, budget, adult) VALUES ($1,$2,$3,$4,$5,$6,$7)',
+        [newRowId, me, name, row.description, row.scan_depth, row.budget, row.adult],
+      );
+      const entries = (await db.query<any>('SELECT * FROM lore_entries WHERE lorebook_id = $1', [row.id])).map(entryFromRow);
+      await insertEntries(newRowId, entries as any);
+      return reply.code(201).send(await lorebookWithEntries(newRowId, req));
+    }
+    if (table === 'rulebooks') {
+      const rows = await db.query(
+        `INSERT INTO rulebooks (id, created_by, name, rules, player_dice, ai_dice, adult) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+        [newRowId, me, name, row.rules, row.player_dice, row.ai_dice, row.adult],
+      );
+      return reply.code(201).send((await withOwner(db, rows as any[], req))[0]);
+    }
+    const view = (await scenarioView(row.id))!;
+    await db.query(
+      `INSERT INTO scenarios (id, created_by, name, premise, opening, rulebook_id, adult) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+      [newRowId, me, name, row.premise, row.opening, row.rulebook_id, row.adult],
+    );
+    await saveLinks(newRowId, view.character_ids, view.lorebook_ids);
+    return reply.code(201).send(await scenarioView(newRowId, req));
+  });
+
+  return { scenarioView, visible, owned, allVisible };
 }

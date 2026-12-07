@@ -4,15 +4,17 @@ import { go } from '../router';
 import { useApp } from '../state';
 import { speaker, speechSupported, useSpeechError } from '../speech';
 import { VoicePicker } from '../VoicePicker';
-import { emptyDraft, type CharacterDraft, type CharacterRef, type ImportedCard, type Lorebook, type LorebookDraft, type StoryCharacter } from '../types';
+import { emptyDraft, type CharacterDraft, type CharacterRef, type ImportedCard, type Lorebook, type LorebookDraft, type StoryCharacter, type Owned } from '../types';
 import { AdultBadge, Empty, ErrorBanner, Sheet } from '../ui';
-import { AdultToggle, LibraryHeader, MultiPick } from './LibraryParts';
+import { AdultToggle, LibraryHeader, MultiPick, OwnerTag, readOnly, Sharing } from './LibraryParts';
 import { Avatar, PictureImg, PictureViewer } from '../pictures';
 import { CardSearchSheet } from './CardSearch';
 
 // What the editor is open for: a new character, an imported card, or an existing one.
 export interface Editing {
   id: string | null;
+  // The saved item, for whose it is and sharing.
+  item?: Owned & { id: string; name: string };
   draft: CharacterDraft;
   // A lorebook that came inside an imported card.
   cardLorebook?: LorebookDraft;
@@ -20,6 +22,8 @@ export interface Editing {
   cardPicture?: string;
   portraitId?: string | null;
 }
+
+const editingFor = (c: StoryCharacter): Editing => ({ id: c.id, draft: { ...c }, portraitId: c.portrait_id, item: c });
 
 // A card's picture can be big: made smaller first (like any picture you upload).
 async function shrinkBase64(b64: string): Promise<string> {
@@ -68,7 +72,7 @@ export function Characters() {
 
   // Paints a portrait for every character that doesn't have one yet, one at a time.
   const paintMissing = async () => {
-    const missing = (characters ?? []).filter((c) => !c.portrait_id);
+    const missing = (characters ?? []).filter((c) => !c.portrait_id && c.mine !== false);
     if (!missing.length) return;
     const n = missing.length;
     if (!confirm(`Make ${n === 1 ? 'a portrait' : `${n} portraits`} from ${n === 1 ? 'the character\'s' : 'their'} Appearance? Each is one picture on your picture service.`)) return;
@@ -87,7 +91,7 @@ export function Characters() {
     setPainting(null);
     await load();
   };
-  const missingCount = (characters ?? []).filter((c) => !c.portrait_id).length;
+  const missingCount = (characters ?? []).filter((c) => !c.portrait_id && c.mine !== false).length;
 
   // The imported card opens in the editor so you can review it before anything is saved.
   const onImport = async (file: File | undefined) => {
@@ -139,12 +143,12 @@ export function Characters() {
               <button
                 type="button"
                 className="row-main as-button with-avatar"
-                onClick={() => setEditing({ id: c.id, draft: { ...c }, portraitId: c.portrait_id })}
+                onClick={() => setEditing(editingFor(c))}
               >
                 <Avatar id={c.portrait_id} name={c.name} />
                 <div className="grow">
                   <div className="row-title">
-                    {c.name} {c.adult && <AdultBadge />}
+                    {c.name} {c.adult && <AdultBadge />} <OwnerTag item={c} />
                   </div>
                   {c.description && <div className="row-sub clamp">{c.description}</div>}
                 </div>
@@ -167,7 +171,12 @@ export function Characters() {
       )}
       {editing && (
         <CharacterEditor
+          key={editing.id ?? 'new'}
           editing={editing}
+          onCopied={(copy) => {
+            void load();
+            setEditing(editingFor(copy));
+          }}
           onClose={() => {
             setEditing(null);
             void load(); // the portrait may have changed
@@ -186,11 +195,17 @@ export function CharacterEditor({
   editing,
   onClose,
   onSaved,
+  onCopied,
 }: {
   editing: Editing;
   onClose: () => void;
   onSaved: (savedId?: string) => void;
+  // After making your own copy of something shared with you (otherwise the editor closes).
+  onCopied?: (copy: StoryCharacter) => void;
 }) {
+  // Something shared with you: shown, but only the person who made it can change it.
+  const locked = readOnly(editing.item);
+  const copied = (copy: StoryCharacter) => (onCopied ? onCopied(copy) : onSaved(copy.id));
   const speechError = useSpeechError();
   const [draft, setDraft] = useState<CharacterDraft>(editing.draft);
   const [lorebooks, setLorebooks] = useState<Lorebook[]>([]);
@@ -263,20 +278,26 @@ export function CharacterEditor({
 
   return (
     <Sheet
-      title={editing.id ? 'Edit character' : 'New character'}
+      title={locked ? 'Shared character' : editing.id ? 'Edit character' : 'New character'}
       onClose={onClose}
       actions={
-        <button type="button" className="text-btn strong" disabled={!draft.name.trim() || saving} onClick={() => void save()}>
-          Save
-        </button>
+        locked ? undefined : (
+          <button type="button" className="text-btn strong" disabled={!draft.name.trim() || saving} onClick={() => void save()}>
+            Save
+          </button>
+        )
       }
     >
       <div className="form">
+        {locked && editing.item && <Sharing<StoryCharacter> kind="characters" item={editing.item} onCopied={copied} />}
+        <fieldset className="bare" disabled={locked}>
         <label className="field">
           <span>Name</span>
           <input value={draft.name} onChange={(e) => set('name', e.target.value)} />
         </label>
-        {editing.id ? (
+        {editing.id && locked ? (
+          editing.portraitId ? <div className="portrait-row"><Avatar id={editing.portraitId} name={draft.name} /></div> : null
+        ) : editing.id ? (
           <PortraitPicker characterId={editing.id} name={draft.name} initial={editing.portraitId ?? null} />
         ) : editing.cardPicture ? (
           <label className="toggle with-picture">
@@ -287,7 +308,7 @@ export function CharacterEditor({
         ) : (
           <p className="hint">Save the character first, then you can make or upload a portrait.</p>
         )}
-        {editing.id && <CharacterRefs characterId={editing.id} adult={draft.adult} />}
+        {editing.id && !locked && <CharacterRefs characterId={editing.id} adult={draft.adult} />}
         {area('description', 'Description', 'Background, and how they come across')}
         {area('appearance', 'Appearance', 'What they look like: age, build, hair, eyes, clothes, anything distinctive. Used for pictures.', 3)}
         {area('personality', 'Personality', 'How they think, talk and behave')}
@@ -343,12 +364,14 @@ export function CharacterEditor({
 
         <AdultToggle checked={draft.adult} onChange={(v) => set('adult', v)} what="character" />
 
+        {!locked && editing.item && <Sharing<StoryCharacter> kind="characters" item={editing.item} onCopied={copied} />}
         {error && <p className="form-error">{error}</p>}
-        {editing.id && (
+        {editing.id && !locked && (
           <button type="button" className="danger" onClick={() => void remove()}>
             Delete character
           </button>
         )}
+        </fieldset>
       </div>
     </Sheet>
   );

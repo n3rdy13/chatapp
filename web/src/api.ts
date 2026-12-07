@@ -20,6 +20,7 @@ import type {
   LoreEntry,
   Lorebook,
   LorebookDraft,
+  LibraryKind,
   Rulebook,
   RulebookDraft,
   Scenario,
@@ -209,6 +210,12 @@ class Api {
   createRulebook = (d: RulebookDraft) => this.json<Rulebook>('POST', '/rulebooks', d);
   updateRulebook = (id: string, d: RulebookDraft) => this.json<Rulebook>('PUT', `/rulebooks/${id}`, d);
   deleteRulebook = (id: string) => this.json<void>('DELETE', `/rulebooks/${id}`);
+
+  // ---- sharing: anything in the library is private until you share it ----
+  setSharing = (kind: LibraryKind, id: string, shared: boolean) =>
+    this.json<{ shared: boolean }>('PUT', `/${kind}/${id}/sharing`, { shared });
+  // Your own copy of something (usually something shared with you), to change as you like.
+  copyItem = <T,>(kind: LibraryKind, id: string) => this.json<T>('POST', `/${kind}/${id}/copy`);
 
   // ---- scenarios ----
   scenarios = () => this.json<Scenario[]>('GET', '/scenarios');

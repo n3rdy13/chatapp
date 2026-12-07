@@ -8,6 +8,7 @@ import { z } from 'zod';
 import type { Db } from './db.js';
 import { newId } from './db.js';
 import { cookieToken, createUser, endSession, login, loginCookie, requireAuth, userFromToken, verifyPassword } from './auth.js';
+import { requestScope } from './scope.js';
 import { parseCard } from './cards.js';
 import { addMessage, editMessage, newestLeafUnder, pathTo, siblings } from './tree.js';
 import { buildPrompt, fillNames, isSkip } from './prompt.js';
@@ -15,7 +16,7 @@ import { DEFAULT_MODEL, completeWithFallback, lookUpProvider, type Completer, ty
 import { ADULT_ONLY_OPTIONS, KEY_NAMES, OPTION_DEFAULTS, Settings, hint, type KeyName, type ModelKind, type OptionName } from './settings.js';
 import { defaultVoiceServices, parseVoice, type VoiceOption, type VoiceProvider, type VoiceService } from './voices.js';
 import { fetchOpenRouterModels, type ModelInfo } from './models.js';
-import { entryFromRow, isUnlocked, registerLibrary, spreadAdult } from './library.js';
+import { canSee as canSeeItem, entryFromRow, isUnlocked, registerLibrary, seeSql, shareLinked, spreadAdult, withOwner } from './library.js';
 import { chooseLore, type Lorebook } from './lore.js';
 import { aiDice as rollAiDice, applyRollCommand } from './dice.js';
 import { registerAssistant } from './assistant.js';
@@ -86,6 +87,8 @@ export function buildApp(opts: {
   const NO_ADULT_MODEL = 'No adult model chosen yet. Pick one in Settings › Adult models.';
   const app = Fastify({ logger: false, bodyLimit: 20 * 1024 * 1024 });
   app.register(cors, { origin: true });
+  // Each request gets its own scope; the login check fills in who it's for (scope.ts).
+  app.addHook('onRequest', (_req, _reply, done) => requestScope.run({ userId: null }, done));
   const auth = requireAuth(db);
   const library = registerLibrary(app, db, auth);
   registerAssistant(app, db, auth, { settings, completer, firstTokenMs, adultReady, noAdultModel: NO_ADULT_MODEL });
@@ -143,14 +146,18 @@ export function buildApp(opts: {
     onRestore: () => void videos.poll(),
   });
 
-  // Adds lorebook_ids to character rows.
-  async function withLorebooks<T extends { id: string }>(rows: T[]): Promise<(T & { lorebook_ids: string[] })[]> {
+  // Adds lorebook_ids (the ones this person can see) and whose it is to character rows.
+  async function withLorebooks<T extends { id: string; created_by: string }>(rows: T[], req: FastifyRequest) {
     if (!rows.length) return [];
-    const links = await db.query<{ character_id: string; lorebook_id: string }>(
-      'SELECT character_id, lorebook_id FROM character_lorebooks WHERE character_id = ANY($1)',
+    const links = await db.query<{ character_id: string; lorebook_id: string; created_by: string; shared: boolean; adult: boolean }>(
+      `SELECT cl.character_id, cl.lorebook_id, l.created_by, l.shared, l.adult
+       FROM character_lorebooks cl JOIN lorebooks l ON l.id = cl.lorebook_id WHERE cl.character_id = ANY($1)`,
       [rows.map((r) => r.id)],
     );
-    return rows.map((r) => ({ ...r, lorebook_ids: links.filter((l) => l.character_id === r.id).map((l) => l.lorebook_id) }));
+    return (await withOwner(db, rows, req)).map((r) => ({
+      ...r,
+      lorebook_ids: links.filter((l) => l.character_id === r.id && canSeeItem(l, req)).map((l) => l.lorebook_id),
+    }));
   }
 
   // Saves a character's lorebook links. Returns false if one isn't visible.
@@ -279,9 +286,11 @@ export function buildApp(opts: {
   // The adult model list is only shown while the adult profile is unlocked.
   async function settingsView(req: FastifyRequest) {
     const keys: Record<string, { set: boolean; hint?: string; source: string | null }> = {};
+    // The keys are shared and only the owner can change them; others just see whether one is set.
+    const owner = !!req.user?.owner;
     for (const name of KEY_NAMES) {
       const k = await settings.key(name);
-      keys[name] = { set: !!k.value, hint: k.value ? hint(k.value) : undefined, source: k.source };
+      keys[name] = { set: !!k.value, hint: k.value && owner ? hint(k.value) : undefined, source: k.source };
     }
     const models: Record<string, { list: string[]; source: string | null }> = { normal: await settings.models('normal') };
     if (isUnlocked(req)) models.adult = await settings.models('adult');
@@ -290,7 +299,8 @@ export function buildApp(opts: {
       if (ADULT_ONLY_OPTIONS.includes(name) && !isUnlocked(req)) continue;
       options[name] = await settings.option(name);
     }
-    return { keys, models, options, blocked_hosts: await visibleBlockedHosts(req) };
+    const ownerName = owner ? req.user!.name : (await db.query<any>('SELECT name FROM users ORDER BY created_at, id LIMIT 1'))[0]?.name;
+    return { keys, keys_editable: owner, keys_owner: ownerName ?? null, models, options, blocked_hosts: await visibleBlockedHosts(req) };
   }
 
   // Blocked hosts, leaving out adult-only models while Adult mode is off.
@@ -345,6 +355,9 @@ export function buildApp(opts: {
     const adultOption = ADULT_ONLY_OPTIONS.some((n) => (body.data.options as any)?.[n] !== undefined);
     if ((body.data.models?.adult !== undefined || adultOption) && !isUnlocked(req)) {
       return reply.code(403).send({ error: 'turn on Adult mode in Settings first' });
+    }
+    if (body.data.keys && Object.keys(body.data.keys).length && !req.user!.owner) {
+      return reply.code(403).send({ error: 'Only the account that set up the app can change the API keys.' });
     }
     for (const [name, value] of Object.entries(body.data.keys ?? {})) await settings.setKey(name as KeyName, value ?? null);
     for (const kind of ['normal', 'adult'] as ModelKind[]) {
@@ -452,10 +465,14 @@ export function buildApp(opts: {
     }
   });
 
-  // ---- characters (shared library) ----
+  // ---- characters (yours, plus any shared with you) ----
   app.get('/characters', { preHandler: auth }, async (req) =>
     withLorebooks(
-      await db.query<any>('SELECT * FROM characters WHERE ($1::boolean OR adult = false) ORDER BY name', [isUnlocked(req)]),
+      await db.query<any>(`SELECT * FROM characters WHERE ($1::boolean OR adult = false) AND ${seeSql(2)} ORDER BY name`, [
+        isUnlocked(req),
+        req.user!.id,
+      ]),
+      req,
     ),
   );
 
@@ -472,24 +489,21 @@ export function buildApp(opts: {
     if (!(await setCharacterLorebooks(req, (rows[0] as any).id, c.lorebook_ids))) {
       return reply.code(400).send({ error: 'a chosen lorebook was not found' });
     }
-    return reply.code(201).send((await withLorebooks(rows as any[]))[0]);
+    return reply.code(201).send((await withLorebooks(rows as any[], req))[0]);
   });
 
   app.get('/characters/:id', { preHandler: auth }, async (req, reply) => {
-    const rows = await db.query<any>('SELECT * FROM characters WHERE id = $1', [(req.params as any).id]);
-    const c = rows[0];
-    if (!c || (c.adult && !isUnlocked(req))) return reply.code(404).send({ error: 'not found' });
-    return (await withLorebooks([c]))[0];
+    const c = await library.visible('characters', (req.params as any).id, req);
+    if (!c) return reply.code(404).send({ error: 'not found' });
+    return (await withLorebooks([c], req))[0];
   });
 
   app.put('/characters/:id', { preHandler: auth }, async (req, reply) => {
     const body = characterBody.safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
     const c = body.data;
-    const existing = (await db.query<any>('SELECT adult FROM characters WHERE id = $1', [(req.params as any).id]))[0];
-    if (!existing || ((existing.adult || c.adult) && !isUnlocked(req))) {
-      return reply.code(404).send({ error: 'not found' });
-    }
+    if (c.adult && !isUnlocked(req)) return reply.code(404).send({ error: 'not found' });
+    if (!(await library.owned('characters', (req.params as any).id, req, reply))) return reply;
     const rows = await db.query(
       `UPDATE characters SET name=$2, description=$3, personality=$4, scenario=$5,
          first_message=$6, example_dialogue=$7, voice_id=$8, adult=$9, appearance=$10, system_prompt=$11, updated_at=now()
@@ -500,16 +514,34 @@ export function buildApp(opts: {
       return reply.code(400).send({ error: 'a chosen lorebook was not found' });
     }
     await spreadAdult(db);
-    return (await withLorebooks(rows as any[]))[0];
+    await shareLinked(db, 'characters', (req.params as any).id);
+    return (await withLorebooks(rows as any[], req))[0];
   });
 
   app.delete('/characters/:id', { preHandler: auth }, async (req, reply) => {
-    const existing = (await db.query<any>('SELECT adult FROM characters WHERE id = $1', [(req.params as any).id]))[0];
-    if (!existing || (existing.adult && !isUnlocked(req))) return reply.code(404).send({ error: 'not found' });
+    if (!(await library.owned('characters', (req.params as any).id, req, reply))) return reply;
     const inUse = await db.query('SELECT 1 FROM chats WHERE character_id = $1 LIMIT 1', [(req.params as any).id]);
     if (inUse.length) return reply.code(409).send({ error: 'character has chats' });
     await db.query('DELETE FROM characters WHERE id = $1', [(req.params as any).id]);
     return reply.code(204).send();
+  });
+
+  // Your own copy of a character (one shared with you, usually), private to you. Its
+  // portrait comes along; lorebooks stay linked if you can see them.
+  app.post('/characters/:id/copy', { preHandler: auth }, async (req, reply) => {
+    const c = await library.visible('characters', (req.params as any).id, req);
+    if (!c) return reply.code(404).send({ error: 'not found' });
+    const copyId = newId();
+    await db.query(
+      `INSERT INTO characters (id, created_by, name, description, personality, scenario, first_message, example_dialogue, voice_id, adult, appearance, system_prompt)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+      [copyId, req.user!.id, `${c.name} (copy)`.slice(0, 200), c.description, c.personality, c.scenario, c.first_message, c.example_dialogue, c.voice_id, c.adult, c.appearance, c.system_prompt],
+    );
+    const books = (await withLorebooks([c], req))[0].lorebook_ids;
+    for (const b of books) await db.query('INSERT INTO character_lorebooks (character_id, lorebook_id) VALUES ($1,$2)', [copyId, b]);
+    await pictures.copyCharacterPictures(req, c.id, copyId);
+    const row = (await db.query<any>('SELECT * FROM characters WHERE id = $1', [copyId]))[0];
+    return reply.code(201).send((await withLorebooks([row], req))[0]);
   });
 
   // Body: { fileBase64 } holding a PNG card or a JSON card. Returns the fields so the
@@ -601,6 +633,9 @@ export function buildApp(opts: {
       if (!sc) return reply.code(404).send({ error: 'scenario not found' });
       if (sc.adult && !(await adultReady())) return reply.code(409).send({ error: NO_ADULT_MODEL });
       const view = (await library.scenarioView(sc.id))!;
+      if (view.character_ids.length && !('rows' in (await library.allVisible('characters', view.character_ids, req)))) {
+        return reply.code(404).send({ error: 'scenario not found' });
+      }
       const chatId = newId();
       await db.query(
         'INSERT INTO chats (id, created_by, character_id, scenario_id, title, model, adult, together) VALUES ($1,$2,NULL,$3,$4,$5,$6,$7)',
@@ -618,8 +653,8 @@ export function buildApp(opts: {
       return reply.code(201).send((await db.query('SELECT * FROM chats WHERE id = $1', [chatId]))[0]);
     }
 
-    const ch = (await db.query<any>('SELECT * FROM characters WHERE id = $1', [body.data.characterId]))[0];
-    if (!ch || (ch.adult && !isUnlocked(req))) return reply.code(404).send({ error: 'character not found' });
+    const ch = await library.visible('characters', body.data.characterId!, req);
+    if (!ch) return reply.code(404).send({ error: 'character not found' });
     if (ch.adult && !(await adultReady())) return reply.code(409).send({ error: NO_ADULT_MODEL });
     const chatId = newId();
     await db.query(
@@ -1057,8 +1092,8 @@ export function buildApp(opts: {
       adult ||= !!sc.adult;
     }
     const ids = [...new Set(body.data.characterIds)];
-    const chars = ids.length ? await db.query<any>('SELECT id, adult FROM characters WHERE id = ANY($1)', [ids]) : [];
-    if (chars.length !== ids.length || chars.some((c) => c.adult && !unlocked)) return reply.code(404).send({ error: 'character not found' });
+    const chars = ids.length ? await db.query<any>('SELECT * FROM characters WHERE id = ANY($1)', [ids]) : [];
+    if (chars.length !== ids.length || chars.some((c) => !canSeeItem(c, req))) return reply.code(404).send({ error: 'character not found' });
     adult ||= chars.some((c) => c.adult);
     if (adult && !(await adultReady())) return reply.code(409).send({ error: NO_ADULT_MODEL });
     const chatId = newId();
@@ -1101,8 +1136,11 @@ export function buildApp(opts: {
     let adult = chat.adult;
     if (body.data.characterIds) {
       const ids = [...new Set(body.data.characterIds)];
-      const chars = ids.length ? await db.query<any>('SELECT id, adult FROM characters WHERE id = ANY($1)', [ids]) : [];
-      if (chars.length !== ids.length || chars.some((c) => c.adult && !isUnlocked(req))) return reply.code(404).send({ error: 'character not found' });
+      const chars = ids.length ? await db.query<any>('SELECT * FROM characters WHERE id = ANY($1)', [ids]) : [];
+      // Characters already in the story stay, even ones you couldn't add now (the other person's, in a shared story).
+      const already = new Set((await db.query<any>('SELECT character_id FROM chat_characters WHERE chat_id = $1', [chat.id])).map((r) => r.character_id));
+      const ok = (c: any) => (already.has(c.id) ? !c.adult || isUnlocked(req) : canSeeItem(c, req));
+      if (chars.length !== ids.length || !chars.every(ok)) return reply.code(404).send({ error: 'character not found' });
       // Adult characters make the story adult (and once adult, it stays adult).
       if (chars.some((c) => c.adult) && !adult) {
         if (!(await adultReady())) return reply.code(409).send({ error: NO_ADULT_MODEL });

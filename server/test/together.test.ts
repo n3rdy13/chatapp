@@ -122,7 +122,10 @@ test('chats are private to the person who started them', async () => {
   const pic = (await as(james, 'POST', `/chats/${soloChat}/pictures`, { prompt: 'an inn' })).json();
   assert.equal((await as(james, 'GET', `/pictures/${pic.id}/file`)).statusCode, 200);
   assert.equal((await as(stacey, 'GET', `/pictures/${pic.id}/file`)).statusCode, 404);
-  // Characters are still shared.
+  // His character is private to him too, until he shares it.
+  assert.equal((await as(stacey, 'GET', '/characters')).json().length, 0);
+  assert.equal((await as(stacey, 'POST', '/chats', { characterId: charId })).statusCode, 404);
+  assert.equal((await as(james, 'PUT', `/characters/${charId}/sharing`, { shared: true })).statusCode, 200);
   assert.equal((await as(stacey, 'GET', '/characters')).json().length, 1);
 });
 

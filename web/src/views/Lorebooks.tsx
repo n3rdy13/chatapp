@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorText, fileToBase64 } from '../api';
 import { useApp } from '../state';
-import { emptyEntry, emptyLorebook, type LoreEntry, type Lorebook, type LorebookDraft } from '../types';
+import { emptyEntry, emptyLorebook, type LoreEntry, type Lorebook, type LorebookDraft, type Owned } from '../types';
 import { AdultBadge, Empty, ErrorBanner, Sheet } from '../ui';
-import { AdultToggle, LibraryHeader } from './LibraryParts';
+import { AdultToggle, LibraryHeader, OwnerTag, readOnly, Sharing } from './LibraryParts';
 
 export interface Editing {
   id: string | null;
+  // The saved item, for whose it is and sharing.
+  item?: Owned & { id: string; name: string };
   draft: LorebookDraft;
 }
 
@@ -31,7 +33,7 @@ export function Lorebooks() {
   const open = async (b: Lorebook) => {
     try {
       const full = await api.lorebook(b.id);
-      setEditing({ id: b.id, draft: { ...full, entries: full.entries ?? [] } });
+      setEditing({ id: b.id, draft: { ...full, entries: full.entries ?? [] }, item: full });
     } catch (e) {
       setError(errorText(e));
     }
@@ -79,7 +81,7 @@ export function Lorebooks() {
               <button type="button" className="row" onClick={() => void open(b)}>
                 <div className="row-main">
                   <div className="row-title">
-                    {b.name} {b.adult && <AdultBadge />}
+                    {b.name} {b.adult && <AdultBadge />} <OwnerTag item={b} />
                   </div>
                   <div className="row-sub">
                     {b.entry_count ?? 0} {b.entry_count === 1 ? 'note' : 'notes'}
@@ -93,7 +95,12 @@ export function Lorebooks() {
       </main>
       {editing && (
         <LorebookEditor
+          key={editing.id ?? 'new'}
           editing={editing}
+          onCopied={(copy) => {
+            void load();
+            void open(copy);
+          }}
           onClose={() => setEditing(null)}
           onSaved={() => {
             setEditing(null);
@@ -123,11 +130,17 @@ export function LorebookEditor({
   editing,
   onClose,
   onSaved,
+  onCopied,
 }: {
   editing: Editing;
   onClose: () => void;
   onSaved: (savedId?: string) => void;
+  // After making your own copy of something shared with you (otherwise the editor closes).
+  onCopied?: (copy: Lorebook) => void;
 }) {
+  // Something shared with you: shown, but only the person who made it can change it.
+  const locked = readOnly(editing.item);
+  const copied = (copy: Lorebook) => (onCopied ? onCopied(copy) : onSaved(copy.id));
   const [draft, setDraft] = useState(editing.draft);
   const [entries, setEntries] = useState<DraftEntry[]>(() => editing.draft.entries.map(toDraft));
   const [openKey, setOpenKey] = useState<string | null>(null);
@@ -182,15 +195,19 @@ export function LorebookEditor({
 
   return (
     <Sheet
-      title={editing.id ? 'Edit lorebook' : 'New lorebook'}
+      title={locked ? 'Shared lorebook' : editing.id ? 'Edit lorebook' : 'New lorebook'}
       onClose={onClose}
       actions={
-        <button type="button" className="text-btn strong" disabled={!draft.name.trim() || saving} onClick={() => void save()}>
-          Save
-        </button>
+        locked ? undefined : (
+          <button type="button" className="text-btn strong" disabled={!draft.name.trim() || saving} onClick={() => void save()}>
+            Save
+          </button>
+        )
       }
     >
       <div className="form">
+        {locked && editing.item && <Sharing<Lorebook> kind="lorebooks" item={editing.item} onCopied={copied} />}
+        <fieldset className="bare" disabled={locked}>
         <label className="field">
           <span>Name</span>
           <input value={draft.name} placeholder="e.g. The Ashlands" onChange={(e) => set('name', e.target.value)} />
@@ -229,14 +246,17 @@ export function LorebookEditor({
           win when there's too much.
         </p>
         <AdultToggle checked={!!draft.adult} onChange={(v) => set('adult', v)} what="lorebook" />
+        </fieldset>
 
         <div className="entries-head">
           <h3>
             Notes <span className="muted">({entries.length})</span>
           </h3>
-          <button type="button" className="secondary" onClick={addEntry}>
-            Add note
-          </button>
+          {!locked && (
+            <button type="button" className="secondary" onClick={addEntry}>
+              Add note
+            </button>
+          )}
         </div>
         {entries.length === 0 && <p className="hint">No notes yet.</p>}
         <ul className="entries">
@@ -244,6 +264,7 @@ export function LorebookEditor({
             <li key={e._key} className={`entry${e.enabled ? '' : ' off'}`}>
               {openKey === e._key ? (
                 <div className="entry-edit">
+                  <fieldset className="bare" disabled={locked}>
                   <label className="field">
                     <span>Title</span>
                     <input value={e.title} placeholder="e.g. Ash City" onChange={(ev) => setEntry(e._key, { title: ev.target.value })} />
@@ -282,17 +303,20 @@ export function LorebookEditor({
                       onChange={(ev) => setEntry(e._key, { priority: Math.max(-1000, Math.min(1000, Number(ev.target.value) || 0)) })}
                     />
                   </label>
+                  </fieldset>
                   <div className="inline">
                     <button type="button" className="secondary" onClick={() => setOpenKey(null)}>
                       Done
                     </button>
-                    <button
-                      type="button"
-                      className="text-btn danger-text"
-                      onClick={() => setEntries((es) => es.filter((x) => x._key !== e._key))}
-                    >
-                      Delete note
-                    </button>
+                    {!locked && (
+                      <button
+                        type="button"
+                        className="text-btn danger-text"
+                        onClick={() => setEntries((es) => es.filter((x) => x._key !== e._key))}
+                      >
+                        Delete note
+                      </button>
+                    )}
                   </div>
                 </div>
               ) : (
@@ -308,8 +332,9 @@ export function LorebookEditor({
           ))}
         </ul>
 
+        {!locked && editing.item && <Sharing<Lorebook> kind="lorebooks" item={editing.item} onCopied={copied} />}
         {error && <p className="form-error">{error}</p>}
-        {editing.id && (
+        {editing.id && !locked && (
           <button type="button" className="danger" onClick={() => void remove()}>
             Delete lorebook
           </button>

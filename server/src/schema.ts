@@ -259,4 +259,10 @@ ALTER TABLE messages ADD COLUMN IF NOT EXISTS generation_id TEXT;
 -- ref_label (an empty label is fine), and a person's photo of themselves is users.photo_id.
 ALTER TABLE pictures ADD COLUMN IF NOT EXISTS ref_label TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS photo_id TEXT;
+-- Library items are private to whoever made them (created_by) unless shared with the other
+-- person, who can then use them but not change them.
+ALTER TABLE characters ADD COLUMN IF NOT EXISTS shared BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE scenarios ADD COLUMN IF NOT EXISTS shared BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE lorebooks ADD COLUMN IF NOT EXISTS shared BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE rulebooks ADD COLUMN IF NOT EXISTS shared BOOLEAN NOT NULL DEFAULT false;
 `;

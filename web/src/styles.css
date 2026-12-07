@@ -2053,3 +2053,47 @@ button.row:hover:not(:disabled) {
 .card-open-error {
   margin: 6px 4px 2px;
 }
+
+/* ---- private library, shared with the other person ---- */
+fieldset.bare {
+  display: contents;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+fieldset.bare:disabled input,
+fieldset.bare:disabled textarea,
+fieldset.bare:disabled select {
+  opacity: 1;
+  color: var(--ink);
+}
+.owner-tag {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+  vertical-align: middle;
+}
+.owner-tag.from {
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.shared-note {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+}
+.shared-note p {
+  margin: 0;
+}
+.portrait-row .avatar {
+  width: 88px;
+  height: 88px;
+}

@@ -7,7 +7,7 @@ import { newId } from './db.js';
 import { completeWithFallback, type Completer, type FallbackResult } from './llm.js';
 import type { Settings } from './settings.js';
 import { isKeyProblem, tryKeys, type NamedKey } from './keys.js';
-import { isUnlocked } from './library.js';
+import { canSee, isUnlocked } from './library.js';
 import { pathTo } from './tree.js';
 import { storyOf } from './story.js';
 import { isSkip } from './prompt.js';
@@ -627,8 +627,35 @@ export function registerPictures(
   async function visiblePicture(req: FastifyRequest, id: string) {
     const p = (await db.query<any>('SELECT * FROM pictures WHERE id = $1', [id]))[0];
     if (!p || (p.adult && !isUnlocked(req))) return null;
-    // A chat's pictures belong to whoever can see the chat (portraits are shared).
-    if (p.chat_id && (await deps.chatIsHidden(req, p.chat_id))) return null;
+    // A chat's pictures belong to whoever can see the chat.
+    if (p.chat_id) return (await deps.chatIsHidden(req, p.chat_id)) ? null : p;
+    // A character's pictures belong to whoever can see the character (theirs, or shared).
+    // Or who shares a chat with them in it (a together chat shows the other person's characters).
+    if (p.character_id) {
+      const c = (await db.query<any>('SELECT created_by, shared, adult FROM characters WHERE id = $1', [p.character_id]))[0];
+      if (canSee(c, req)) return p;
+      const inChat = await db.query(
+        `SELECT 1 FROM chats ch WHERE (ch.created_by = $2 OR ch.together) AND (
+           ch.character_id = $1
+           OR EXISTS (SELECT 1 FROM chat_characters cc WHERE cc.chat_id = ch.id AND cc.character_id = $1)
+           OR EXISTS (SELECT 1 FROM scenario_characters sc WHERE sc.scenario_id = ch.scenario_id AND sc.character_id = $1))
+         LIMIT 1`,
+        [p.character_id, req.user!.id],
+      );
+      return inChat.length && (!c?.adult || isUnlocked(req)) ? p : null;
+    }
+    // Anything else (a picture of you) is yours alone.
+    return p.created_by === req.user?.id ? p : null;
+  }
+
+  // A picture this person may remove: in a chat they can see, or of a character they made.
+  async function removablePicture(req: FastifyRequest, id: string) {
+    const p = await visiblePicture(req, id);
+    if (!p || p.chat_id) return p;
+    if (p.character_id) {
+      const c = (await db.query<any>('SELECT created_by FROM characters WHERE id = $1', [p.character_id]))[0];
+      return c?.created_by === req.user?.id ? p : null;
+    }
     return p;
   }
 
@@ -643,17 +670,22 @@ export function registerPictures(
   });
 
   app.delete('/pictures/:id', { preHandler: auth }, async (req, reply) => {
-    const p = await visiblePicture(req, (req.params as any).id);
+    const p = await removablePicture(req, (req.params as any).id);
     if (!p) return reply.code(404).send({ error: 'not found' });
     await removePicture(p.id);
     return reply.code(204).send();
   });
 
   // ---- portraits ----
-  async function characterFor(req: FastifyRequest, reply: FastifyReply) {
+  // A character this person can see; with change, one they made (only they change its pictures).
+  async function characterFor(req: FastifyRequest, reply: FastifyReply, change = true) {
     const c = (await db.query<any>('SELECT * FROM characters WHERE id = $1', [(req.params as any).id]))[0];
-    if (!c || (c.adult && !isUnlocked(req))) {
+    if (!canSee(c, req)) {
       reply.code(404).send({ error: 'not found' });
+      return null;
+    }
+    if (change && c.created_by !== req.user?.id) {
+      reply.code(403).send({ error: 'This character was shared with you, so only the person who made it can change its pictures.' });
       return null;
     }
     return c;
@@ -715,7 +747,7 @@ export function registerPictures(
   // ---- a character's extra reference pictures (outfits, other angles) ----
   const MAX_CHARACTER_REFS = 8;
   app.get('/characters/:id/refs', { preHandler: auth }, async (req, reply) => {
-    const c = await characterFor(req, reply);
+    const c = await characterFor(req, reply, false);
     if (!c) return reply;
     return (await extraRefsOf(c.id)).map((r) => ({ id: r.id, label: r.ref_label }));
   });
@@ -830,6 +862,26 @@ export function registerPictures(
       const p = await visiblePicture(req, id);
       if (!p || !dir || !existsSync(fileOf(p))) return null;
       return { row: p, data: readFileSync(fileOf(p)) };
+    },
+    // When someone copies a character: its portrait and extra pictures, as new files of the copy.
+    async copyCharacterPictures(req: FastifyRequest, fromId: string, toId: string) {
+      if (!dir) return;
+      const from = (await db.query<any>('SELECT portrait_id FROM characters WHERE id = $1', [fromId]))[0];
+      const pics = await db.query<any>('SELECT * FROM pictures WHERE character_id = $1 ORDER BY created_at', [fromId]);
+      for (const p of pics) {
+        if (p.id !== from?.portrait_id && p.ref_label === null) continue;
+        if (!existsSync(fileOf(p))) continue;
+        const copy = await save(req, {
+          adult: p.adult,
+          prompt: p.prompt,
+          mime: p.mime,
+          data: readFileSync(fileOf(p)),
+          model: p.model,
+          characterId: toId,
+          refLabel: p.id === from?.portrait_id ? null : p.ref_label,
+        });
+        if (p.id === from?.portrait_id) await db.query('UPDATE characters SET portrait_id = $2 WHERE id = $1', [toId, copy.id]);
+      }
     },
     // Chat pictures for GET /chats/:id.
     picturesOf: (chatId: string) =>

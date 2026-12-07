@@ -64,7 +64,7 @@ test('verify checks the signed-in user\'s own password', async () => {
 });
 
 let characterId = '';
-test('characters are shared between both users', async () => {
+test('characters are private until shared', async () => {
   const r = await call('POST', '/characters', tokenA, {
     name: 'Captain Mira',
     description: 'A weathered sky-pirate.',
@@ -73,9 +73,16 @@ test('characters are shared between both users', async () => {
   });
   assert.equal(r.statusCode, 201);
   characterId = r.json().id;
+  assert.equal(r.json().mine, true);
+  assert.equal((await call('GET', '/characters', tokenB)).json().length, 0);
+  assert.equal((await call('GET', `/characters/${characterId}`, tokenB)).statusCode, 404);
+  assert.equal((await call('PUT', `/characters/${characterId}/sharing`, tokenB, { shared: true })).statusCode, 404);
+  assert.equal((await call('PUT', `/characters/${characterId}/sharing`, tokenA, { shared: true })).statusCode, 200);
   const list = (await call('GET', '/characters', tokenB)).json();
   assert.equal(list.length, 1);
   assert.equal(list[0].name, 'Captain Mira');
+  assert.equal(list[0].mine, false);
+  assert.equal(list[0].owner_name, 'james');
 });
 
 let chatId = '';

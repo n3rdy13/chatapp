@@ -49,11 +49,14 @@ export function ModelSettings({ adultUnlocked }: { adultUnlocked: boolean }) {
 
   if (!settings) return error ? <ErrorBanner error={error} onClose={() => setError(null)} /> : null;
   const byId = new Map((catalogue ?? []).map((m) => [m.id, m]));
+  // The keys are shared by both accounts; only the one who set up the app changes them.
+  const keysBy = settings.keys_editable === false ? (settings.keys_owner ?? 'the first account') : null;
 
   return (
     <>
       <ErrorBanner error={error} onClose={() => setError(null)} />
       <KeyEditor
+        lockedBy={keysBy}
         title="AI connection (OpenRouter)"
         state={settings.keys.openrouter}
         placeholder="sk-or-…"
@@ -86,6 +89,7 @@ export function ModelSettings({ adultUnlocked }: { adultUnlocked: boolean }) {
         </p>
       </section>
       <KeyEditor
+        lockedBy={keysBy}
         title="ElevenLabs"
         state={settings.keys.elevenlabs}
         placeholder="sk_…"
@@ -120,6 +124,7 @@ export function ModelSettings({ adultUnlocked }: { adultUnlocked: boolean }) {
         </section>
       )}
       <KeyEditor
+        lockedBy={keysBy}
         title="Venice"
         state={settings.keys.venice}
         placeholder="Venice API key"
@@ -133,6 +138,7 @@ export function ModelSettings({ adultUnlocked }: { adultUnlocked: boolean }) {
       />
       {(settings.keys.venice?.set || settings.keys.venice_backup?.set) && (
         <KeyEditor
+        lockedBy={keysBy}
           title="Venice backup key"
           state={settings.keys.venice_backup}
           placeholder="A second Venice API key"
@@ -308,7 +314,10 @@ function KeyEditor({
   placeholder,
   help,
   onSave,
+  lockedBy,
 }: {
+  // Set when someone else manages the keys: you see whether there is one, nothing more.
+  lockedBy?: string | null;
   title: string;
   state: { set: boolean; hint?: string; source: Source } | undefined;
   placeholder: string;
@@ -317,6 +326,21 @@ function KeyEditor({
 }) {
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState('');
+  if (lockedBy) {
+    return (
+      <section className="group">
+        <h2>{title}</h2>
+        <div className="card">
+          <div className="card-row">
+            <span>{state?.set ? 'Key added ✓' : 'No key yet'}</span>
+          </div>
+        </div>
+        <p className="footnote">
+          Both accounts use the same keys. Only {lockedBy}, who set up the app, can add or change them.
+        </p>
+      </section>
+    );
+  }
   return (
     <section className="group">
       <h2>{title}</h2>

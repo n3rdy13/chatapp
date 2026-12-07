@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, errorText } from '../api';
 import { useApp } from '../state';
-import { emptyRulebook, type Rulebook, type RulebookDraft } from '../types';
+import { emptyRulebook, type Owned, type Rulebook, type RulebookDraft } from '../types';
 import { AdultBadge, Empty, ErrorBanner, Sheet } from '../ui';
-import { AdultToggle, LibraryHeader } from './LibraryParts';
+import { AdultToggle, LibraryHeader, OwnerTag, readOnly, Sharing } from './LibraryParts';
 
 export interface Editing {
   id: string | null;
+  // The saved item, for whose it is and sharing.
+  item?: Owned & { id: string; name: string };
   draft: RulebookDraft;
 }
 
@@ -43,10 +45,10 @@ export function Rulebooks() {
         <ul className="list">
           {items?.map((r) => (
             <li key={r.id}>
-              <button type="button" className="row" onClick={() => setEditing({ id: r.id, draft: { ...r } })}>
+              <button type="button" className="row" onClick={() => setEditing({ id: r.id, draft: { ...r }, item: r })}>
                 <div className="row-main">
                   <div className="row-title">
-                    {r.name} {r.adult && <AdultBadge />}
+                    {r.name} {r.adult && <AdultBadge />} <OwnerTag item={r} />
                   </div>
                   <div className="row-sub">
                     {[r.player_dice && 'You roll dice', r.ai_dice && 'AI rolls dice'].filter(Boolean).join(' · ') || 'No dice'}
@@ -59,7 +61,12 @@ export function Rulebooks() {
       </main>
       {editing && (
         <RulebookEditor
+          key={editing.id ?? 'new'}
           editing={editing}
+          onCopied={(copy) => {
+            void load();
+            setEditing({ id: copy.id, draft: { ...copy }, item: copy });
+          }}
           onClose={() => setEditing(null)}
           onSaved={() => {
             setEditing(null);
@@ -75,11 +82,17 @@ export function RulebookEditor({
   editing,
   onClose,
   onSaved,
+  onCopied,
 }: {
   editing: Editing;
   onClose: () => void;
   onSaved: (savedId?: string) => void;
+  // After making your own copy of something shared with you (otherwise the editor closes).
+  onCopied?: (copy: Rulebook) => void;
 }) {
+  // Something shared with you: shown, but only the person who made it can change it.
+  const locked = readOnly(editing.item);
+  const copied = (copy: Rulebook) => (onCopied ? onCopied(copy) : onSaved(copy.id));
   const [draft, setDraft] = useState(editing.draft);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -116,15 +129,19 @@ export function RulebookEditor({
 
   return (
     <Sheet
-      title={editing.id ? 'Edit rulebook' : 'New rulebook'}
+      title={locked ? 'Shared rulebook' : editing.id ? 'Edit rulebook' : 'New rulebook'}
       onClose={onClose}
       actions={
-        <button type="button" className="text-btn strong" disabled={!draft.name.trim() || saving} onClick={() => void save()}>
-          Save
-        </button>
+        locked ? undefined : (
+          <button type="button" className="text-btn strong" disabled={!draft.name.trim() || saving} onClick={() => void save()}>
+            Save
+          </button>
+        )
       }
     >
       <div className="form">
+        {locked && editing.item && <Sharing<Rulebook> kind="rulebooks" item={editing.item} onCopied={copied} />}
+        <fieldset className="bare" disabled={locked}>
         <label className="field">
           <span>Name</span>
           <input value={draft.name} placeholder="e.g. Simple d20" onChange={(e) => set('name', e.target.value)} />
@@ -155,12 +172,14 @@ export function RulebookEditor({
           reply.
         </p>
         <AdultToggle checked={draft.adult} onChange={(v) => set('adult', v)} what="rulebook" />
+        {!locked && editing.item && <Sharing<Rulebook> kind="rulebooks" item={editing.item} onCopied={copied} />}
         {error && <p className="form-error">{error}</p>}
-        {editing.id && (
+        {editing.id && !locked && (
           <button type="button" className="danger" onClick={() => void remove()}>
             Delete rulebook
           </button>
         )}
+        </fieldset>
       </div>
     </Sheet>
   );
