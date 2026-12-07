@@ -217,10 +217,10 @@ export function registerPictures(
   type Ref = { person?: string; what?: string; image: RefImage; madeByApp: boolean };
   type RefSource = { person?: string; what?: string; pictureId?: string; upload?: { data: Buffer; mime: string } };
 
-  // The pictures to send, in order of importance, up to what the model takes. In adult pictures
-  // only pictures the app made are used, never uploaded photos, so explicit pictures can't be
-  // made of real people from their photos.
-  async function loadRefs(sources: RefSource[], max: number, adult: boolean, limit = REF_REQUEST_LIMIT) {
+  // The pictures to send, in order of importance, up to what the model takes. Uploaded photos
+  // are used in adult pictures too: the reference block asks for the person's look, and the
+  // description supplies the rest. leftOut counts the pictures dropped because they were too big.
+  async function loadRefs(sources: RefSource[], max: number, _adult: boolean, limit = REF_REQUEST_LIMIT) {
     const out: Ref[] = [];
     let size = 0;
     let leftOut = 0;
@@ -238,12 +238,12 @@ export function registerPictures(
         mime = row.mime;
         madeByApp = !!row.model;
       }
-      if (adult && !madeByApp) {
+    
+      const sent = Math.ceil(data.length / 3) * 4 + 100;
+      if (size + sent > REF_REQUEST_LIMIT) {
         leftOut++;
         continue;
       }
-      const sent = Math.ceil(data.length / 3) * 4 + 100;
-      if (size + sent > limit) continue;
       size += sent;
       out.push({ person: s.person, what: s.what, image: { data, mime: sniffImage(data) ?? mime }, madeByApp });
     }
@@ -457,10 +457,11 @@ export function registerPictures(
       }
       if (r) {
         const { refs, leftOut } = await loadRefs(sources, r.maxImages, opts.adult);
-        // (Said only when you added pictures for this one; uploaded portraits are skipped quietly.)
+        // (Said only when you added pictures for this one.)
         const skipped =
           leftOut > 0 && yours > 0
-            ? 'Uploaded pictures are never used for adult pictures (only pictures the app made), so yours were left out of this one.'
+            ? 'One of your pictures were too big to send, so yours were left out of this one.'
+            : `${leftout} of your pictures were too bigto send, so they were left out of this one.'
             : undefined;
         if (refs.length) {
           try {
