@@ -30,7 +30,7 @@ import { registerBackups } from './backups.js';
 import { preview, registerPush, type PushSender } from './push.js';
 import { CHUB_SORTS, CardError, importFromUrl, searchChub } from './cardSearch.js';
 import { NEXT_CHAPTER, buildStoryPrompt, isButton, outlinePrompt, storyOf, storyOptionsSchema, storyPatchSchema } from './story.js';
-import { extractDeviceTags } from './device.js';
+import { asDeviceUse, extractDeviceTags } from './device.js';
 
 const characterBody = z.object({
   name: z.string().min(1),
@@ -829,11 +829,14 @@ export function buildApp(opts: {
   // Let the AI use the remote device (Pulse Remote) in this chat, or not. Either player can
   // switch it; the other's screen updates.
   app.put('/chats/:id/device', { preHandler: auth }, async (req, reply) => {
-    const body = z.object({ on: z.boolean() }).safeParse(req.body);
-    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    const body = z.object({ on: z.boolean().optional(), use: z.enum(['sometimes', 'often', 'always']).optional() }).safeParse(req.body);
+    if (!body.success || (body.data.on === undefined && body.data.use === undefined)) return reply.code(400).send({ error: 'invalid body' });
     const chat = await chatFor(req, reply, (req.params as any).id);
     if (!chat) return;
-    const rows = await db.query<any>('UPDATE chats SET device_enabled = $2 WHERE id = $1 RETURNING *', [chat.id, body.data.on]);
+    const rows = await db.query<any>(
+      'UPDATE chats SET device_enabled = COALESCE($2, device_enabled), device_use = COALESCE($3, device_use) WHERE id = $1 RETURNING *',
+      [chat.id, body.data.on ?? null, body.data.use ?? null],
+    );
     hub.emit(chat.id, { type: 'changed' }, clientOf(req));
     return rows[0];
   });
@@ -958,7 +961,7 @@ export function buildApp(opts: {
             replaceBuiltIn: (await settings.option('system_prompt_replace')) === '1',
             chat: chat.system_prompt ?? '',
           },
-          device: chat.device_enabled ? { patterns: devicePatterns } : null,
+          device: chat.device_enabled ? { patterns: devicePatterns, use: asDeviceUse(chat.device_use) } : null,
         });
     const result: FallbackResult = { usedBackup: false, failures: [] };
     const pieces = completeWithFallback(

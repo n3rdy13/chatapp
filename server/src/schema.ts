@@ -269,4 +269,6 @@ ALTER TABLE rulebooks ADD COLUMN IF NOT EXISTS shared BOOLEAN NOT NULL DEFAULT f
 -- of a reply's text and kept here as JSON: [{ kind, level?, name?, seconds?, at }].
 ALTER TABLE chats ADD COLUMN IF NOT EXISTS device_enabled BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS device TEXT;
+-- How often the AI should use the remote: 'sometimes' | 'often' | 'always'.
+ALTER TABLE chats ADD COLUMN IF NOT EXISTS device_use TEXT NOT NULL DEFAULT 'often';
 `;

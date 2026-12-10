@@ -101,9 +101,38 @@ export function withDeviceTags(text: string, actions: PlacedAction[] | null | un
   return out + text.slice(last);
 }
 
+export type DeviceUse = 'sometimes' | 'often' | 'always';
+export const DEVICE_USES: DeviceUse[] = ['sometimes', 'often', 'always'];
+export const asDeviceUse = (v: unknown): DeviceUse => (DEVICE_USES.includes(v as DeviceUse) ? (v as DeviceUse) : 'often');
+
+// How the setting is worded to the AI.
+const USE_RULE: Record<DeviceUse, string> = {
+  sometimes: 'Use it at the story\'s big moments, and change it when the scene changes.',
+  often: 'Use it in most replies while a scene is active: set a strength early in the reply, and change it as things build or ease. Don\'t leave a reply without a tag unless the scene is calm or over.',
+  always: 'Put at least one device tag in every reply while the scene is active, and keep changing the strength as the scene moves. Only stop it when the scene ends or someone asks.',
+};
+
+// What the device was last told to do, from the AI's own earlier tags (newest reply first).
+export function deviceState(history: (PlacedAction[] | null | undefined)[]): string {
+  for (let i = history.length - 1; i >= 0; i--) {
+    const list = history[i];
+    if (!list?.length) continue;
+    const last = [...list].sort((x, y) => x.at - y.at)[list.length - 1];
+    if (last.kind === 'stop') return 'off';
+    if (last.kind === 'level') return last.seconds ? `level ${last.level} (set for ${last.seconds}s, so it may already have switched off)` : `level ${last.level}`;
+    return `pattern ${last.name}${last.seconds ? ` (set for ${last.seconds}s)` : ''}`;
+  }
+  return 'off';
+}
+
+// A short reminder placed right after the newest message, where the AI pays the most attention.
+export function deviceReminder(use: DeviceUse, state: string): string {
+  return `((Remote reminder: the device is on for this chat and currently ${state}. ${USE_RULE[use]} Tags are hidden, so never mention them.))`;
+}
+
 // The instructions the AI gets when the remote is switched on for a chat.
 // `who` is the player's name, or null when several people play together.
-export function deviceInstructions(who: string | null, patterns: string[]): string {
+export function deviceInstructions(who: string | null, patterns: string[], use: DeviceUse = 'often'): string {
   const subject = who ?? 'The players';
   const them = who ?? 'them';
   const whose = who ? `${who}'s` : "the players'";
@@ -117,7 +146,7 @@ export function deviceInstructions(who: string | null, patterns: string[]): stri
     names.length
       ? `- [[device pattern NAME]] plays one of ${whose} saved patterns over and over (add a time to limit it): ${names.join(', ')}.`
       : '',
-    `Tags are hidden from ${them} and carried out as your words appear, in order: a tag with a time finishes before the next one starts. Use the device when the story calls for it, match its strength to what's happening, change it as the scene changes, and switch it off when the scene winds down or when ${who ?? 'someone'} asks. Never mention the tags or the numbers in the story.`,
+    `Tags are hidden from ${them} and carried out as your words appear, in order: a tag with a time finishes before the next one starts. ${USE_RULE[use]} Switch it off when the scene winds down or when ${who ?? 'someone'} asks. Never mention the tags or the numbers in the story.`,
   ]
     .filter(Boolean)
     .join('\n');

@@ -127,3 +127,22 @@ test('the remote switch on an adult chat is hidden while locked', async () => {
   assert.equal((await call('PUT', `/chats/${chat.id}/device`, LOCKED, { on: true })).statusCode, 404);
   assert.equal((await call('PUT', `/chats/${chat.id}/device`, UNLOCKED, { on: 'yes' })).statusCode, 400);
 });
+
+test('the device reminder follows the newest message and says what the device is doing', async () => {
+  const { buildPrompt } = await import('../src/prompt.js');
+  const { deviceState } = await import('../src/device.js');
+  assert.equal(deviceState([]), 'off');
+  assert.equal(deviceState([[{ kind: 'level', level: 3, at: 0 }], null]), 'level 3');
+  assert.equal(deviceState([[{ kind: 'level', level: 3, at: 0 }, { kind: 'stop', at: 5 }]]), 'off');
+  const msg = (id: string, role: 'user' | 'assistant', content: string, device?: any) =>
+    ({ id, chat_id: 'c', parent_id: null, role, content, device, created_at: '' }) as any;
+  const base = { cast: [], scenario: null, lore: [], rulebook: null, aiDice: null, memories: [], playerName: 'Sam', players: ['Sam'] } as any;
+  const path = [msg('1', 'user', 'Hi'), msg('2', 'assistant', 'Hello.', [{ kind: 'level', level: 4, at: 0 }]), msg('3', 'user', 'More')];
+  const out = buildPrompt({ ...base, path, device: { patterns: [], use: 'always' } });
+  const last = out[out.length - 1];
+  assert.equal(last.role, 'user');
+  assert.match(last.content, /^More\n\n\(\(Remote reminder: .*currently level 4\. Put at least one device tag in every reply/);
+  assert.match(out[0].content, /at least one device tag in every reply/);
+  // Off: no reminder.
+  assert.doesNotMatch(buildPrompt({ ...base, path }).at(-1)!.content, /Remote reminder/);
+});

@@ -101,6 +101,8 @@ export interface Chat {
   auto_picture?: boolean;
   // The AI may use the remote device (Pulse Remote) in this chat.
   device_enabled?: boolean;
+  // How often the AI should use it.
+  device_use?: 'sometimes' | 'often' | 'always';
   system_prompt?: string;
   // Played together: both of you see it and write in it.
   together?: boolean;

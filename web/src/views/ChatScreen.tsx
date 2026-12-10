@@ -445,6 +445,14 @@ export function ChatScreen({ id }: { id: string }) {
     }
   };
 
+  const changeDeviceUse = async (use: 'sometimes' | 'often' | 'always') => {
+    try {
+      setChat(await api.setDeviceUse(id, use));
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+
   const toggleTogether = async (on: boolean) => {
     try {
       const updated = await api.setTogether(id, on);
@@ -819,6 +827,7 @@ export function ChatScreen({ id }: { id: string }) {
           }}
           onTogether={(on) => void toggleTogether(on)}
           onDevice={(on) => void toggleDevice(on)}
+          onDeviceUse={(u) => void changeDeviceUse(u)}
           onDelete={() => void deleteChat()}
           onClose={() => setShowOptions(false)}
         />
@@ -1011,6 +1020,7 @@ function ChatOptionsSheet({
   onMemory,
   onTogether,
   onDevice,
+  onDeviceUse,
   onDelete,
   onClose,
 }: {
@@ -1020,6 +1030,7 @@ function ChatOptionsSheet({
   onMemory: () => void;
   onTogether: (on: boolean) => void;
   onDevice: (on: boolean) => void;
+  onDeviceUse: (use: 'sometimes' | 'often' | 'always') => void;
   onDelete: () => void;
   onClose: () => void;
 }) {
@@ -1076,6 +1087,16 @@ function ChatOptionsSheet({
               <span>Let the AI use the remote</span>
               <input type="checkbox" className="switch" checked={!!chat.device_enabled} onChange={(e) => onDevice(e.target.checked)} />
             </label>
+            {chat.device_enabled && (
+              <label className="card-row">
+                <span>How often</span>
+                <select value={chat.device_use ?? 'often'} onChange={(e) => onDeviceUse(e.target.value as 'sometimes' | 'often' | 'always')}>
+                  <option value="sometimes">Sometimes: big moments</option>
+                  <option value="often">Often: most replies</option>
+                  <option value="always">Every reply</option>
+                </select>
+              </label>
+            )}
           </div>
           <p className="hint">
             The AI can switch your Pulse Remote device on and off and set its strength (1–7) as the story goes. It only works in the
