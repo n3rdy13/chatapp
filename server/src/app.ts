@@ -944,6 +944,7 @@ export function buildApp(opts: {
           authorNames,
           // Your Settings instructions are added, never replace the story writer's own.
           instructions: { own, chat: chat.system_prompt ?? '' },
+          device: chat.device_enabled ? { patterns: devicePatterns, use: asDeviceUse(chat.device_use) } : null,
         })
       : buildPrompt({
           cast: ctx.cast,

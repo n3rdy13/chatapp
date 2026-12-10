@@ -59,7 +59,6 @@ export function ChatScreen({ id }: { id: string }) {
   const deviceOn = !!chat?.device_enabled && deviceAvailable();
   const deviceOnRef = useRef(false);
   deviceOnRef.current = deviceOn;
-  const device = useDeviceStatus();
   // The reply being streamed, with its device tags still in it.
   const rawReply = useRef('');
   const replyReader = useRef<DeviceReader | null>(null);
@@ -649,18 +648,7 @@ export function ChatScreen({ id }: { id: string }) {
           </span>
         </div>
       )}
-      {deviceOn && (
-        <div className={`device-bar${device.running ? ' on' : ''}`} role="status">
-          <span className="dot" aria-hidden="true" />
-          <span className="device-label">
-            Remote: {device.label}
-            {device.queued ? ` · ${device.queued} waiting` : ''}
-          </span>
-          <button type="button" className="device-stop" onClick={() => deviceQueue.stop()}>
-            Stop
-          </button>
-        </div>
-      )}
+      {deviceOn && <DeviceBar />}
       {note && <div className="notice">{note}</div>}
       <ErrorBanner error={error} onClose={() => setError(null)} />
       <ErrorBanner error={speechError} onClose={speaker.clearError} />
@@ -1079,32 +1067,7 @@ function ChatOptionsSheet({
         </>
       )}
 
-      {chat.mode !== 'story' && (
-        <>
-          <h3 className="sheet-subhead">Remote</h3>
-          <div className="card">
-            <label className="card-row toggle-row">
-              <span>Let the AI use the remote</span>
-              <input type="checkbox" className="switch" checked={!!chat.device_enabled} onChange={(e) => onDevice(e.target.checked)} />
-            </label>
-            {chat.device_enabled && (
-              <label className="card-row">
-                <span>How often</span>
-                <select value={chat.device_use ?? 'often'} onChange={(e) => onDeviceUse(e.target.value as 'sometimes' | 'often' | 'always')}>
-                  <option value="sometimes">Sometimes: big moments</option>
-                  <option value="often">Often: most replies</option>
-                  <option value="always">Every reply</option>
-                </select>
-              </label>
-            )}
-          </div>
-          <p className="hint">
-            The AI can switch your Pulse Remote device on and off and set its strength (1–7) as the story goes. It only works in the
-            Stories iPhone app, with the app open on screen.
-            {!deviceAvailable() ? ' You\'re not in the app right now, so nothing will happen here.' : ' A Stop bar shows at the top of the chat.'}
-          </p>
-        </>
-      )}
+      <RemoteOptions chat={chat} onDevice={onDevice} onDeviceUse={onDeviceUse} />
 
       {isOwner && (
         <>
@@ -1639,5 +1602,60 @@ export function PictureSheet({
         </p>
       </div>
     </Sheet>
+  );
+}
+
+// The bar at the top of a chat or story while the remote is on: what it's doing, and Stop.
+export function DeviceBar() {
+  const device = useDeviceStatus();
+  return (
+    <div className={`device-bar${device.running ? ' on' : ''}`} role="status">
+      <span className="dot" aria-hidden="true" />
+      <span className="device-label">
+        Remote: {device.label}
+        {device.queued ? ` · ${device.queued} waiting` : ''}
+      </span>
+      <button type="button" className="device-stop" onClick={() => deviceQueue.stop()}>
+        Stop
+      </button>
+    </div>
+  );
+}
+
+// Switch for letting the AI use the remote, and how often. Shared by chats and stories.
+export function RemoteOptions({
+  chat,
+  onDevice,
+  onDeviceUse,
+}: {
+  chat: Chat;
+  onDevice: (on: boolean) => void;
+  onDeviceUse: (use: 'sometimes' | 'often' | 'always') => void;
+}) {
+  return (
+    <>
+      <h3 className="sheet-subhead">Remote</h3>
+      <div className="card">
+        <label className="card-row toggle-row">
+          <span>Let the AI use the remote</span>
+          <input type="checkbox" className="switch" checked={!!chat.device_enabled} onChange={(e) => onDevice(e.target.checked)} />
+        </label>
+        {chat.device_enabled && (
+          <label className="card-row">
+            <span>How often</span>
+            <select value={chat.device_use ?? 'often'} onChange={(e) => onDeviceUse(e.target.value as 'sometimes' | 'often' | 'always')}>
+              <option value="sometimes">Sometimes: big moments</option>
+              <option value="often">Often: most replies</option>
+              <option value="always">Every reply</option>
+            </select>
+          </label>
+        )}
+      </div>
+      <p className="hint">
+        The AI can switch your Pulse Remote device on and off and set its strength (1–7) as the {chat.mode === 'story' ? 'story' : 'scene'} goes. It only works in
+        the Stories iPhone app, with the app open on screen.
+        {!deviceAvailable() ? " You're not in the app right now, so nothing will happen here." : ' A Stop bar shows at the top of the screen.'}
+      </p>
+    </>
   );
 }

@@ -47,7 +47,7 @@ export const FRAMINGS = {
   close: { label: 'Close-up', camera: 'Use a close-up on the main character: 85mm lens at eye level, head and shoulders down to the waist, background softly out of focus.' },
   portrait: { label: 'Portrait', camera: 'Use a 50mm lens at eye level, front-on, soft even light, sharp focus on the face.' },
 } as const;
-export type Framing = keyof FRAMINGS;
+export type Framing = keyof typeof FRAMINGS;
 const framingSchema = z.enum(['auto', 'side', 'behind', 'pov', 'wide', 'close']).default('auto');
 
 const clip = (s: string, n: number) => {

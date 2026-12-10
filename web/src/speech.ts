@@ -107,8 +107,15 @@ export function useOnlineVoices(): OnlineVoices | null {
   }, []);
   useEffect(() => {
     let live = true;
-    onlineCache ??= api.voices().catch(() => ({}) as OnlineVoices);
-    onlineCache.then((v) => live && setVoices(v));
+    // A failed lookup isn't remembered: the next time a picker opens, it asks again.
+    const asked = (onlineCache ??= api.voices().catch((e) => {
+      onlineCache = null;
+      throw e;
+    }));
+    asked.then(
+      (v) => live && setVoices(v),
+      () => live && setVoices({} as OnlineVoices),
+    );
     return () => {
       live = false;
     };
@@ -213,6 +220,9 @@ class Speaker {
     const clean = spoken(text);
     if (!clean.trim()) return;
     if (isOnlineVoice(voice) && this.player) {
+      // The iPhone app needs no tap to play, and its audio element can get stuck for good after
+      // a call, Siri or a long time in the background, so each reading gets a fresh one.
+      if (typeof window !== 'undefined' && window.storyNative) this.player = new Audio();
       this.unlockPlayer();
       void this.speakOnline(clean, id, voice);
     } else {
@@ -262,11 +272,23 @@ class Speaker {
         if (run !== this.run) return;
         if (i + 1 < pieces.length) next = fetchPiece(i + 1);
         await new Promise<void>((resolve, reject) => {
-          player.onended = () => resolve();
-          player.onerror = () => reject(new Error('The audio could not be played.'));
+          // If playback never starts (a stuck audio session), give up instead of waiting forever.
+          const watchdog = setTimeout(() => reject(new Error('The audio did not start.')), 12_000);
+          player.onplaying = () => clearTimeout(watchdog);
+          player.onended = () => {
+            clearTimeout(watchdog);
+            resolve();
+          };
+          player.onerror = () => {
+            clearTimeout(watchdog);
+            reject(new Error('The audio could not be played.'));
+          };
           player.src = url;
           player.playbackRate = settings.rate;
-          player.play().catch(reject);
+          player.play().catch((e) => {
+            clearTimeout(watchdog);
+            reject(e);
+          });
         });
         if (run !== this.run) return;
       }
@@ -287,6 +309,7 @@ class Speaker {
     if (this.player) {
       this.player.onended = null;
       this.player.onerror = null;
+      this.player.onplaying = null;
       this.player.pause();
     }
     this.urls.forEach((u) => URL.revokeObjectURL(u));

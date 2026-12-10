@@ -146,3 +146,25 @@ test('the device reminder follows the newest message and says what the device is
   // Off: no reminder.
   assert.doesNotMatch(buildPrompt({ ...base, path }).at(-1)!.content, /Remote reminder/);
 });
+
+test('stories get the device instructions and reminder too', async () => {
+  const { buildStoryPrompt } = await import('../src/story.js');
+  const msg = (id: string, role: 'user' | 'assistant', content: string, device?: any) =>
+    ({ id, chat_id: 'c', parent_id: null, role, content, device, created_at: '' }) as any;
+  const opts = {
+    title: 'T',
+    options: { premise: '', outline: '', pov: 'third', tense: 'past', length: 'medium', chapters: 10, style: '', focus: '' },
+    cast: [],
+    memories: [],
+    authors: ['Sam'],
+    path: [msg('1', 'user', '[continue]'), msg('2', 'assistant', 'It began.', [{ kind: 'level', level: 2, at: 4 }]), msg('3', 'user', 'Go on')],
+  } as any;
+  const on = buildStoryPrompt({ ...opts, device: { patterns: ['Waves'], use: 'often' } });
+  assert.match(on[0].content, /\[\[device pattern NAME\]\].*Waves/);
+  assert.match(on[0].content, /one exception to "write only story text"/);
+  assert.match(on[2].content, /It \[\[device 2\]\] began\.|It began\. \[\[device 2\]\]|\[\[device 2\]\]/);
+  assert.match(on.at(-1)!.content, /Remote reminder: .*currently level 2/);
+  const off = buildStoryPrompt(opts);
+  assert.doesNotMatch(off[0].content, /remote device/i);
+  assert.doesNotMatch(off.at(-1)!.content, /Remote reminder/);
+});
