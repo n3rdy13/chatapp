@@ -99,6 +99,8 @@ export interface Chat {
   scenario_name?: string | null;
   adult: boolean;
   auto_picture?: boolean;
+  // The AI may use the remote device (Pulse Remote) in this chat.
+  device_enabled?: boolean;
   system_prompt?: string;
   // Played together: both of you see it and write in it.
   together?: boolean;

@@ -1,0 +1,48 @@
+name: iPhone app
+
+# Builds Stories-unsigned.ipa (the chat app with the Pulse Remote built in).
+# Actions tab → latest "iPhone app" run → Artifacts. Sign and install it like Pulse Remote.
+on:
+  push:
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build
+        run: |
+          xcodebuild \
+            -project Stories.xcodeproj \
+            -scheme Stories \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/Stories.app Payload/
+          zip -qry Stories-unsigned.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Stories-unsigned-ipa
+          path: ios/Stories-unsigned.ipa

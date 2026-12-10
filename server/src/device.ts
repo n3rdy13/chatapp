@@ -1,0 +1,124 @@
+// The remote device (Pulse Remote): the AI controls it with tags in its reply, like
+// [[device 4]], [[device 5 20s]], [[device stop]] or [[device pattern Waves]].
+// Tags are taken out of the saved text (so nobody reads or hears them) and kept as a list
+// of actions with the place in the text where each one happened.
+//
+// The web app has its own copy of this parser (web/src/device.ts) to act on tags as a
+// reply streams in. Keep the two in step.
+
+export const DEVICE_MAX_LEVEL = 7; // frequencies 8-15 are calculated but untested on the device
+export const DEVICE_MAX_SECONDS = 600;
+
+export type DeviceAction =
+  | { kind: 'level'; level: number; seconds?: number }
+  | { kind: 'stop' }
+  | { kind: 'pattern'; name: string; seconds?: number };
+
+export type PlacedAction = DeviceAction & { at: number };
+
+// [[device ...]] with some slack for how models write it: [[Device: 4]], [[ device - stop ]].
+const TAG = /\[\[\s*device\b\s*[:\-]?\s*([^\]\n]{0,80}?)\s*\]\]/gi;
+
+function seconds(s: string | undefined): number | undefined {
+  if (!s) return undefined;
+  const m = s.match(/^(\d+(?:\.\d+)?)\s*(s|sec|secs|seconds?|m|min|mins|minutes?)?$/i);
+  if (!m) return undefined;
+  const n = Number(m[1]) * (m[2] && /^m/i.test(m[2]) ? 60 : 1);
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  return Math.min(Math.round(n), DEVICE_MAX_SECONDS);
+}
+
+// One tag's inside ("5 20s", "stop", "pattern Waves 1m") as an action, or null if it makes no sense.
+export function parseDeviceTag(body: string): DeviceAction | null {
+  const b = body.trim().replace(/\s+/g, ' ');
+  if (/^(stop|off|0)$/i.test(b)) return { kind: 'stop' };
+  const lvl = b.match(/^(?:level\s*)?(\d{1,2})(?:\s+(?:for\s+)?(.+))?$/i);
+  if (lvl) {
+    const level = Number(lvl[1]);
+    if (level === 0) return { kind: 'stop' };
+    const secs = seconds(lvl[2]?.trim());
+    return { kind: 'level', level: Math.min(level, DEVICE_MAX_LEVEL), ...(secs ? { seconds: secs } : {}) };
+  }
+  const pat = b.match(/^pattern\s+(.+?)(?:\s+(?:for\s+)?(\d+(?:\.\d+)?\s*[a-z]*))?$/i);
+  if (pat) {
+    const secs = seconds(pat[2]?.trim());
+    const name = pat[1].replace(/^["']|["']$/g, '').trim().slice(0, 40);
+    if (!name) return null;
+    return { kind: 'pattern', name, ...(secs ? { seconds: secs } : {}) };
+  }
+  return null;
+}
+
+// Takes the tags out of a reply: the clean text, and the actions with where they were.
+// The spaces around a tag go with it, and a tag on a line of its own takes the line with it.
+export function extractDeviceTags(text: string): { text: string; actions: PlacedAction[] } {
+  const actions: PlacedAction[] = [];
+  let out = '';
+  let last = 0;
+  for (const m of text.matchAll(TAG)) {
+    let s = m.index!;
+    let e = s + m[0].length;
+    while (e < text.length && (text[e] === ' ' || text[e] === '\t')) e++;
+    const lineStart = s === 0 || text[s - 1] === '\n';
+    if (lineStart && text[e] === '\n') {
+      e++;
+      // A blank line on both sides: keep just one.
+      if ((s < 2 || text[s - 2] === '\n') && text[e] === '\n') e++;
+    }
+    else if (e >= text.length || text[e] === '\n') while (s > last && (text[s - 1] === ' ' || text[s - 1] === '\t')) s--;
+    out += text.slice(last, s);
+    last = e;
+    const action = parseDeviceTag(m[1]);
+    if (action) actions.push({ ...action, at: out.length });
+  }
+  if (!last) return { text, actions };
+  out += text.slice(last);
+  const lead = out.length - out.trimStart().length;
+  const clean = out.trim();
+  return { text: clean, actions: actions.map((a) => ({ ...a, at: Math.min(Math.max(a.at - lead, 0), clean.length) })) };
+}
+
+// How an action is written as a tag (for the AI's own earlier replies in the prompt).
+export function deviceTag(a: DeviceAction): string {
+  if (a.kind === 'stop') return '[[device stop]]';
+  const t = a.seconds ? ` ${a.seconds}s` : '';
+  return a.kind === 'level' ? `[[device ${a.level}${t}]]` : `[[device pattern ${a.name}${t}]]`;
+}
+
+// Puts the tags back into a saved reply, so the AI sees what it did before.
+export function withDeviceTags(text: string, actions: PlacedAction[] | null | undefined): string {
+  if (!actions?.length) return text;
+  let out = '';
+  let last = 0;
+  for (const a of [...actions].sort((x, y) => x.at - y.at)) {
+    const at = Math.max(last, Math.min(a.at, text.length));
+    out += text.slice(last, at);
+    if (out && !/\s$/.test(out)) out += ' ';
+    out += deviceTag(a);
+    if (at < text.length && !/^\s/.test(text.slice(at))) out += ' ';
+    last = at;
+  }
+  return out + text.slice(last);
+}
+
+// The instructions the AI gets when the remote is switched on for a chat.
+// `who` is the player's name, or null when several people play together.
+export function deviceInstructions(who: string | null, patterns: string[]): string {
+  const subject = who ?? 'The players';
+  const them = who ?? 'them';
+  const whose = who ? `${who}'s` : "the players'";
+  const names = patterns.length ? patterns.map((p) => p.trim()).filter(Boolean).slice(0, 20) : [];
+  return [
+    `## The remote device`,
+    `${subject} ${who ? 'has' : 'have'} a remote-controlled vibrating device connected to this chat, and you control it. To change it, put a tag in your reply at the moment in the story where it should happen:`,
+    `- [[device 1]] to [[device ${DEVICE_MAX_LEVEL}]] sets the strength (1 is gentle, ${DEVICE_MAX_LEVEL} is the strongest). It stays at that strength until your next tag.`,
+    `- Add a time to hold it and then switch off, like [[device 5 20s]] or [[device 3 2m]].`,
+    `- [[device stop]] switches it off.`,
+    names.length
+      ? `- [[device pattern NAME]] plays one of ${whose} saved patterns over and over (add a time to limit it): ${names.join(', ')}.`
+      : '',
+    `Tags are hidden from ${them} and carried out as your words appear, in order: a tag with a time finishes before the next one starts. Use the device when the story calls for it, match its strength to what's happening, change it as the scene changes, and switch it off when the scene winds down or when ${who ?? 'someone'} asks. Never mention the tags or the numbers in the story.`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}

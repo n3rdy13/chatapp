@@ -265,4 +265,8 @@ ALTER TABLE characters ADD COLUMN IF NOT EXISTS shared BOOLEAN NOT NULL DEFAULT 
 ALTER TABLE scenarios ADD COLUMN IF NOT EXISTS shared BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE lorebooks ADD COLUMN IF NOT EXISTS shared BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE rulebooks ADD COLUMN IF NOT EXISTS shared BOOLEAN NOT NULL DEFAULT false;
+-- The remote device (Pulse Remote): switched on per chat. The AI's device tags are taken out
+-- of a reply's text and kept here as JSON: [{ kind, level?, name?, seconds?, at }].
+ALTER TABLE chats ADD COLUMN IF NOT EXISTS device_enabled BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS device TEXT;
 `;

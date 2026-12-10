@@ -269,6 +269,8 @@ class Api {
   makePicture = (chatId: string, body: { messageId?: string; prompt?: string; shape?: PictureShape; refs?: PictureRef[] }) =>
     this.json<Picture>('POST', `/chats/${chatId}/pictures`, body);
   setAutoPicture = (chatId: string, on: boolean) => this.json<Chat>('PUT', `/chats/${chatId}/auto-picture`, { on });
+  // Let the AI use the remote device (Pulse Remote) in this chat.
+  setDevice = (chatId: string, on: boolean) => this.json<Chat>('PUT', `/chats/${chatId}/device`, { on });
   deletePicture = (id: string) => this.json<void>('DELETE', `/pictures/${id}`);
   async pictureBlob(id: string): Promise<Blob> {
     return (await this.request('GET', `/pictures/${id}/file`)).blob();
