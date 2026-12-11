@@ -1,3 +1,4 @@
+import './device';
 // Unlocking the adult profile with Face ID / Touch ID / Windows Hello.
 //
 // The browser can't call Face ID directly, so this uses a passkey kept on this device:
@@ -7,12 +8,24 @@
 
 const keyFor = (userId: string) => `adultPasskey:${userId}`;
 
+// In the Stories iPhone app, passkeys don't work (a sideloaded app can't have the domain
+// link they need), so the app asks for Face ID itself.
+const nativeAuth = () => (window.storyNative?.faceID ? window.webkit?.messageHandlers?.storyAuth : undefined);
+async function askApp(reason: string): Promise<boolean> {
+  try {
+    return (await nativeAuth()!.postMessage({ reason })) === true;
+  } catch {
+    return false;
+  }
+}
+
 const random = (n: number) => crypto.getRandomValues(new Uint8Array(n));
 
 const toB64 = (buf: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(buf)));
 const fromB64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
 export async function deviceUnlockAvailable(): Promise<boolean> {
+  if (nativeAuth()) return true;
   try {
     return (
       window.isSecureContext &&
@@ -25,6 +38,7 @@ export async function deviceUnlockAvailable(): Promise<boolean> {
 }
 
 export function hasDevicePasskey(userId: string): boolean {
+  if (nativeAuth()) return true;
   try {
     return !!localStorage.getItem(keyFor(userId));
   } catch {
@@ -42,6 +56,10 @@ export function forgetDevicePasskey(userId: string) {
 
 // Creates the passkey. The device asks for Face ID while doing it.
 export async function setUpDevicePasskey(userId: string, userName: string): Promise<void> {
+  if (nativeAuth()) {
+    if (!(await askApp('Use Face ID for adult mode'))) throw new Error('Face ID setup was cancelled.');
+    return;
+  }
   const cred = (await navigator.credentials.create({
     publicKey: {
       challenge: random(32),
@@ -65,6 +83,7 @@ export async function setUpDevicePasskey(userId: string, userName: string): Prom
 
 // Asks for Face ID (or the device passcode). Resolves true if it succeeded.
 export async function unlockWithDevice(userId: string): Promise<boolean> {
+  if (nativeAuth()) return askApp('Unlock adult mode');
   const saved = localStorage.getItem(keyFor(userId));
   if (!saved) return false;
   try {

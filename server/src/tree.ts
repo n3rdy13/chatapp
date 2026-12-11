@@ -1,3 +1,4 @@
+import type { PlacedAction } from './device.js';
 import type { Db } from './db.js';
 import { newId } from './db.js';
 
@@ -13,6 +14,7 @@ export interface Message {
   used_backup?: boolean;
   rolls?: any; // dice rolled for this message: { player?: Roll, ai?: { d20, d100 } }
   lore_used?: { title: string; reason: string }[] | null;
+  device?: PlacedAction[] | null; // the AI's device tags, taken out of `content`
 }
 
 // rolls and lore_used are stored as JSON text.
@@ -24,7 +26,7 @@ const json = (v: unknown) => {
     return null;
   }
 };
-const decode = (m: any): Message => ({ ...m, rolls: json(m.rolls), lore_used: json(m.lore_used) });
+const decode = (m: any): Message => ({ ...m, rolls: json(m.rolls), lore_used: json(m.lore_used), device: json(m.device) });
 
 export async function addMessage(
   db: Db,
@@ -40,12 +42,13 @@ export async function addMessage(
     usedBackup?: boolean;
     rolls?: unknown;
     loreUsed?: unknown;
+    device?: PlacedAction[];
   },
 ): Promise<Message> {
   const id = newId();
   const rows = await db.query<Message>(
-    `INSERT INTO messages (id, chat_id, parent_id, role, author_id, content, model, used_backup, rolls, lore_used, provider, generation_id)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
+    `INSERT INTO messages (id, chat_id, parent_id, role, author_id, content, model, used_backup, rolls, lore_used, provider, generation_id, device)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
     [
       id,
       m.chatId,
@@ -59,6 +62,7 @@ export async function addMessage(
       m.loreUsed === undefined ? null : JSON.stringify(m.loreUsed),
       m.provider ?? null,
       m.generationId ?? null,
+      m.device?.length ? JSON.stringify(m.device) : null,
     ],
   );
   await db.query('UPDATE chats SET active_leaf = $1, updated_at = now() WHERE id = $2', [id, m.chatId]);
@@ -74,7 +78,7 @@ export async function pathTo(db: Db, leafId: string | null): Promise<Message[]> 
        UNION ALL
        SELECT m.*, p.depth + 1 FROM messages m JOIN path p ON m.id = p.parent_id
      )
-     SELECT id, chat_id, parent_id, role, author_id, content, created_at, model, used_backup, rolls, lore_used
+     SELECT id, chat_id, parent_id, role, author_id, content, created_at, model, used_backup, rolls, lore_used, device
      FROM path ORDER BY depth DESC`,
     [leafId],
   );

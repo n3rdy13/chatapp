@@ -1,0 +1,221 @@
+// The remote device (Pulse Remote), driven by the AI's tags while a reply streams in.
+//
+// Only the Stories iPhone app can run the device: it broadcasts the Bluetooth signals and
+// gives this page a bridge (window.webkit.messageHandlers.storyDevice). In Safari or on a
+// computer, `deviceAvailable()` is false and nothing here does anything.
+//
+// The server has the same tag parser (server/src/device.ts). Keep the two in step.
+
+import { useSyncExternalStore } from 'react';
+
+export const DEVICE_MAX_LEVEL = 7;
+const MAX_SECONDS = 600;
+// A level with no time stays on until the AI's next tag. If nothing changes for this long,
+// it's switched off anyway (someone fell asleep, or the chat was left open).
+const IDLE_STOP_MS = 30 * 60 * 1000;
+
+export type DeviceAction =
+  | { kind: 'level'; level: number; seconds?: number }
+  | { kind: 'stop' }
+  | { kind: 'pattern'; name: string; seconds?: number };
+
+const TAG = /\[\[\s*device\b\s*[:\-]?\s*([^\]\n]{0,80}?)\s*\]\]/gi;
+// The start of a tag still being written at the end of the text: hidden until it's finished.
+const PARTIAL = /\[(?:\[\s*(?:d(?:e(?:v(?:i(?:c(?:e[^\]\n]{0,80}(?:\])?)?)?)?)?)?)?)?$/i;
+
+function seconds(s: string | undefined): number | undefined {
+  if (!s) return undefined;
+  const m = s.match(/^(\d+(?:\.\d+)?)\s*(s|sec|secs|seconds?|m|min|mins|minutes?)?$/i);
+  if (!m) return undefined;
+  const n = Number(m[1]) * (m[2] && /^m/i.test(m[2]) ? 60 : 1);
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  return Math.min(Math.round(n), MAX_SECONDS);
+}
+
+export function parseDeviceTag(body: string): DeviceAction | null {
+  const b = body.trim().replace(/\s+/g, ' ');
+  if (/^(stop|off|0)$/i.test(b)) return { kind: 'stop' };
+  const lvl = b.match(/^(?:level\s*)?(\d{1,2})(?:\s+(?:for\s+)?(.+))?$/i);
+  if (lvl) {
+    const level = Number(lvl[1]);
+    if (level === 0) return { kind: 'stop' };
+    const secs = seconds(lvl[2]?.trim());
+    return { kind: 'level', level: Math.min(level, DEVICE_MAX_LEVEL), ...(secs ? { seconds: secs } : {}) };
+  }
+  const pat = b.match(/^pattern\s+(.+?)(?:\s+(?:for\s+)?(\d+(?:\.\d+)?\s*[a-z]*))?$/i);
+  if (pat) {
+    const secs = seconds(pat[2]?.trim());
+    const name = pat[1].replace(/^["']|["']$/g, '').trim().slice(0, 40);
+    return name ? { kind: 'pattern', name, ...(secs ? { seconds: secs } : {}) } : null;
+  }
+  return null;
+}
+
+// Text as it streams in: the words to show (tags and a half-written tag hidden), and every
+// finished tag so far, in order.
+export function readStreaming(raw: string): { text: string; actions: DeviceAction[] } {
+  const actions: DeviceAction[] = [];
+  for (const m of raw.matchAll(TAG)) {
+    const a = parseDeviceTag(m[1]);
+    if (a) actions.push(a);
+  }
+  const text = raw
+    .replace(TAG, '')
+    .replace(PARTIAL, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .replace(/ {2,}/g, ' ');
+  return { text, actions };
+}
+
+// Follows one reply as it streams: hands back the text to show, and runs each new tag once.
+export class DeviceReader {
+  private done = 0;
+  constructor(private run: boolean) {}
+  read(raw: string): string {
+    const { text, actions } = readStreaming(raw);
+    if (this.run) for (const a of actions.slice(this.done)) deviceQueue.add(a);
+    this.done = Math.max(this.done, actions.length);
+    return text;
+  }
+}
+
+// ---- the iPhone app's bridge ----
+interface NativeInfo {
+  device?: boolean;
+  faceID?: boolean;
+  patterns?: string[];
+}
+declare global {
+  interface Window {
+    storyNative?: NativeInfo;
+    webkit?: { messageHandlers?: Record<string, { postMessage: (m: unknown) => unknown }> };
+  }
+}
+
+const bridge = () => window.webkit?.messageHandlers?.storyDevice;
+export const deviceAvailable = () => !!bridge() && !!window.storyNative?.device;
+export const devicePatterns = (): string[] => (deviceAvailable() ? (window.storyNative?.patterns ?? []).slice(0, 20) : []);
+
+type NativeCommand = { type: 'level'; level: number } | { type: 'stop' } | { type: 'pattern'; name: string };
+function send(cmd: NativeCommand) {
+  try {
+    bridge()?.postMessage(cmd);
+  } catch {
+    // The bridge went away (page reloading); nothing to do.
+  }
+}
+
+// ---- running the AI's tags in order ----
+export interface DeviceStatus {
+  running: boolean;
+  label: string; // "Level 4", "Waves", "Off"
+  queued: number;
+}
+
+class DeviceQueue {
+  private queue: DeviceAction[] = [];
+  private current: DeviceAction | null = null;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private idle: ReturnType<typeof setTimeout> | undefined;
+  private status: DeviceStatus = { running: false, label: 'Off', queued: 0 };
+  private listeners = new Set<() => void>();
+
+  subscribe = (fn: () => void) => {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  };
+  getStatus = () => this.status;
+
+  private set(running: boolean, label: string) {
+    this.status = { running, label, queued: this.queue.length };
+    this.listeners.forEach((fn) => fn());
+  }
+
+  // A tag from the AI. A tag with a time holds for that time before the next one runs;
+  // a tag without one lasts until the next tag arrives.
+  add(a: DeviceAction) {
+    if (!deviceAvailable()) return;
+    this.queue.push(a);
+    // A timed step is holding: this waits its turn. Otherwise it runs now.
+    if (this.timer) this.set(this.status.running, this.status.label);
+    else this.next();
+  }
+
+  // A new reply is starting: drop what the last one still had waiting (the device keeps
+  // doing what it's doing until the new reply says otherwise).
+  newReply() {
+    // A timed step that's holding finishes on its own.
+    this.queue = [];
+    this.set(this.status.running, this.status.label);
+  }
+
+  // Off now, and forget anything waiting. (The Stop button, leaving the chat.)
+  stop() {
+    this.queue = [];
+    this.current = null;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    clearTimeout(this.idle);
+    const was = this.status.running;
+    this.set(false, 'Off');
+    if (was || deviceAvailable()) send({ type: 'stop' });
+  }
+
+  // The app stopped the device itself (its own Stop button, or it left the screen).
+  stoppedByApp() {
+    this.queue = [];
+    this.current = null;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    clearTimeout(this.idle);
+    this.set(false, 'Off');
+  }
+
+  private next() {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    const a = this.queue.shift();
+    if (!a) {
+      // A timed step ran out with nothing after it: switch off.
+      if (this.current && 'seconds' in this.current && this.current.seconds) {
+        this.current = null;
+        send({ type: 'stop' });
+        this.set(false, 'Off');
+      }
+      return;
+    }
+    this.current = a;
+    clearTimeout(this.idle);
+    if (a.kind === 'stop') {
+      send({ type: 'stop' });
+      this.set(false, 'Off');
+    } else {
+      if (a.kind === 'level') send({ type: 'level', level: Math.max(1, Math.min(a.level, DEVICE_MAX_LEVEL)) });
+      else send({ type: 'pattern', name: a.name });
+      this.set(true, a.kind === 'level' ? `Level ${a.level}` : a.name);
+      this.idle = setTimeout(() => this.stop(), IDLE_STOP_MS);
+    }
+    if ('seconds' in a && a.seconds) this.timer = setTimeout(() => this.next(), a.seconds * 1000);
+    else if (this.queue.length) this.next();
+  }
+}
+
+export const deviceQueue = new DeviceQueue();
+
+// The iPhone app tells the page when it stopped the device on its own, and when its saved
+// patterns change.
+if (typeof window !== 'undefined') {
+  window.addEventListener('story-native', (e) => {
+    const d = (e as CustomEvent).detail ?? {};
+    if (d.type === 'stopped') deviceQueue.stoppedByApp();
+  });
+  // Leaving the app or the page: the device can't be reached from the background anyway.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden' && deviceQueue.getStatus().running) deviceQueue.stop();
+  });
+}
+
+export function useDeviceStatus(): DeviceStatus {
+  return useSyncExternalStore(deviceQueue.subscribe, deviceQueue.getStatus);
+}

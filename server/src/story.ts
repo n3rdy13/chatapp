@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { Message } from './tree.js';
+import { deviceInstructions, deviceReminder, deviceState, withDeviceTags, type DeviceUse } from './device.js';
 import { fillNames, type ChatMsg, type PromptCharacter, type PromptScenario } from './prompt.js';
 
 // Story writer mode. A story is a chat with mode = 'story': the AI writes a book with you.
@@ -99,6 +100,8 @@ export interface StoryPromptOpts {
   authors: string[];
   authorNames?: Record<string, string>;
   instructions?: { own?: string; chat?: string };
+  // The remote device is on for this story (see device.ts).
+  device?: { patterns: string[]; use?: DeviceUse } | null;
 }
 
 // The most story text sent each time (about 50,000 words). Older parts are left out; the
@@ -137,6 +140,11 @@ export function buildStoryPrompt(opts: StoryPromptOpts): ChatMsg[] {
     );
   }
   if (instructions.chat?.trim()) parts.push(`## Instructions for this story\n${instructions.chat.trim()}`);
+  if (opts.device) {
+    parts.push(
+      `${deviceInstructions(authors.length > 1 ? null : authors[0], opts.device.patterns, opts.device.use)}\nThese tags are the one exception to "write only story text": put them inside the prose at the moment they happen, and write the story around them as if they weren't there.`,
+    );
+  }
   if (memories.length) parts.push(`## Things to remember\n${memories.map((m) => `- ${m}`).join('\n')}`);
 
   // The story so far, newest kept when it's too long.
@@ -156,7 +164,7 @@ export function buildStoryPrompt(opts: StoryPromptOpts): ChatMsg[] {
   for (const m of all.slice(start)) {
     if (m.role === 'assistant') {
       seen++;
-      messages.push({ role: 'assistant', content: fill(m.content) });
+      messages.push({ role: 'assistant', content: fill(opts.device ? withDeviceTags(m.content, m.device) : m.content) });
       continue;
     }
     const nothingYet = !before().join('').trim();
@@ -174,6 +182,13 @@ export function buildStoryPrompt(opts: StoryPromptOpts): ChatMsg[] {
       content = `${author ? `${author}'s direction` : 'Direction'}: ${fill(text)}\n\n${nothingYet ? 'Begin the story following this direction.' : 'Write the next part of the story following this direction.'}`;
     }
     messages.push({ role: 'user', content });
+  }
+  // The device reminder goes right after the newest direction, where it's hardest to overlook.
+  if (opts.device) {
+    const note = deviceReminder(opts.device.use ?? 'often', deviceState(all.filter((m) => m.role === 'assistant').map((m) => m.device)));
+    const last = messages[messages.length - 1];
+    if (last && last.role === 'user') last.content += `\n\n${note}`;
+    else messages.push({ role: 'user', content: note });
   }
   return messages;
 }

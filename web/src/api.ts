@@ -40,6 +40,36 @@ import type {
   StoryCharacter,
 } from './types';
 
+// A request that gets no answer for this long is given up on. Without this, a connection
+// the phone silently dropped (after the app sat in the background) leaves screens loading
+// forever, and only closing the app brought them back.
+const TIMEOUT_MS = { read: 15_000, write: 45_000 };
+
+// fetch() with a time limit. `signal` (if any) still cancels it from outside.
+async function fetchWithin(input: string, init: RequestInit, ms: number): Promise<Response> {
+  const ctrl = new AbortController();
+  const outer = init.signal;
+  const onOuter = () => ctrl.abort();
+  if (outer) {
+    if (outer.aborted) ctrl.abort();
+    else outer.addEventListener('abort', onOuter, { once: true });
+  }
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    ctrl.abort();
+  }, ms);
+  try {
+    return await fetch(input, { ...init, signal: ctrl.signal });
+  } catch (e) {
+    if (timedOut) throw new ApiError('The server is not answering. Check your connection.', 0);
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    outer?.removeEventListener('abort', onOuter);
+  }
+}
+
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
     super(message);
@@ -89,15 +119,22 @@ class Api {
   }
 
   private async request(method: string, path: string, body?: unknown): Promise<Response> {
-    let res: Response;
-    try {
-      res = await fetch(path, {
-        method,
-        headers: this.headers(body !== undefined),
-        body: body === undefined ? undefined : JSON.stringify(body),
-      });
-    } catch {
-      throw new ApiError("Can't reach the server. Check your connection.", 0);
+    const init = () => ({
+      method,
+      headers: this.headers(body !== undefined),
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const reading = method === 'GET';
+    let res: Response | undefined;
+    // Reading is safe to repeat: if the first try hangs or fails, try once more on a fresh connection.
+    for (let attempt = 0; !res; attempt++) {
+      try {
+        res = await fetchWithin(path, init(), reading ? TIMEOUT_MS.read : TIMEOUT_MS.write);
+      } catch (e) {
+        if (reading && attempt === 0) continue;
+        if (e instanceof ApiError) throw e;
+        throw new ApiError("Can't reach the server. Check your connection.", 0);
+      }
     }
     if (!res.ok) await this.fail(res);
     return res;
@@ -248,8 +285,9 @@ class Api {
   async tts(voice: string, text: string, signal?: AbortSignal): Promise<Blob> {
     let res: Response;
     try {
-      res = await fetch('/tts', { method: 'POST', headers: this.headers(true), body: JSON.stringify({ voice, text }), signal });
+      res = await fetchWithin('/tts', { method: 'POST', headers: this.headers(true), body: JSON.stringify({ voice, text }), signal }, 40_000);
     } catch (e) {
+      if (e instanceof ApiError) throw e;
       if ((e as Error).name === 'AbortError') throw e;
       throw new ApiError("Can't reach the server. Check your connection.", 0);
     }
@@ -273,6 +311,9 @@ class Api {
   makePicture = (chatId: string, body: { messageId?: string; prompt?: string; shape?: PictureShape; refs?: PictureRef[] }) =>
     this.json<Picture>('POST', `/chats/${chatId}/pictures`, body);
   setAutoPicture = (chatId: string, on: boolean) => this.json<Chat>('PUT', `/chats/${chatId}/auto-picture`, { on });
+  // Let the AI use the remote device (Pulse Remote) in this chat.
+  setDevice = (chatId: string, on: boolean) => this.json<Chat>('PUT', `/chats/${chatId}/device`, { on });
+  setDeviceUse = (chatId: string, use: 'sometimes' | 'often' | 'always') => this.json<Chat>('PUT', `/chats/${chatId}/device`, { use });
   deletePicture = (id: string) => this.json<void>('DELETE', `/pictures/${id}`);
   async pictureBlob(id: string): Promise<Blob> {
     return (await this.request('GET', `/pictures/${id}/file`)).blob();

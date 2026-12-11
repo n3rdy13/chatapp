@@ -1,4 +1,5 @@
 import type { Message } from './tree.js';
+import { deviceInstructions, deviceReminder, deviceState, withDeviceTags, type DeviceUse } from './device.js';
 
 export interface PromptCharacter {
   name: string;
@@ -45,6 +46,9 @@ export interface PromptOpts {
   // Your own instructions: `own` from Settings (it can replace the built-in opening line),
   // `chat` for this chat only.
   instructions?: { own?: string; replaceBuiltIn?: boolean; chat?: string };
+  // The remote device is switched on for this chat: the AI gets its tags, with the names of
+  // the saved patterns on the phone that asked for this reply.
+  device?: { patterns: string[]; use?: DeviceUse } | null;
 }
 
 function groupNote(players: string[]): string {
@@ -147,6 +151,8 @@ export function buildPrompt(opts: PromptOpts): ChatMsg[] {
     `## How ${group ? 'the players write' : `${playerName} writes`}\n*Text in asterisks* is an action, "text in quotes" is speech, and ((text in double brackets)) is an out-of-character note to you. Follow those notes; if one asks you something, answer briefly out of character in ((double brackets)), then carry on with the story.`,
   );
 
+  if (opts.device) parts.push(deviceInstructions(group ? null : playerName, opts.device.patterns, opts.device.use));
+
   if (instructions.chat?.trim()) parts.push(`## Instructions for this chat\n${instructions.chat.trim()}`);
 
   if (memories.length) parts.push(`## Things to remember\n${memories.map((m) => `- ${m}`).join('\n')}`);
@@ -175,7 +181,16 @@ export function buildPrompt(opts: PromptOpts): ChatMsg[] {
       });
       continue;
     }
-    messages.push({ role: m.role, content: author ? `${author}: ${fill(m.content)}` : fill(m.content) });
+    // With the device on, the AI sees the tags it used before, so it keeps track of what it did.
+    const content = opts.device && m.role === 'assistant' ? withDeviceTags(m.content, m.device) : m.content;
+    messages.push({ role: m.role, content: author ? `${author}: ${fill(content)}` : fill(content) });
+  }
+  // The device reminder goes right after the newest message, where it's hardest to overlook.
+  if (opts.device) {
+    const note = deviceReminder(opts.device.use ?? 'often', deviceState(path.filter((m) => m.role === 'assistant').map((m) => m.device)));
+    const last = messages[messages.length - 1];
+    if (last && last.role === 'user') last.content += `\n\n${note}`;
+    else messages.push({ role: 'user', content: note });
   }
   return messages;
 }

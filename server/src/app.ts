@@ -31,6 +31,7 @@ import { registerBackups } from './backups.js';
 import { preview, registerPush, type PushSender } from './push.js';
 import { CHUB_SORTS, CardError, importFromUrl, searchChub } from './cardSearch.js';
 import { NEXT_CHAPTER, buildStoryPrompt, isButton, outlinePrompt, storyOf, storyOptionsSchema, storyPatchSchema } from './story.js';
+import { asDeviceUse, extractDeviceTags } from './device.js';
 
 const characterBody = z.object({
   name: z.string().min(1),
@@ -845,6 +846,21 @@ export function buildApp(opts: {
     reply.raw.on('error', stop);
   });
 
+  // Let the AI use the remote device (Pulse Remote) in this chat, or not. Either player can
+  // switch it; the other's screen updates.
+  app.put('/chats/:id/device', { preHandler: auth }, async (req, reply) => {
+    const body = z.object({ on: z.boolean().optional(), use: z.enum(['sometimes', 'often', 'always']).optional() }).safeParse(req.body);
+    if (!body.success || (body.data.on === undefined && body.data.use === undefined)) return reply.code(400).send({ error: 'invalid body' });
+    const chat = await chatFor(req, reply, (req.params as any).id);
+    if (!chat) return;
+    const rows = await db.query<any>(
+      'UPDATE chats SET device_enabled = COALESCE($2, device_enabled), device_use = COALESCE($3, device_use) WHERE id = $1 RETURNING *',
+      [chat.id, body.data.on ?? null, body.data.use ?? null],
+    );
+    hub.emit(chat.id, { type: 'changed' }, clientOf(req));
+    return rows[0];
+  });
+
   // Instructions for the AI that only apply to this chat.
   app.put('/chats/:id/instructions', { preHandler: auth }, async (req, reply) => {
     const body = z.object({ system_prompt: z.string().max(20_000) }).safeParse(req.body);
@@ -912,6 +928,8 @@ export function buildApp(opts: {
     user: { id: string; name: string },
     sender: string | undefined,
     onPiece?: (piece: string) => void,
+    // Saved pattern names on the phone asking for this reply (for the remote device).
+    devicePatterns: string[] = [],
   ) {
     const ctx = await chatContext(chat);
     const players = await playersOf(chat);
@@ -946,6 +964,7 @@ export function buildApp(opts: {
           authorNames,
           // Your Settings instructions are added, never replace the story writer's own.
           instructions: { own, chat: chat.system_prompt ?? '' },
+          device: chat.device_enabled ? { patterns: devicePatterns, use: asDeviceUse(chat.device_use) } : null,
         })
       : buildPrompt({
           cast: ctx.cast,
@@ -963,6 +982,7 @@ export function buildApp(opts: {
             replaceBuiltIn: (await settings.option('system_prompt_replace')) === '1',
             chat: chat.system_prompt ?? '',
           },
+          device: chat.device_enabled ? { patterns: devicePatterns, use: asDeviceUse(chat.device_use) } : null,
         });
     const result: FallbackResult = { usedBackup: false, failures: [] };
     const pieces = completeWithFallback(
@@ -991,11 +1011,15 @@ export function buildApp(opts: {
       finished();
       throw e;
     }
+    // Device tags come out of the text (they're carried out by the app as the reply streams in).
+    // Done for every chat, so a stray tag is never shown or read aloud.
+    const tagged = extractDeviceTags(text);
     const saved = await addMessage(db, {
       chatId: chat.id,
       parentId: leafId,
       role: 'assistant',
-      content: text,
+      content: tagged.text || text,
+      device: tagged.actions,
       model: result.model,
       provider: result.provider,
       generationId: result.generationId,
@@ -1004,7 +1028,7 @@ export function buildApp(opts: {
       loreUsed: lore.length ? lore.map((l) => ({ title: l.entry.title, reason: l.reason })) : undefined,
     });
     // In a chat played together, whoever isn't looking hears that the story moved on.
-    notifyPlayers(chat, players, null, chat.title, text);
+    notifyPlayers(chat, players, null, chat.title, saved.content);
     finished();
     return saved;
   }
@@ -1016,14 +1040,25 @@ export function buildApp(opts: {
     return chat.model ? [chat.model, ...normal.filter((m) => m !== chat.model)] : normal;
   }
 
+  // Pattern names the phone sends with a request (only the iPhone app has the device).
+  function devicePatternsOf(body: any): string[] {
+    const list = Array.isArray(body?.devicePatterns) ? body.devicePatterns : [];
+    return list
+      .filter((p: unknown): p is string => typeof p === 'string')
+      .map((p: string) => p.replace(/[\[\]\n]/g, '').trim().slice(0, 40))
+      .filter(Boolean)
+      .slice(0, 20);
+  }
+
   // Generates the reply to `leafId` and either streams it (SSE) or returns JSON.
   async function replyTo(req: any, reply: any, chat: any, leafId: string, stream: boolean) {
     const user = { id: req.user.id, name: req.user.name };
     const sender = clientOf(req);
+    const patterns = devicePatternsOf(req.body);
     if (stream) {
       reply.raw.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
       try {
-        const saved = await generate(chat, leafId, user, sender, (piece) => reply.raw.write(`data: ${JSON.stringify({ delta: piece })}\n\n`));
+        const saved = await generate(chat, leafId, user, sender, (piece) => reply.raw.write(`data: ${JSON.stringify({ delta: piece })}\n\n`), patterns);
         reply.raw.write(`data: ${JSON.stringify({ done: true, message: saved })}\n\n`);
       } catch (e: any) {
         reply.raw.write(`data: ${JSON.stringify({ error: e.message })}\n\n`);
@@ -1032,7 +1067,7 @@ export function buildApp(opts: {
       return reply;
     }
     try {
-      return reply.code(201).send(await generate(chat, leafId, user, sender));
+      return reply.code(201).send(await generate(chat, leafId, user, sender, undefined, patterns));
     } catch (e: any) {
       return reply.code(502).send({ error: e.message });
     }

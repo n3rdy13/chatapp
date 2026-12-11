@@ -6,7 +6,8 @@ import { settings, speaker, speechSupported, useSpeakingId, useSpeechError } fro
 import type { Chat, ChatDetail, Message, Picture, PictureRef, PictureShape, Scenario, StoryCharacter, StoryOptions } from '../types';
 import { Avatar, PictureImg, PictureViewer } from '../pictures';
 import { AdultBadge, ErrorBanner, Header, Icon, IconButton, Sheet, StoryText } from '../ui';
-import { EditBox, MemorySheet, PictureSheet, SelectionBar } from './ChatScreen';
+import { DeviceBar, EditBox, MemorySheet, PictureSheet, RemoteOptions, SelectionBar } from './ChatScreen';
+import { DeviceReader, deviceAvailable, devicePatterns, deviceQueue } from '../device';
 import { blockNonsenseHost } from '../nonsense';
 
 // Story writer mode: the AI writes a book with you. You steer with directions or the buttons
@@ -124,6 +125,21 @@ export function StoryScreen({ id }: { id: string }) {
   sendingRef.current = sending;
   const autoReadRef = useRef(autoRead);
   autoReadRef.current = autoRead;
+  // ---- the remote device: only in the iPhone app, and only when switched on for this story ----
+  const deviceOn = !!chat?.device_enabled && deviceAvailable();
+  const deviceOnRef = useRef(false);
+  deviceOnRef.current = deviceOn;
+  // The passage being streamed, with its device tags still in it.
+  const rawReply = useRef('');
+  const replyReader = useRef<DeviceReader | null>(null);
+  const remoteReader = useRef<{ parentId: string; reader: DeviceReader } | null>(null);
+  // Leaving the story, or switching the remote off, stops the device.
+  useEffect(() => {
+    if (!deviceOn) return;
+    return () => {
+      if (deviceQueue.getStatus().running) deviceQueue.stop();
+    };
+  }, [deviceOn, id]);
 
   // ---- loading ----
   const reload = useCallback(async () => {
@@ -178,9 +194,16 @@ export function StoryScreen({ id }: { id: string }) {
     const onEvent = (e: LiveEvent) => {
       if (e.type === 'streaming') {
         if (sendingRef.current) return;
-        setRemote(e.text ?? '');
+        // Tags in words written elsewhere are run here too, if this phone has the device.
+        const parentId = e.parentId ?? '';
+        if (remoteReader.current?.parentId !== parentId) {
+          remoteReader.current = { parentId, reader: new DeviceReader(deviceOnRef.current) };
+          if (deviceOnRef.current) deviceQueue.newReply();
+        }
+        setRemote(remoteReader.current.reader.read(e.text ?? ''));
         clearTimeout(stale);
         stale = setTimeout(() => {
+          remoteReader.current = null;
           setRemote(null);
           void reload().catch(() => {});
         }, 30000);
@@ -188,6 +211,7 @@ export function StoryScreen({ id }: { id: string }) {
         if (sendingRef.current) return;
         void reload().then(() => {
           clearTimeout(stale);
+          remoteReader.current = null;
           setRemote(null);
         }, () => {});
       } else if (e.type === 'deleted') {
@@ -253,16 +277,25 @@ export function StoryScreen({ id }: { id: string }) {
   }, [input]);
 
   // ---- writing ----
-  const appendToStreaming = (piece: string) =>
-    setMessages((ms) => ms.map((m) => (m.id === STREAMING ? { ...m, content: m.content + piece } : m)));
+  const appendToStreaming = (piece: string) => {
+    // Device tags are hidden from the text and (with the remote on) carried out as they arrive.
+    rawReply.current += piece;
+    const text = replyReader.current ? replyReader.current.read(rawReply.current) : rawReply.current;
+    setMessages((ms) => ms.map((m) => (m.id === STREAMING ? { ...m, content: text } : m)));
+  };
 
   const runStream = async (path: string, body: object) => {
     setSending(true);
     setSelected(null);
     stickToBottom.current = true;
     abort.current = new AbortController();
+    rawReply.current = '';
+    replyReader.current = new DeviceReader(deviceOnRef.current);
+    if (deviceOnRef.current) deviceQueue.newReply();
+    // The phone's saved patterns, so the AI can pick one by name.
+    const withDevice = deviceOnRef.current ? { ...body, devicePatterns: devicePatterns() } : body;
     try {
-      await api.stream(path, body, appendToStreaming, abort.current.signal);
+      await api.stream(path, withDevice, appendToStreaming, abort.current.signal);
       const d = await reload();
       const last = d.messages[d.messages.length - 1];
       if (last?.role === 'assistant') {
@@ -323,6 +356,25 @@ export function StoryScreen({ id }: { id: string }) {
       stickToBottom.current = false;
       await api.setBranch(id, target.id);
       await reload();
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+
+  const toggleDevice = async (on: boolean) => {
+    try {
+      const c = await api.setDevice(id, on);
+      setDetail((d) => (d ? { ...d, chat: { ...d.chat, ...c } } : d));
+      if (!on) deviceQueue.stop();
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+
+  const changeDeviceUse = async (use: 'sometimes' | 'often' | 'always') => {
+    try {
+      const c = await api.setDeviceUse(id, use);
+      setDetail((d) => (d ? { ...d, chat: { ...d.chat, ...c } } : d));
     } catch (e) {
       setError(errorText(e));
     }
@@ -474,6 +526,7 @@ export function StoryScreen({ id }: { id: string }) {
           </>
         }
       />
+      {deviceOn && <DeviceBar />}
       {writing && (
         <div className="together-bar writing-bar" role="status">
           <span className="dot on" aria-hidden="true" />
@@ -727,6 +780,8 @@ export function StoryScreen({ id }: { id: string }) {
             setTimeout(() => document.getElementById(`passage-${messageId}`)?.scrollIntoView({ block: 'start' }), 50);
           }}
           onDownload={download}
+          onDevice={(on) => void toggleDevice(on)}
+          onDeviceUse={(u) => void changeDeviceUse(u)}
           onTogether={async (on) => {
             try {
               await api.setTogether(id, on);
@@ -1031,6 +1086,8 @@ function StoryDetailsSheet({
   onJump,
   onDownload,
   onTogether,
+  onDevice,
+  onDeviceUse,
   onDelete,
   onClose,
 }: {
@@ -1050,6 +1107,8 @@ function StoryDetailsSheet({
   onJump: (messageId: string) => void;
   onDownload: () => void;
   onTogether: (on: boolean) => void;
+  onDevice: (on: boolean) => void;
+  onDeviceUse: (use: 'sometimes' | 'often' | 'always') => void;
   onDelete: () => void;
   onClose: () => void;
 }) {
@@ -1175,6 +1234,8 @@ function StoryDetailsSheet({
             </button>
           )}
         </div>
+
+        <RemoteOptions chat={chat} onDevice={onDevice} onDeviceUse={onDeviceUse} />
       </div>
     </Sheet>
   );
