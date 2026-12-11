@@ -46,6 +46,7 @@ npm run typecheck
 - Backup models: each reply tries the model list in order and records which model answered
 - Settings (`GET/PUT /settings`): API keys (never returned in full) and model lists; `GET /models` lists OpenRouter's catalogue
 - Online voices: `GET /voices` lists ElevenLabs and Venice voices for the keys you've added; `POST /tts` returns audio for a few sentences, and keeps a copy in `DATA_DIR/media/tts` so the same words in the same voice are only paid for once
+- Comics (`src/comics.ts`): `POST /chats/:id/comic-script` writes a panel script, `POST /chats/:id/comics` draws it in the background (one picture per panel, kept with the comic via `pictures.comic_id`), `PUT /comics/:id` changes the words, `POST /comics/:id/panels/:n/redraw` draws one panel again
 - `src/prompt.ts` is where lore, rulebooks and rolled outcomes plug in during Phase 2
 
 ## Not yet

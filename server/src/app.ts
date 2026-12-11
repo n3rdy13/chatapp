@@ -21,6 +21,7 @@ import { chooseLore, type Lorebook } from './lore.js';
 import { aiDice as rollAiDice, applyRollCommand } from './dice.js';
 import { registerAssistant } from './assistant.js';
 import { registerPictures } from './pictures.js';
+import { registerComics } from './comics.js';
 import { registerVideos } from './videos.js';
 import { ChatLocks, LiveHub } from './live.js';
 import { defaultVideoServices, type VideoProvider, type VideoService } from './videoServices.js';
@@ -125,6 +126,24 @@ export function buildApp(opts: {
     },
   });
   const push = registerPush(app, db, auth, { sender: opts.pushSender });
+  const comics = registerComics(app, db, auth, {
+    pictures,
+    chatFor,
+    chatIsHidden,
+    onChange: (chatId) => hub.emit(chatId, { type: 'changed' }),
+    onFinished: (c) => {
+      if (hub.present(c.chat_id).has(c.created_by)) return;
+      void (async () => {
+        const chat = (await db.query<any>('SELECT title FROM chats WHERE id = $1', [c.chat_id]))[0];
+        await push.notify([c.created_by], 'videos', {
+          title: c.status === 'done' ? 'Your comic is ready' : 'Your comic is ready, but some panels need drawing again',
+          body: c.adult ? 'Open the app to see it.' : (chat?.title ?? ''),
+          url: `#/chats/${c.chat_id}`,
+          tag: `comic-${c.id}`,
+        });
+      })();
+    },
+  });
 
   // Tells the people in a chat played together that something happened, unless they're
   // looking at it right now (or are the one who did it).
@@ -687,6 +706,7 @@ export function buildApp(opts: {
       cast: ctx.cast.map((c: any) => ({ id: c.id, name: c.name, voice_id: c.voice_id, portrait_id: c.portrait_id })),
       pictures: await pictures.picturesOf(chat.id),
       videos: await videos.videosOf(chat.id, isUnlocked(req)),
+      comics: await comics.comicsOf(chat.id, isUnlocked(req)),
       scenario: ctx.scenario ? { id: ctx.scenario.id, name: ctx.scenario.name } : null,
       rulebook: ctx.rulebook
         ? { id: ctx.rulebook.id, name: ctx.rulebook.name, player_dice: ctx.rulebook.player_dice, ai_dice: ctx.rulebook.ai_dice }

@@ -8,6 +8,7 @@
   --accent: #5b3f8c;
   --accent-ink: #ffffff;
   --accent-soft: #e9e1f5;
+  --speech: #4a2f80;
   --user-bubble: #5b3f8c;
   --user-ink: #ffffff;
   --bot-bubble: #ffffff;
@@ -34,6 +35,7 @@
     --accent: #b79cf0;
     --accent-ink: #1b1622;
     --accent-soft: #2f2740;
+    --speech: #d4c2f7;
     --user-bubble: #4a3673;
     --user-ink: #f4effb;
     --bot-bubble: #221f28;
@@ -548,6 +550,17 @@ button.row:hover:not(:disabled) {
 .card-row.link {
   color: var(--accent);
 }
+/* A list of actions in a sheet: icon, then words, left-aligned. */
+.action-list .card-row {
+  justify-content: flex-start;
+  font-size: 16px;
+}
+.action-list .card-row:disabled {
+  opacity: 0.45;
+}
+.action-list + .action-list {
+  margin-top: 12px;
+}
 .card-row input[type='range'] {
   width: 100%;
   accent-color: var(--accent);
@@ -728,6 +741,14 @@ button.row:hover:not(:disabled) {
 .msg.user .bubble em {
   color: inherit;
   opacity: 0.8;
+}
+/* What characters say, in a reply: easy to tell apart from narration and *actions*. */
+.msg.assistant .bubble .speech {
+  color: var(--speech);
+}
+.msg.assistant .bubble .speech em {
+  color: inherit;
+  opacity: 0.85;
 }
 
 .typing {
@@ -2096,4 +2117,150 @@ fieldset.bare:disabled select {
 .portrait-row .avatar {
   width: 88px;
   height: 88px;
+}
+
+/* ---------- comics ---------- */
+/* Printed-comic colours on purpose: the same in light and dark mode. */
+:root {
+  --comic-font: 'Chalkboard SE', 'Comic Sans MS', 'Comic Neue', var(--ui-font);
+}
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pill.on {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.msg-comics {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+  width: min(100%, 460px);
+}
+.comic-card {
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  padding: 10px 10px 0;
+}
+.comic-title {
+  font-family: var(--comic-font);
+  font-weight: 800;
+  font-size: 18px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  text-align: center;
+  margin: 2px 0 8px;
+}
+.comic-panels {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.comic-panel {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 3px solid #111;
+  border-radius: 3px;
+  overflow: hidden;
+  background: #e9e6df;
+  color: #111;
+  aspect-ratio: 1;
+  text-align: left;
+}
+.comic-panel.landscape {
+  aspect-ratio: 16 / 9;
+}
+.comic-panel.portrait {
+  aspect-ratio: 3 / 4;
+}
+.comic-panel img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.comic-panel .panel-state {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  text-align: center;
+  font-size: 14px;
+  color: #555;
+}
+.comic-panel .panel-state.busy {
+  animation: pulse 1.6s infinite ease-in-out;
+}
+.comic-caption {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  max-width: 75%;
+  background: #fff3b0;
+  color: #111;
+  border: 2px solid #111;
+  border-radius: 2px;
+  padding: 3px 7px;
+  font: 700 12px/1.3 var(--comic-font);
+  text-transform: uppercase;
+}
+.comic-bubbles {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.comic-bubble {
+  align-self: flex-start;
+  max-width: 78%;
+  background: #fff;
+  color: #111;
+  border: 2px solid #111;
+  border-radius: 14px;
+  padding: 4px 10px;
+  font: 700 12.5px/1.3 var(--comic-font);
+  text-transform: uppercase;
+}
+.comic-bubble:nth-child(even) {
+  align-self: flex-end;
+}
+.comic-bubble b {
+  display: block;
+  font-size: 9.5px;
+  opacity: 0.6;
+}
+.comic-panel-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+}
+.comic-panel-edit-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.comic-line-edit {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.comic-line-edit input {
+  flex: 1;
+  min-width: 0;
+}
+.comic-line-edit input.who {
+  flex: 0 0 30%;
 }

@@ -74,7 +74,7 @@ export function NotificationSettings() {
               <input type="checkbox" className="switch" checked={prefs.together} disabled={busy} onChange={(e) => void setPref({ together: e.target.checked })} />
             </label>
             <label className="card-row toggle-row">
-              <span>Videos ready</span>
+              <span>Videos and comics ready</span>
               <input type="checkbox" className="switch" checked={prefs.videos} disabled={busy} onChange={(e) => void setPref({ videos: e.target.checked })} />
             </label>
             <label className="card-row toggle-row">
@@ -101,7 +101,7 @@ export function NotificationSettings() {
         {blocked
           ? "Notifications are blocked for this app. Allow them in your phone's Settings › Notifications, then come back here."
           : note ??
-            "Get a notification when the other person writes in a chat you play together, when the AI's reply is ready, when a video is ready, or when a story has finished writing chapters by itself. Nothing is sent about the chat you're looking at. Adult chats never show their text on the lock screen."}
+            "Get a notification when the other person writes in a chat you play together, when the AI's reply is ready, when a video or comic is ready, or when a story has finished writing chapters by itself. Nothing is sent about the chat you're looking at. Adult chats never show their text on the lock screen."}
       </p>
     </section>
   );

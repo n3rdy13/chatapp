@@ -14,6 +14,11 @@ export function clearPictures() {
   cache.clear();
 }
 
+// An object URL for a picture (fetched once, then kept).
+export function pictureUrl(id: string): Promise<string> {
+  return load(id);
+}
+
 function load(id: string): Promise<string> {
   let p = cache.get(id);
   if (!p) {

@@ -265,4 +265,23 @@ ALTER TABLE characters ADD COLUMN IF NOT EXISTS shared BOOLEAN NOT NULL DEFAULT 
 ALTER TABLE scenarios ADD COLUMN IF NOT EXISTS shared BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE lorebooks ADD COLUMN IF NOT EXISTS shared BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE rulebooks ADD COLUMN IF NOT EXISTS shared BOOLEAN NOT NULL DEFAULT false;
+
+-- Comics: a page of panels made from a part of a chat. The script (each panel's scene,
+-- caption and spoken lines) is kept as JSON. Each panel's picture is a row in pictures
+-- with comic_id set. The words are lettered on top by the app, not drawn into the picture.
+CREATE TABLE IF NOT EXISTS comics (
+  id          TEXT PRIMARY KEY,
+  created_by  TEXT REFERENCES users(id),
+  chat_id     TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  message_id  TEXT,
+  title       TEXT NOT NULL DEFAULT '',
+  style       TEXT NOT NULL DEFAULT '',
+  shape       TEXT NOT NULL DEFAULT 'square',
+  panels      TEXT NOT NULL DEFAULT '[]',
+  status      TEXT NOT NULL DEFAULT 'working',
+  adult       BOOLEAN NOT NULL DEFAULT false,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS comics_chat_idx ON comics(chat_id);
+ALTER TABLE pictures ADD COLUMN IF NOT EXISTS comic_id TEXT;
 `;

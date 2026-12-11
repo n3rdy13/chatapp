@@ -119,6 +119,12 @@ const paths: Record<string, ReactNode> = {
       <path d="M20.5 16l-5-5-8.5 8.5" />
     </>
   ),
+  comic: (
+    <>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="1.5" />
+      <path d="M12 4.5v7M3.5 11.5h17M9 11.5v8" />
+    </>
+  ),
   film: (
     <>
       <rect x="3.5" y="5.5" width="17" height="13" rx="2" />
@@ -322,16 +328,26 @@ export function PasswordPrompt() {
 
 // Renders roleplay text: *actions* in italics, **bold**, ((out of character)) dimmed,
 // line breaks kept.
+// Story text: **bold**, *actions* in italics, "speech" (straight or curly quotes) marked so
+// replies can show it in its own colour, and ((out of character)) notes dimmed.
+const MARKS = /(\*\*[^*\n]+\*\*|\*[^*\n]+\*|"[^"\n]+"|“[^”\n]+”|\(\([^\n]*?\)\))/g;
 export function StoryText({ text }: { text: string }) {
-  const parts = text.split(/(\*\*[^*\n]+\*\*|\*[^*\n]+\*|\(\([^\n]*?\)\))/g);
-  return (
-    <>
-      {parts.map((p, i) => {
-        if (p.length > 4 && p.startsWith('**') && p.endsWith('**')) return <strong key={i}>{p.slice(2, -2)}</strong>;
-        if (p.length > 2 && p.startsWith('*') && p.endsWith('*')) return <em key={i}>{p.slice(1, -1)}</em>;
-        if (p.length > 4 && p.startsWith('((') && p.endsWith('))')) return <span key={i} className="ooc">{p}</span>;
-        return p;
-      })}
-    </>
-  );
+  return <>{marked(text, true)}</>;
+}
+function marked(text: string, speech: boolean): ReactNode[] {
+  return text.split(MARKS).map((p, i) => {
+    if (p.length > 4 && p.startsWith('**') && p.endsWith('**')) return <strong key={i}>{p.slice(2, -2)}</strong>;
+    if (p.length > 2 && p.startsWith('*') && p.endsWith('*')) return <em key={i}>{p.slice(1, -1)}</em>;
+    if (p.length > 4 && p.startsWith('((') && p.endsWith('))')) return <span key={i} className="ooc">{p}</span>;
+    if (speech && p.length > 2 && ((p.startsWith('"') && p.endsWith('"')) || (p.startsWith('“') && p.endsWith('”')))) {
+      return (
+        <span key={i} className="speech">
+          {p[0]}
+          {marked(p.slice(1, -1), false)}
+          {p[p.length - 1]}
+        </span>
+      );
+    }
+    return p;
+  });
 }

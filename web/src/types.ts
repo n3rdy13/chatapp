@@ -153,6 +153,7 @@ export interface ChatDetail {
   cast: { id: string; name: string; voice_id: string | null; portrait_id?: string | null }[];
   pictures: Picture[];
   videos: Video[];
+  comics?: Comic[];
   players?: { id: string; name: string }[];
   scenario: { id: string; name: string } | null;
   rulebook: { id: string; name: string; player_dice: boolean; ai_dice: boolean } | null;
@@ -429,3 +430,37 @@ export interface BackupInfo {
 export type Backups =
   | { owner: false; ownerName: string }
   | { owner: true; available: boolean; backups: BackupInfo[]; running?: boolean; error?: string | null; keep?: number; free?: number | null };
+
+// ---- comics ----
+export interface ComicLine {
+  who: string;
+  text: string;
+}
+export interface ComicScriptPanel {
+  scene: string;
+  caption: string;
+  lines: ComicLine[];
+}
+export interface ComicScript {
+  title: string;
+  panels: ComicScriptPanel[];
+}
+export interface ComicPanel extends ComicScriptPanel {
+  picture_id: string | null;
+  status: 'waiting' | 'drawing' | 'done' | 'failed';
+  error?: string;
+}
+export interface Comic {
+  id: string;
+  chat_id: string;
+  message_id: string | null;
+  created_by: string;
+  title: string;
+  style: string;
+  shape: PictureShape;
+  // working: panels are being drawn on the server.
+  status: 'working' | 'done';
+  adult: boolean;
+  created_at: string;
+  panels: ComicPanel[];
+}

@@ -3,8 +3,9 @@ import { api, ApiError, errorText, pictureToBase64, type LiveEvent } from '../ap
 import { go } from '../router';
 import { useApp } from '../state';
 import { settings, speaker, speechSupported, useSpeakingId, useSpeechError } from '../speech';
-import type { Chat, ChatDetail, Framing, Memory, Message, Picture, PictureRef, PictureShape, Video } from '../types';
+import type { Chat, ChatDetail, Comic, Framing, Memory, Message, Picture, PictureRef, PictureShape, Video } from '../types';
 import { VideoCard, VideoSheet } from '../videos';
+import { ComicCard, ComicSheet, useComicUpdates } from '../comics';
 import { Avatar, CameraPicker, PictureImg, PictureViewer, rememberedFraming } from '../pictures';
 import { AdultBadge, ErrorBanner, Header, Icon, IconButton, Sheet, StoryText } from '../ui';
 import { blockNonsenseHost } from '../nonsense';
@@ -40,7 +41,12 @@ export function ChatScreen({ id }: { id: string }) {
   const [viewing, setViewing] = useState<Picture | null>(null);
   const [videos, setVideos] = useState<Video[]>([]);
   const [videoFor, setVideoFor] = useState<{ messageId?: string; pictureId?: string } | null>(null);
+  const [comics, setComics] = useState<Comic[]>([]);
+  // The reply a comic is being made up to.
+  const [comicFor, setComicFor] = useState<string | null>(null);
   const [showOptions, setShowOptions] = useState(false);
+  // The reply whose ⋯ menu is open.
+  const [moreFor, setMoreFor] = useState<Message | null>(null);
   // ---- playing together ----
   const [players, setPlayers] = useState<{ id: string; name: string }[]>([]);
   const [present, setPresent] = useState<string[]>([]); // names of who else has the chat open
@@ -82,6 +88,7 @@ export function ChatScreen({ id }: { id: string }) {
     setRulebook(detail.rulebook);
     setPictures(detail.pictures ?? []);
     setVideos(detail.videos ?? []);
+    setComics(detail.comics ?? []);
     setPlayers(detail.players ?? []);
     return detail.messages;
   }, [id]);
@@ -110,6 +117,7 @@ export function ChatScreen({ id }: { id: string }) {
         setRulebook(detail.rulebook);
         setPictures(detail.pictures ?? []);
         setVideos(detail.videos ?? []);
+        setComics(detail.comics ?? []);
         setPlayers(detail.players ?? []);
       } catch (e) {
         if (!live) return;
@@ -313,6 +321,21 @@ export function ChatScreen({ id }: { id: string }) {
     }, 5000);
     return () => clearInterval(timer);
   }, [working]);
+
+  // ---- comics: panels are drawn in the background on the server ----
+  const updateComic = useCallback((c: Comic | { id: string; gone: true }) => {
+    setComics((cs) => ('gone' in c ? cs.filter((x) => x.id !== c.id) : cs.map((x) => (x.id === c.id ? c : x))));
+  }, []);
+  useComicUpdates(comics, updateComic);
+  const deleteComic = async (comic: Comic) => {
+    if (!confirm(`Delete the comic "${comic.title}"? Its panel pictures are deleted too.`)) return;
+    try {
+      await api.deleteComic(comic.id);
+      setComics((cs) => cs.filter((c) => c.id !== comic.id));
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
 
   const deleteVideo = async (video: Video) => {
     if (video.status === 'done' && !confirm('Delete this video?')) return;
@@ -618,7 +641,6 @@ export function ChatScreen({ id }: { id: string }) {
               busy={sending}
               onSpeak={() => toggleSpeak(m)}
               onRegenerate={() => void regenerate(m)}
-              onNonsense={() => void nonsense(m)}
               editing={editingId === m.id}
               onEdit={() => setEditingId(m.id)}
               onCancelEdit={() => setEditingId(null)}
@@ -627,10 +649,12 @@ export function ChatScreen({ id }: { id: string }) {
               onBranch={(step) => void switchBranch(m, step)}
               pictures={pictures.filter((p) => p.message_id === m.id)}
               painting={painting[m.id] ?? 0}
-              onPicture={() => setPictureFor(m)}
               onOpenPicture={setViewing}
               videos={videos.filter((v) => v.message_id === m.id)}
-              onVideo={() => setVideoFor({ messageId: m.id })}
+              onMore={() => setMoreFor(m)}
+              comics={comics.filter((c) => c.message_id === m.id)}
+              onComicChange={updateComic}
+              onDeleteComic={(c) => void deleteComic(c)}
               onDeleteVideo={(v) => void deleteVideo(v)}
               authorName={together && m.role === 'user' ? (nameOf(m.author_id) ?? me?.name ?? null) : null}
               face={m.role === 'assistant' ? face : null}
@@ -807,6 +831,29 @@ export function ChatScreen({ id }: { id: string }) {
           onClose={() => setVideoFor(null)}
         />
       )}
+      {moreFor && (
+        <ReplyActionsSheet
+          message={moreFor}
+          busy={sending}
+          onClose={() => setMoreFor(null)}
+          onPicture={() => setPictureFor(moreFor)}
+          onVideo={() => setVideoFor({ messageId: moreFor.id })}
+          onEdit={() => setEditingId(moreFor.id)}
+          onNonsense={() => void nonsense(moreFor)}
+          onComic={() => setComicFor(moreFor.id)}
+        />
+      )}
+      {comicFor && (
+        <ComicSheet
+          chatId={id}
+          messageId={comicFor}
+          onStarted={(c) => {
+            setComics((cs) => [...cs, c]);
+            setComicFor(null);
+          }}
+          onClose={() => setComicFor(null)}
+        />
+      )}
       {showDice && <DiceSheet onClose={() => setShowDice(false)} onUse={pickDice} hasText={!!input.trim()} />}
     </div>
   );
@@ -818,7 +865,6 @@ function MessageBubble({
   busy,
   onSpeak,
   onRegenerate,
-  onNonsense,
   editing,
   onEdit,
   onCancelEdit,
@@ -827,10 +873,12 @@ function MessageBubble({
   onBranch,
   pictures,
   painting,
-  onPicture,
   onOpenPicture,
   videos,
-  onVideo,
+  onMore,
+  comics,
+  onComicChange,
+  onDeleteComic,
   onDeleteVideo,
   authorName,
   other,
@@ -841,7 +889,6 @@ function MessageBubble({
   busy: boolean;
   onSpeak: () => void;
   onRegenerate: () => void;
-  onNonsense: () => void;
   editing: boolean;
   onEdit: () => void;
   onCancelEdit: () => void;
@@ -850,10 +897,12 @@ function MessageBubble({
   onBranch: (step: number) => void;
   pictures: Picture[];
   painting: number;
-  onPicture: () => void;
   onOpenPicture: (p: Picture) => void;
   videos: Video[];
-  onVideo: () => void;
+  onMore: () => void;
+  comics: Comic[];
+  onComicChange: (c: Comic) => void;
+  onDeleteComic: (c: Comic) => void;
   onDeleteVideo: (v: Video) => void;
   authorName?: string | null;
   other?: boolean;
@@ -901,6 +950,13 @@ function MessageBubble({
           ))}
         </div>
       )}
+      {comics.length > 0 && (
+        <div className="msg-comics">
+          {comics.map((c) => (
+            <ComicCard key={c.id} comic={c} onChange={onComicChange} onDelete={() => onDeleteComic(c)} />
+          ))}
+        </div>
+      )}
       {!local && <MessageExtras message={message} />}
       {!local && message.used_backup && (
         <div className="msg-note">Answered by a backup model{message.model ? ` · ${message.model.split('/').pop()}` : ''}</div>
@@ -930,18 +986,87 @@ function MessageBubble({
               />
             </span>
           )}
-          {!isUser && <IconButton icon="image" label="Picture this" onClick={onPicture} size={18} />}
-          {!isUser && <IconButton icon="film" label="Make a video" onClick={onVideo} size={18} />}
-          <IconButton icon="edit" label="Edit message" onClick={onEdit} disabled={busy} size={18} />
-          {!isUser && message.parent_id && (
-            <IconButton icon="retry" label="Try again" onClick={onRegenerate} disabled={busy} size={18} />
-          )}
-          {!isUser && message.parent_id && message.model && (
-            <IconButton icon="thumbsDown" label="Nonsense? Write it again with another host" onClick={onNonsense} disabled={busy} size={18} />
+          {isUser ? (
+            <IconButton icon="edit" label="Edit message" onClick={onEdit} disabled={busy} size={18} />
+          ) : (
+            <>
+              {message.parent_id && (
+                <IconButton icon="retry" label="Try again" onClick={onRegenerate} disabled={busy} size={18} />
+              )}
+              <IconButton icon="more" label="More for this reply" onClick={onMore} size={18} />
+            </>
           )}
         </div>
       )}
     </div>
+  );
+}
+
+// The ⋯ menu under a reply: the things you do now and then, so the row under every reply
+// keeps only reading aloud, versions and try again.
+function ReplyActionsSheet({
+  message,
+  busy,
+  onClose,
+  onPicture,
+  onVideo,
+  onEdit,
+  onNonsense,
+  onComic,
+}: {
+  message: Message;
+  busy: boolean;
+  onClose: () => void;
+  onPicture: () => void;
+  onVideo: () => void;
+  onEdit: () => void;
+  onNonsense: () => void;
+  onComic: () => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  const run = (fn: () => void) => () => {
+    onClose();
+    fn();
+  };
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(message.content);
+      setCopied(true);
+      setTimeout(onClose, 700);
+    } catch {
+      onClose();
+    }
+  };
+  return (
+    <Sheet title="This reply" onClose={onClose}>
+      <div className="card action-list">
+        <button type="button" className="card-row link" onClick={run(onPicture)}>
+          <Icon name="image" size={20} /> Picture this moment
+        </button>
+        <button type="button" className="card-row link" onClick={run(onVideo)}>
+          <Icon name="film" size={20} /> Make a video
+        </button>
+        <button type="button" className="card-row link" onClick={run(onComic)}>
+          <Icon name="comic" size={20} /> Make a comic of the story so far
+        </button>
+      </div>
+      <div className="card action-list">
+        <button type="button" className="card-row link" onClick={() => void copy()}>
+          <Icon name="copy" size={20} /> {copied ? 'Copied' : 'Copy the text'}
+        </button>
+        <button type="button" className="card-row link" onClick={run(onEdit)} disabled={busy}>
+          <Icon name="edit" size={20} /> Edit this reply
+        </button>
+        {message.parent_id && message.model && (
+          <button type="button" className="card-row link" onClick={run(onNonsense)} disabled={busy}>
+            <Icon name="thumbsDown" size={20} /> Reads like nonsense: write it again
+          </button>
+        )}
+      </div>
+      {message.parent_id && message.model && (
+        <p className="hint">"Reads like nonsense" skips the host that wrote this one for this model from now on.</p>
+      )}
+    </Sheet>
   );
 }
 

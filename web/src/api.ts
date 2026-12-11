@@ -15,6 +15,10 @@ import type {
   Picture,
   PictureShape,
   Video,
+  Comic,
+  ComicLine,
+  ComicScript,
+  ComicScriptPanel,
   VideoModels,
   VideoQuote,
   LoreEntry,
@@ -273,6 +277,16 @@ class Api {
   async pictureBlob(id: string): Promise<Blob> {
     return (await this.request('GET', `/pictures/${id}/file`)).blob();
   }
+  // ---- comics ----
+  comicScript = (chatId: string, body: { messageId?: string; panels: number }) =>
+    this.json<ComicScript>('POST', `/chats/${chatId}/comic-script`, body);
+  makeComic = (chatId: string, body: { messageId?: string; title: string; style: string; shape: PictureShape; panels: ComicScriptPanel[] }) =>
+    this.json<Comic>('POST', `/chats/${chatId}/comics`, body);
+  comic = (id: string) => this.json<Comic>('GET', `/comics/${id}`);
+  updateComic = (id: string, body: { title?: string; panel?: { index: number; caption: string; lines: ComicLine[] } }) =>
+    this.json<Comic>('PUT', `/comics/${id}`, body);
+  redrawPanel = (id: string, index: number, scene?: string) => this.json<Comic>('POST', `/comics/${id}/panels/${index}/redraw`, { scene });
+  deleteComic = (id: string) => this.json<void>('DELETE', `/comics/${id}`);
   // ---- videos ----
   videoModels = () => this.json<VideoModels>('GET', '/video-models');
   videoPrompt = (chatId: string, body: { messageId?: string; pictureId?: string; framing?: Framing }) =>

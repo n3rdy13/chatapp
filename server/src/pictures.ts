@@ -47,7 +47,7 @@ export const FRAMINGS = {
   close: { label: 'Close-up', camera: 'Use a close-up on the main character: 85mm lens at eye level, head and shoulders down to the waist, background softly out of focus.' },
   portrait: { label: 'Portrait', camera: 'Use a 50mm lens at eye level, front-on, soft even light, sharp focus on the face.' },
 } as const;
-export type Framing = keyof FRAMINGS;
+export type Framing = keyof typeof FRAMINGS;
 const framingSchema = z.enum(['auto', 'side', 'behind', 'pov', 'wide', 'close']).default('auto');
 
 const clip = (s: string, n: number) => {
@@ -265,6 +265,30 @@ export function registerPictures(
       .join('\n');
   };
 
+  // One answer from your text models (the adult ones for adult chats), with the backups.
+  async function ask(adult: boolean, system: string, material: string): Promise<string> {
+    const models = (await settings.models(adult ? 'adult' : 'normal')).list;
+    const result: FallbackResult = { usedBackup: false, failures: [] };
+    let text = '';
+    for await (const piece of completeWithFallback(
+      completer,
+      {
+        models,
+        messages: [
+          { role: 'system', content: system },
+          { role: 'user', content: material },
+        ],
+        apiKey: (await settings.key('openrouter')).value,
+        tuning: await settings.tuning(),
+        firstTokenMs,
+      },
+      result,
+    )) {
+      text += piece;
+    }
+    return text;
+  }
+
   // ---------- writing the prompt ----------
   // Image generators draw one frozen instant from a description; they can't show a sequence,
   // sounds or feelings. So the prompt is written like a shot list: one moment, who is where
@@ -279,8 +303,9 @@ export function registerPictures(
     material: string,
     kind: PromptKind = 'picture',
     framing: Framing = 'auto',
+    styleOverride?: string,
   ): Promise<string> {
-    const style = (await settings.option('picture_style')).trim();
+    const style = (styleOverride ?? (await settings.option('picture_style'))).trim();
     const styleLine =
       kind === 'motion' ? '' : style ? `End with the visual style: ${style}.` : 'End with a visual style that suits the story (e.g. cinematic photo, oil painting).';
     const contentLine = adult
@@ -318,26 +343,9 @@ export function registerPictures(
         contentLine,
       ].join('\n');
     }
-    const models = (await settings.models(adult ? 'adult' : 'normal')).list;
-    const result: FallbackResult = { usedBackup: false, failures: [] };
-    let text = '';
+    let text: string;
     try {
-      for await (const piece of completeWithFallback(
-        completer,
-        {
-          models,
-          messages: [
-            { role: 'system', content: system },
-            { role: 'user', content: material },
-          ],
-          apiKey: (await settings.key('openrouter')).value,
-          tuning: await settings.tuning(),
-          firstTokenMs,
-        },
-        result,
-      )) {
-        text += piece;
-      }
+      text = await ask(adult, system, material);
     } catch (e: any) {
       throw new PictureError(`Couldn't write the ${kind === 'picture' ? 'picture' : 'video'} description: ${e.message}`, 502);
     }
@@ -353,14 +361,18 @@ export function registerPictures(
   const appearanceOf = (c: any) =>
     c.appearance?.trim() ? `Appearance: ${clip(c.appearance, 800)}` : c.description?.trim() ? `Appearance (from their description): ${clip(c.description, 500)}` : 'Appearance: not described';
 
-  async function promptForChat(req: FastifyRequest, chat: any, messageId: string | null, kind: PromptKind = 'picture', framing: Framing = 'auto') {
+  // What a picture of this chat is drawn from: who's in it and how they look, the players,
+  // the setting, and the last few messages up to messageId (or where the chat is now).
+  async function storyMaterial(req: FastifyRequest, chat: any, messageId: string | null, count?: number) {
     const ctx = await deps.chatContext(chat);
     const leaf = messageId ?? chat.active_leaf;
     const path = await pathTo(db, leaf);
     if (messageId && !path.length) throw new PictureError('message not found', 404);
     const story = chat.mode === 'story';
     // In a story, your directions aren't part of what happens; the passages are.
-    const recent = path.filter((m) => m.role !== 'system' && !(story && m.role === 'user') && !(m.role === 'user' && isSkip(m.content))).slice(story ? -3 : -6);
+    const recent = path
+      .filter((m) => m.role !== 'system' && !(story && m.role === 'user') && !(m.role === 'user' && isSkip(m.content)))
+      .slice(-(count ?? (story ? 3 : 6)));
     const users = await db.query<any>('SELECT id, name, appearance FROM users ORDER BY created_at');
     const names = new Map(users.map((u: any) => [u.id, u.name]));
     const speaker = (m: any) =>
@@ -383,7 +395,13 @@ export function registerPictures(
     );
     const setting = (story ? storyOf(chat).premise : '') || ctx.scenario?.premise || (ctx.cast.length === 1 ? ctx.cast[0].scenario : '');
     if (setting?.trim()) parts.push(`## Setting\n${clip(setting, 800)}`);
-    parts.push(`## The story so far (most recent last)\n${recent.map((m) => `${speaker(m)}: ${story ? `…${clip(m.content.slice(-3000), 3000)}` : clip(m.content, 1200)}`).join('\n\n')}`);
+    const storyPart = `## The story so far (most recent last)\n${recent.map((m) => `${speaker(m)}: ${story ? `…${clip(m.content.slice(-3000), 3000)}` : clip(m.content, 1200)}`).join('\n\n')}`;
+    return { ctx, story, players, parts, storyPart, leaf };
+  }
+
+  async function promptForChat(req: FastifyRequest, chat: any, messageId: string | null, kind: PromptKind = 'picture', framing: Framing = 'auto') {
+    const { story, players, parts, storyPart } = await storyMaterial(req, chat, messageId);
+    parts.push(storyPart);
     const who = players.map((u: any) => u.name).join(' and ');
     parts.push(
       story
@@ -431,6 +449,8 @@ export function registerPictures(
     players?: { name: string; photo_id?: string | null }[];
     // Pictures you added for this one picture.
     uploads?: { data: Buffer; mime: string; label: string }[];
+    // A comic panel: kept with the comic, not shown under a message.
+    comicId?: string | null;
   }) {
     if (!dir) throw new PictureError('Pictures need a media folder on the server.', 503);
     const quality = (await settings.option('picture_quality')) === 'high' ? 'high' : 'standard';
@@ -496,15 +516,16 @@ export function registerPictures(
       messageId?: string | null;
       characterId?: string | null;
       refLabel?: string | null;
+      comicId?: string | null;
     },
   ) {
     const id = newId();
     const mime = sniffImage(p.data) ?? p.mime;
     writeFileSync(join(dir!, `${id}.${EXT[mime] ?? 'img'}`), p.data);
     const rows = await db.query<any>(
-      `INSERT INTO pictures (id, created_by, chat_id, message_id, character_id, prompt, model, mime, adult, ref_label)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id, chat_id, message_id, character_id, prompt, model, mime, adult, created_at`,
-      [id, req.user!.id, p.chatId ?? null, p.messageId ?? null, p.characterId ?? null, p.prompt, p.model, mime, p.adult, p.refLabel ?? null],
+      `INSERT INTO pictures (id, created_by, chat_id, message_id, character_id, prompt, model, mime, adult, ref_label, comic_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id, chat_id, message_id, character_id, prompt, model, mime, adult, created_at`,
+      [id, req.user!.id, p.chatId ?? null, p.messageId ?? null, p.characterId ?? null, p.prompt, p.model, mime, p.adult, p.refLabel ?? null, p.comicId ?? null],
     );
     return rows[0];
   }
@@ -888,8 +909,22 @@ export function registerPictures(
         people: [...new Set(refs.map((r) => r.person).filter((n): n is string => !!n))],
       };
     },
+    // For comics (comics.ts): the story so far, an answer from the text models, a panel's
+    // description, drawing a panel (with the portraits of the people in it), and removing one.
+    comicKit: {
+      storyMaterial,
+      ask,
+      panelPrompt: (adult: boolean, material: string, style: string) =>
+        writePrompt(adult, 'You turn one panel of a comic into a picture. Draw only the scene: the words are lettered on top later.', material, 'picture', 'auto', style),
+      async draw(req: FastifyRequest, chat: any, prompt: string, shape: ImageShape, comicId: string) {
+        const { cast } = await deps.chatContext(chat);
+        const players = await playersFor(req, chat);
+        return make({ req, adult: chat.adult, prompt, shape, chatId: chat.id, cast, players, comicId });
+      },
+      removePicture,
+    },
     // Chat pictures for GET /chats/:id.
     picturesOf: (chatId: string) =>
-      db.query('SELECT id, message_id, prompt, model, created_at FROM pictures WHERE chat_id = $1 ORDER BY created_at', [chatId]),
+      db.query('SELECT id, message_id, prompt, model, created_at FROM pictures WHERE chat_id = $1 AND comic_id IS NULL ORDER BY created_at', [chatId]),
   };
 }
