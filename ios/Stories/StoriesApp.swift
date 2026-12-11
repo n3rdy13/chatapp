@@ -29,14 +29,26 @@ struct StoriesApp: App {
                 .onChange(of: player.playing) { _ in keepAwake() }
         }
         .onChange(of: scenePhase) { phase in
-            // iPhones can't send these broadcasts from the background,
-            // so stop the device before the app leaves the screen.
-            if phase == .background {
-                player.stop(sendStop: false)
-                broadcaster.send(frequency: 0, label: "Stop")
-                NotificationCenter.default.post(name: .deviceStoppedByApp, object: nil)
+            // iPhones can't send these broadcasts from the background, so a Stop sent once the
+            // app is already in the background never reaches the device. Send it as the app
+            // starts to leave the screen (inactive), while it can still broadcast. Face ID for
+            // the adult lock also makes the app inactive for a moment, so that one is skipped.
+            switch phase {
+            case .inactive where !chat.isAuthenticating, .background:
+                stopDevice()
+            default:
+                break
             }
         }
+    }
+
+    private func stopDevice() {
+        let wasRunning = broadcaster.lastFrequency != 0 || player.playing != nil
+        player.stop(sendStop: false)
+        if wasRunning {
+            broadcaster.send(frequency: 0, label: "Stop")
+        }
+        NotificationCenter.default.post(name: .deviceStoppedByApp, object: nil)
     }
 
     /// The phone mustn't lock while the device is running: a locked phone can't send the Stop.

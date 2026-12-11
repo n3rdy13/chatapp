@@ -34,7 +34,17 @@ jobs:
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} \
             build
+
+      # Fails the build if the app icon didn't make it into the app.
+      - name: Check app icon
+        run: |
+          APP=build/Build/Products/Release-iphoneos/Stories.app
+          ls "$APP" | grep -i appicon
+          test -f "$APP/Assets.car"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIcons:CFBundlePrimaryIcon" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Info.plist"
 
       - name: Package IPA
         run: |

@@ -16,6 +16,7 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_VERSION: "5.0"
         GENERATE_INFOPLIST_FILE: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_CFBundleDisplayName: Stories
         INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription: Stories uses Bluetooth to send commands to your Pulse Remote device.
         INFOPLIST_KEY_NSMicrophoneUsageDescription: Stories uses the microphone when you talk to the chat instead of typing.

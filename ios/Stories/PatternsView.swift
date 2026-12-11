@@ -38,7 +38,13 @@ struct PatternsView: View {
                             .buttonStyle(.borderless)
                         }
                     }
-                    .onDelete { library.patterns.remove(atOffsets: $0) }
+                    .onDelete { offsets in
+                        if let playing = player.playing, offsets.contains(where: { library.patterns[$0].id == playing.id }) {
+                            player.stop()
+                            NotificationCenter.default.post(name: .deviceStoppedByApp, object: nil)
+                        }
+                        library.patterns.remove(atOffsets: offsets)
+                    }
                     .onMove { library.patterns.move(fromOffsets: $0, toOffset: $1) }
                 }
             }

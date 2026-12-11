@@ -60,7 +60,7 @@ final class Broadcaster: NSObject, ObservableObject, CBPeripheralManagerDelegate
             statusText = "Bluetooth is off"
         case .unauthorized:
             isReady = false
-            statusText = "Bluetooth permission denied (Settings › Pulse Remote)"
+            statusText = "Bluetooth permission denied (Settings › Stories)"
         case .unsupported:
             isReady = false
             statusText = "Bluetooth broadcasting not supported"

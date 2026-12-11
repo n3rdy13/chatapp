@@ -23,6 +23,8 @@ final class ChatController: NSObject, ObservableObject {
     let webView: WKWebView
     @Published private(set) var serverURL: URL
     @Published var loadError: String?
+    /// True while the Face ID prompt for the adult lock is up (it makes the app inactive).
+    private(set) var isAuthenticating = false
 
     private let broadcaster: Broadcaster
     private let library: Library
@@ -161,18 +163,26 @@ final class ChatController: NSObject, ObservableObject {
             reply(false, nil)
             return
         }
+        isAuthenticating = true
         context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, _ in
-            DispatchQueue.main.async { reply(ok, nil) }
+            DispatchQueue.main.async {
+                // The app becomes active again just after the prompt closes.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.isAuthenticating = false }
+                reply(ok, nil)
+            }
         }
     }
 
     // MARK: Presenting
 
+    /// The screen to show an alert or share sheet on. Nil when nothing can be shown right now
+    /// (the app is in the background, or the top screen is closing), so callers answer at once.
     fileprivate func topViewController() -> UIViewController? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let window = scenes.flatMap(\.windows).first { $0.isKeyWindow } ?? scenes.first?.windows.first
         var vc = window?.rootViewController
-        while let next = vc?.presentedViewController { vc = next }
+        while let next = vc?.presentedViewController, !next.isBeingDismissed { vc = next }
+        guard let vc, vc.viewIfLoaded?.window != nil, !vc.isBeingDismissed else { return nil }
         return vc
     }
 
@@ -274,9 +284,15 @@ extension ChatController: WKNavigationDelegate, WKDownloadDelegate {
         loadError = e.localizedDescription
     }
 
-    // The page's process was killed in the background: start it again.
+    // The page's process was killed in the background: reload the page you were on
+    // (your chat), not the home page.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        load()
+        if let url = webView.url, isServer(url) {
+            loadError = nil
+            webView.load(URLRequest(url: url))
+        } else {
+            load()
+        }
     }
 }
 
