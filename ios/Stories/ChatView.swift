@@ -14,7 +14,9 @@ import WebKit
 ///   await window.webkit.messageHandlers.storyAuth.postMessage({ reason: "…" })  → true/false
 /// App → page:
 ///   window.storyNative = { device: true, faceID: true, patterns: [...], version: 1 }  (before the page loads)
-///   window "story-native" event { type: "stopped" } when the app stopped the device itself.
+///   window "story-native" event { type: "stopped" } when the app stopped the device itself,
+///                              { type: "manual" } when you started something by hand on the
+///                              Remote or Patterns tab (the chat drops what it had queued).
 ///
 /// Only pages from the chat server's own address can use the bridge.
 final class ChatController: NSObject, ObservableObject {
@@ -26,17 +28,15 @@ final class ChatController: NSObject, ObservableObject {
     /// True while the Face ID prompt for the adult lock is up (it makes the app inactive).
     private(set) var isAuthenticating = false
 
-    private let broadcaster: Broadcaster
+    private let remote: Remote
     private let library: Library
-    private let player: PatternPlayer
     private var bag = Set<AnyCancellable>()
     /// Where each download is being saved.
     fileprivate var downloads: [ObjectIdentifier: URL] = [:]
 
-    init(broadcaster: Broadcaster, library: Library, player: PatternPlayer) {
-        self.broadcaster = broadcaster
+    init(remote: Remote, library: Library) {
+        self.remote = remote
         self.library = library
-        self.player = player
         serverURL = UserDefaults.standard.string(forKey: "serverURL").flatMap(ChatController.normalized) ?? ChatController.defaultServer
 
         let config = WKWebViewConfiguration()
@@ -68,9 +68,11 @@ final class ChatController: NSObject, ObservableObject {
             .store(in: &bag)
         NotificationCenter.default.publisher(for: .deviceStoppedByApp)
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                self?.webView.evaluateJavaScript("window.dispatchEvent(new CustomEvent('story-native',{detail:{type:'stopped'}}))")
-            }
+            .sink { [weak self] _ in self?.tellPage("stopped") }
+            .store(in: &bag)
+        NotificationCenter.default.publisher(for: .deviceTakenOverByApp)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.tellPage("manual") }
             .store(in: &bag)
 
         load()
@@ -121,7 +123,7 @@ final class ChatController: NSObject, ObservableObject {
             "device": true,
             "faceID": LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil),
             "patterns": library.patterns.map(\.name),
-            "version": 1,
+            "version": 2,
         ]
         let data = (try? JSONSerialization.data(withJSONObject: info)) ?? Data("{}".utf8)
         return String(data: data, encoding: .utf8) ?? "{}"
@@ -135,21 +137,27 @@ final class ChatController: NSObject, ObservableObject {
         if updateNow { webView.evaluateJavaScript(source) }
     }
 
+    private func tellPage(_ type: String) {
+        webView.evaluateJavaScript("window.dispatchEvent(new CustomEvent('story-native',{detail:{type:'\(type)'}}))")
+    }
+
     fileprivate func handleDevice(_ body: Any) {
+        // Nothing sent from the background reaches the device, so ignore it rather than show
+        // the device as stopped while it keeps running. (The page used to send Stop when the
+        // app went to the background.)
+        guard UIApplication.shared.applicationState != .background else { return }
         guard let body = body as? [String: Any], let type = body["type"] as? String else { return }
         switch type {
         case "level":
             let asked = (body["level"] as? NSNumber)?.intValue ?? 0
             // The AI only ever gets the tested frequencies.
             let level = min(max(asked, 0), DeviceProtocol.confirmedMax)
-            player.stop(sendStop: false)
-            broadcaster.send(frequency: level, label: level == 0 ? "Chat · Stop" : "Chat · F\(level)")
+            if level == 0 { remote.stop(fromChat: true) } else { remote.setLevel(level, fromChat: true) }
         case "stop":
-            player.stop(sendStop: false)
-            broadcaster.send(frequency: 0, label: "Chat · Stop")
+            remote.stop(fromChat: true)
         case "pattern":
             guard let name = body["name"] as? String, let pattern = library.pattern(named: name) else { return }
-            player.play(pattern, using: broadcaster, maxFrequency: DeviceProtocol.confirmedMax)
+            remote.play(pattern, fromChat: true, maxLevel: DeviceProtocol.confirmedMax)
         default:
             break
         }

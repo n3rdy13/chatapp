@@ -164,12 +164,24 @@ class DeviceQueue {
 
   // The app stopped the device itself (its own Stop button, or it left the screen).
   stoppedByApp() {
+    this.clear();
+    this.set(false, 'Off');
+  }
+
+  // You started something by hand on the app's Remote or Patterns tab: the chat lets go and
+  // drops what it had queued. It no longer counts as the chat's run, so leaving the chat
+  // doesn't stop it, but the Stop button here still does.
+  takenOverByApp() {
+    this.clear();
+    this.set(false, 'set in the app');
+  }
+
+  private clear() {
     this.queue = [];
     this.current = null;
     clearTimeout(this.timer);
     this.timer = undefined;
     clearTimeout(this.idle);
-    this.set(false, 'Off');
   }
 
   private next() {
@@ -203,16 +215,15 @@ class DeviceQueue {
 
 export const deviceQueue = new DeviceQueue();
 
-// The iPhone app tells the page when it stopped the device on its own, and when its saved
-// patterns change.
+// The iPhone app tells the page when it stopped the device on its own, and when you took
+// over by hand. Leaving the app doesn't stop anything from here: like Pulse Remote, the
+// device keeps its last level while another app is open, unless "Stop when I leave the app"
+// is on in the app's Settings (the app then sends Stop and tells this page).
 if (typeof window !== 'undefined') {
   window.addEventListener('story-native', (e) => {
     const d = (e as CustomEvent).detail ?? {};
     if (d.type === 'stopped') deviceQueue.stoppedByApp();
-  });
-  // Leaving the app or the page: the device can't be reached from the background anyway.
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden' && deviceQueue.getStatus().running) deviceQueue.stop();
+    else if (d.type === 'manual') deviceQueue.takenOverByApp();
   });
 }
 

@@ -9,7 +9,17 @@ import Foundation
 ///   bytes 9-10 : check bytes (affine in the command, derived from captures)
 ///   bytes 11-25: filler, each byte equals its own index
 enum DeviceProtocol {
-    static let header: [UInt8] = [0xF9, 0x08, 0x49, 0xC9, 0xC1, 0xA8, 0xC1, 0xD1]
+    /// The ID of the first device this app was built for.
+    static let defaultHeader: [UInt8] = [0xF9, 0x08, 0x49, 0xC9, 0xC1, 0xA8, 0xC1, 0xD1]
+
+    /// The ID of the device chosen in Settings › Devices.
+    static var header: [UInt8] {
+        if let hex = UserDefaults.standard.string(forKey: "activeDeviceHex"),
+           let bytes = bytes(fromHex: hex) {
+            return bytes
+        }
+        return defaultHeader
+    }
 
     /// Check bytes for command 0 (Stop), captured.
     private static let baseCheck: (UInt8, UInt8) = (0xE7, 0xE1)
@@ -72,5 +82,22 @@ enum DeviceProtocol {
         }
         guard let u5 = parse(uuid5), let u6 = parse(uuid6) else { return nil }
         return [UInt8(u5 & 0xFF), UInt8(u5 >> 8), UInt8(u6 & 0xFF)]
+    }
+
+    /// Parses an 8-byte device ID typed as 16 hex digits.
+    /// Spaces, colons and dashes are ignored ("F9 08 49 C9 C1 A8 C1 D1").
+    static func bytes(fromHex text: String) -> [UInt8]? {
+        let chars = Array(text.uppercased().filter { !" :-\n\t".contains($0) })
+        guard chars.count == 16, chars.allSatisfy({ $0.isHexDigit }) else { return nil }
+        var out: [UInt8] = []
+        for i in stride(from: 0, to: 16, by: 2) {
+            guard let b = UInt8(String(chars[i...i + 1]), radix: 16) else { return nil }
+            out.append(b)
+        }
+        return out
+    }
+
+    static func hexString(_ bytes: [UInt8]) -> String {
+        bytes.map { String(format: "%02X", $0) }.joined(separator: " ")
     }
 }

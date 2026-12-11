@@ -1,163 +1,181 @@
 import SwiftUI
 
-extension Notification.Name {
-    /// The device was stopped from the app itself (not by the chat), so the chat forgets its queue.
-    static let deviceStoppedByApp = Notification.Name("deviceStoppedByApp")
-}
-
-struct StopButton: View {
-    @EnvironmentObject var broadcaster: Broadcaster
-    @EnvironmentObject var player: PatternPlayer
-    var onStop: () -> Void = {}
-
-    var body: some View {
-        Button {
-            player.stop(sendStop: false)
-            broadcaster.send(frequency: 0, label: "Stop")
-            NotificationCenter.default.post(name: .deviceStoppedByApp, object: nil)
-            onStop()
-        } label: {
-            Text("STOP")
-                .font(.system(size: 28, weight: .heavy, design: .rounded))
-                .frame(maxWidth: .infinity, minHeight: 64)
-        }
-        .buttonStyle(.borderedProminent)
-        .tint(.red)
-    }
-}
-
-struct StatusBar: View {
-    @EnvironmentObject var broadcaster: Broadcaster
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(broadcaster.isReady ? Color.green : Color.orange)
-                .frame(width: 10, height: 10)
-            Text(broadcaster.statusText).font(.footnote)
-            Spacer()
-            Text("Last: \(broadcaster.lastSent)").font(.footnote).foregroundStyle(.secondary)
-        }
-    }
-}
-
 struct ControlView: View {
-    @EnvironmentObject var broadcaster: Broadcaster
+    @EnvironmentObject var remote: Remote
     @EnvironmentObject var player: PatternPlayer
     @EnvironmentObject var library: Library
-    @AppStorage("showExperimental") private var showExperimental = false
+    @AppStorage("showExperimental") private var showUntested = false
+    @AppStorage("holdToRun") private var holdToRun = false
+    @AppStorage("dialLevel") private var selection = 1
 
-    @State private var active: Int?
     @State private var autoStopMinutes = 0
-    @State private var autoStopEnd: Date?
-    private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
-    @State private var now = Date()
+    @GestureState private var holding = false
 
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 3)
+    private var levels: [Int] { library.availableLevels(showUntested: showUntested) }
+    private var runningByHand: Bool { remote.manualLevel != nil }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 18) {
                     StatusBar()
-                    StopButton { active = nil; autoStopEnd = nil }
 
-                    if let p = player.playing {
-                        Text("Playing pattern: \(p.name)")
-                            .font(.subheadline).foregroundStyle(.pink)
+                    LevelDial(levels: levels,
+                              selection: $selection,
+                              isActive: runningByHand,
+                              hint: holdToRun ? "HOLD BELOW TO RUN" : "TAP TO START",
+                              onCommit: commit)
+                        .frame(maxWidth: 300)
+                        .padding(.top, 4)
+
+                    HStack(spacing: 14) {
+                        stepButton(by: -1, systemImage: "minus")
+                        levelChips
+                        stepButton(by: 1, systemImage: "plus")
                     }
 
-                    section("Frequencies") {
-                        LazyVGrid(columns: columns, spacing: 12) {
-                            ForEach(1...DeviceProtocol.confirmedMax, id: \.self) { freqButton($0) }
-                        }
+                    if holdToRun { holdButton }
+
+                    if let name = player.playingName {
+                        Label("Playing \(name)", systemImage: "waveform.path")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.pink)
                     }
 
-                    if showExperimental {
-                        section("Experimental (calculated, untested)") {
-                            LazyVGrid(columns: columns, spacing: 12) {
-                                ForEach((DeviceProtocol.confirmedMax + 1)...DeviceProtocol.maxCalculated, id: \.self) {
-                                    freqButton($0)
-                                }
+                    Card(title: "Mode") {
+                        Toggle(isOn: $holdToRun) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Hold to run")
+                                Text("The device runs only while your finger is on the button.")
+                                    .font(.caption).foregroundStyle(.secondary)
                             }
                         }
                     }
 
                     if !library.customCommands.isEmpty {
-                        section("My captured commands") {
-                            LazyVGrid(columns: columns, spacing: 12) {
-                                ForEach(library.customCommands) { cmd in
-                                    Button(cmd.name) {
-                                        if let bytes = DeviceProtocol.commandBytes(uuid5: cmd.uuid5, uuid6: cmd.uuid6) {
-                                            player.stop(sendStop: false)
-                                            broadcaster.send(payload: DeviceProtocol.payload(commandBytes: bytes),
-                                                             label: cmd.name)
-                                        }
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .frame(maxWidth: .infinity)
+                        Card(title: "My captured commands") {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 10)], spacing: 10) {
+                                ForEach(library.customCommands) { command in
+                                    Button(command.name) { remote.send(command) }
+                                        .buttonStyle(.bordered)
+                                        .frame(maxWidth: .infinity)
                                 }
                             }
                         }
                     }
 
-                    section("Auto-stop timer") {
+                    Card(title: "Auto-stop timer") {
                         Picker("Auto-stop", selection: $autoStopMinutes) {
                             Text("Off").tag(0)
-                            ForEach([5, 10, 15, 30, 60], id: \.self) { Text("\($0) min").tag($0) }
+                            ForEach([5, 10, 15, 30, 60], id: \.self) { Text("\($0)m").tag($0) }
                         }
                         .pickerStyle(.segmented)
-                        .onChange(of: autoStopMinutes) { m in
-                            autoStopEnd = m == 0 ? nil : Date().addingTimeInterval(Double(m) * 60)
-                        }
-                        if let end = autoStopEnd {
-                            let left = max(0, Int(end.timeIntervalSince(now)))
-                            Text("Stops in \(left / 60):\(String(format: "%02d", left % 60))")
-                                .font(.footnote).foregroundStyle(.secondary)
+                        if let end = remote.autoStopEnd {
+                            TimelineView(.periodic(from: .now, by: 1)) { context in
+                                Text("Stops in \(clockString(Int(end.timeIntervalSince(context.date))))")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            }
                         }
                     }
 
-                    Text("Keep this app open on screen while using it. iPhones can't send these signals from the background. In a chat with the remote switched on, the AI controls it too.")
+                    Text("The device keeps its last command while another app is open, but Stories can only send commands while it's on screen. Come back here to stop it. In a chat with the remote switched on, the AI controls it too.")
                         .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
                 .padding()
             }
             .navigationTitle("Remote")
         }
-        .onReceive(ticker) { t in
-            now = t
-            if let end = autoStopEnd, t >= end {
-                autoStopEnd = nil
-                autoStopMinutes = 0
-                active = nil
-                player.stop(sendStop: false)
-                broadcaster.send(frequency: 0, label: "Auto-stop")
-                NotificationCenter.default.post(name: .deviceStoppedByApp, object: nil)
+        .onChange(of: autoStopMinutes) { minutes in
+            remote.setAutoStop(minutes: minutes)
+        }
+        .onChange(of: remote.autoStopEnd) { end in
+            if end == nil && autoStopMinutes != 0 { autoStopMinutes = 0 }
+        }
+        .onChange(of: holding) { isHolding in
+            if isHolding {
+                remote.setLevel(selection)
+            } else if runningByHand {
+                remote.stop(label: "Released")
             }
+        }
+        .onChange(of: holdToRun) { _ in
+            if runningByHand { remote.stop() }
+        }
+        .onAppear {
+            if !levels.contains(selection) { selection = levels.first ?? 1 }
         }
     }
 
-    private func freqButton(_ f: Int) -> some View {
+    /// A level picked on the dial or a chip.
+    private func commit(_ level: Int) {
+        selection = level
+        if holdToRun {
+            if holding { remote.setLevel(level) }
+        } else {
+            remote.setLevel(level)
+        }
+    }
+
+    private func stepButton(by delta: Int, systemImage: String) -> some View {
         Button {
-            player.stop(sendStop: false)
-            active = f
-            broadcaster.send(frequency: f, label: "F\(f)")
+            let i = levels.firstIndex(of: selection) ?? 0
+            let next = levels[min(max(i + delta, 0), levels.count - 1)]
+            selection = next
+            Haptics.tick()
+            // − and + change a running level; when stopped they only pick one.
+            if runningByHand { remote.setLevel(next) }
         } label: {
-            VStack(spacing: 4) {
-                Text("\(f)").font(.system(size: 30, weight: .bold, design: .rounded))
-                Text("Frequency").font(.caption2)
-            }
-            .frame(maxWidth: .infinity, minHeight: 78)
+            Image(systemName: systemImage)
+                .font(.title2.weight(.bold))
+                .frame(width: 56, height: 56)
         }
         .buttonStyle(.bordered)
-        .tint(active == f ? .pink : .gray)
+        .clipShape(Circle())
     }
 
-    private func section<C: View>(_ title: String, @ViewBuilder content: () -> C) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title).font(.headline)
-            content()
+    private var levelChips: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(levels, id: \.self) { level in
+                        Button { commit(level) } label: {
+                            Text("\(level)")
+                                .font(.headline.monospacedDigit())
+                                .frame(width: 38, height: 38)
+                                .background(Circle().fill(chipColor(level)))
+                        }
+                        .buttonStyle(.plain)
+                        .id(level)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+            .onChange(of: selection) { level in
+                withAnimation { proxy.scrollTo(level, anchor: .center) }
+            }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func chipColor(_ level: Int) -> Color {
+        if level == remote.manualLevel { return .pink }
+        if level == selection { return Color.pink.opacity(0.35) }
+        return Color.primary.opacity(0.08)
+    }
+
+    private var holdButton: some View {
+        Text(holding ? "RUNNING · LET GO TO STOP" : "HOLD TO RUN LEVEL \(selection)")
+            .font(.system(size: 18, weight: .heavy, design: .rounded))
+            .frame(maxWidth: .infinity, minHeight: 76)
+            .background(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(holding ? Color.pink : Color.pink.opacity(0.22))
+            )
+            .scaleEffect(holding ? 0.97 : 1)
+            .animation(.easeOut(duration: 0.15), value: holding)
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .updating($holding) { _, state, _ in state = true }
+            )
+            .accessibilityAddTraits(.isButton)
     }
 }

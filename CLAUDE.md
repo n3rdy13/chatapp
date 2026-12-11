@@ -60,7 +60,8 @@ The first session had no Swift toolchain; it verified the iOS code only through 
 - Per-chat switch `chats.device_enabled` (PUT /chats/:id/device). When on, `prompt.ts` adds `deviceInstructions` and the AI writes tags: `[[device 1-7]]`, `[[device 5 20s]]`, `[[device stop]]`, `[[device pattern NAME]]`.
 - The server strips tags from every reply (on or off) and stores them in `messages.device` with their positions; with the device on, the AI sees its earlier tags again in the prompt.
 - The web app (`web/src/device.ts`) reads tags while the reply streams, hides them, and runs them in order through `window.webkit.messageHandlers.storyDevice`. Timing logic lives in the web app, so it changes without a new IPA. Parsers in server/src/device.ts and web/src/device.ts must stay in step.
-- Limits James chose: AI only uses frequencies 1-7 (clamped in the parser, the web queue and the app). Stops on Stop button, leaving the chat, switching off, the app going to the background, and after 30 minutes with no new tag.
+- Limits James chose: AI only uses frequencies 1-7 (clamped in the parser, the web queue and the app). Stops on Stop button, leaving the chat, switching off, and after 30 minutes with no new tag. Leaving the app does NOT stop it (James's choice, same as Pulse Remote) unless "Stop when I leave the app" is on in the app's Settings.
+- The iPhone app's device code (ios/Stories: DeviceProtocol, Broadcaster, Remote, Patterns, Components, Control/Patterns/Settings views, Intents) is copied from n3rdy13/Pulseremote. Keep it in step when Pulse Remote changes. Chat-driven calls pass `fromChat: true`; anything else posts `story-native` events (`stopped`, `manual`) so the page drops its queue.
 - In the app, the adult lock uses native Face ID (`storyAuth` handler) because passkeys need an associated-domains entitlement a sideloaded app doesn't have.
 
 ## Known gaps and risks

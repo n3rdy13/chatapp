@@ -3,11 +3,11 @@ import Foundation
 
 /// Sends commands by broadcasting them for a short burst, like NanaGoo does.
 final class Broadcaster: NSObject, ObservableObject, CBPeripheralManagerDelegate {
+    static let shared = Broadcaster()
+
     @Published private(set) var isReady = false
     @Published private(set) var statusText = "Starting Bluetooth…"
     @Published private(set) var lastSent: String = "—"
-    /// Last frequency sent (0 = stopped). -1 for a hand-entered command.
-    @Published private(set) var lastFrequency = 0
 
     /// Seconds each command is broadcast. NanaGoo uses about 1 second.
     var burstSeconds: Double {
@@ -17,7 +17,7 @@ final class Broadcaster: NSObject, ObservableObject, CBPeripheralManagerDelegate
 
     private var manager: CBPeripheralManager!
     private var stopWork: DispatchWorkItem?
-    private var pending: (payload: [UInt8], label: String, frequency: Int)?
+    private var pending: (payload: [UInt8], label: String)?
 
     override init() {
         super.init()
@@ -25,15 +25,14 @@ final class Broadcaster: NSObject, ObservableObject, CBPeripheralManagerDelegate
     }
 
     func send(frequency: Int, label: String) {
-        send(payload: DeviceProtocol.payload(for: frequency), label: label, frequency: frequency)
+        send(payload: DeviceProtocol.payload(for: frequency), label: label)
     }
 
-    func send(payload: [UInt8], label: String, frequency: Int = -1) {
+    func send(payload: [UInt8], label: String) {
         guard isReady else {
-            pending = (payload, label, frequency)
+            pending = (payload, label)
             return
         }
-        lastFrequency = frequency
         stopWork?.cancel()
         if manager.isAdvertising { manager.stopAdvertising() }
 
@@ -53,7 +52,7 @@ final class Broadcaster: NSObject, ObservableObject, CBPeripheralManagerDelegate
             statusText = "Ready"
             if let p = pending {
                 pending = nil
-                send(payload: p.payload, label: p.label, frequency: p.frequency)
+                send(payload: p.payload, label: p.label)
             }
         case .poweredOff:
             isReady = false
