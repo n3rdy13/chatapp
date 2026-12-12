@@ -126,6 +126,18 @@ export function registerPictures(
     return { ...pick, keys };
   }
 
+  // The picture model chosen in Settings right now (or the automatic pick), for the prompt
+  // writer. Undefined when there isn't one; the prompt is then written without it.
+  async function pictureModelName(adult: boolean): Promise<string | undefined> {
+    try {
+      const m = await modelFor(adult);
+      const name = (await listFor(m.provider)).models.find((x) => x.id === m.model)?.name;
+      return name && name !== m.model ? `${name} (${m.provider}:${m.model})` : `${m.provider}:${m.model}`;
+    } catch {
+      return undefined;
+    }
+  }
+
   // ---------- reference pictures (keeping faces the same) ----------
   // Venice can make a new picture from the description plus up to a few pictures of the people
   // in it. The characters' portraits are those pictures, so the same face appears every time.
@@ -304,7 +316,14 @@ export function registerPictures(
     kind: PromptKind = 'picture',
     framing: Framing = 'auto',
     styleOverride?: string,
+    // The model that will make it (videos pass theirs in). Pictures look up the picture model
+    // chosen in Settings right now, so changing the menu changes what the writer is told.
+    target?: string,
   ): Promise<string> {
+    const model = target ?? (kind === 'picture' ? await pictureModelName(adult) : undefined);
+    const modelLine = model
+      ? `The ${kind === 'picture' ? 'picture' : 'video'} will be made with this model: ${model}. Write the prompt the way that model reads prompts best.`
+      : '';
     const style = (styleOverride ?? (await settings.option('picture_style'))).trim();
     const styleLine =
       kind === 'motion' ? '' : style ? `End with the visual style: ${style}.` : 'End with a visual style that suits the story (e.g. cinematic photo, oil painting).';
@@ -317,6 +336,7 @@ export function registerPictures(
     if (kind === 'motion') {
       system = [
         'You write prompts for an AI video generator that brings an existing picture to life. Output only the prompt: 25–70 words in the present tense.',
+        modelLine,
         task,
         'The picture already shows who and where. Describe only what moves and how: body movement, expressions, hair and clothes, things in the scene (wind, fire, water, light), and the camera movement. Keep it subtle and natural, a few seconds long. No names, no captions.',
         contentLine,
@@ -327,6 +347,7 @@ export function registerPictures(
         still
           ? 'You write prompts for an AI image generator. Image generators draw ONE frozen instant: they cannot show a sequence of events, sounds, thoughts or dialogue. Output only the prompt.'
           : 'You write prompts for an AI video generator. It films ONE continuous shot of a few seconds: one simple action, no cuts, no sequence of events. Output only the prompt.',
+        modelLine,
         task,
         'How to write it:',
         still
@@ -399,7 +420,14 @@ export function registerPictures(
     return { ctx, story, players, parts, storyPart, leaf };
   }
 
-  async function promptForChat(req: FastifyRequest, chat: any, messageId: string | null, kind: PromptKind = 'picture', framing: Framing = 'auto') {
+  async function promptForChat(
+    req: FastifyRequest,
+    chat: any,
+    messageId: string | null,
+    kind: PromptKind = 'picture',
+    framing: Framing = 'auto',
+    target?: string,
+  ) {
     const { story, players, parts, storyPart } = await storyMaterial(req, chat, messageId);
     parts.push(storyPart);
     const who = players.map((u: any) => u.name).join(' and ');
@@ -420,6 +448,8 @@ export function registerPictures(
       parts.join('\n\n'),
       kind,
       framing,
+      undefined,
+      target,
     );
   }
 
@@ -853,9 +883,10 @@ export function registerPictures(
       for (const p of await db.query<any>('SELECT id FROM pictures WHERE chat_id = $1', [chatId])) await removePicture(p.id);
     },
     // For videos (videos.ts): the same writer, and the saved picture files.
-    writeVideoPrompt: (req: FastifyRequest, chat: any, messageId: string | null, framing: Framing = 'auto') =>
-      promptForChat(req, chat, messageId, 'video', framing),
-    async writeMotionPrompt(req: FastifyRequest, chat: any, picture: { prompt: string; message_id: string | null }) {
+    // target: the video model that will make it, so the writer is told.
+    writeVideoPrompt: (req: FastifyRequest, chat: any, messageId: string | null, framing: Framing = 'auto', target?: string) =>
+      promptForChat(req, chat, messageId, 'video', framing, target),
+    async writeMotionPrompt(req: FastifyRequest, chat: any, picture: { prompt: string; message_id: string | null }, target?: string) {
       const ctx = await deps.chatContext(chat);
       const recent = picture.message_id ? (await pathTo(db, picture.message_id)).slice(-2) : [];
       const material = [
@@ -865,7 +896,7 @@ export function registerPictures(
       ]
         .filter(Boolean)
         .join('\n\n');
-      return writePrompt(chat.adult, 'You bring a picture from an interactive story to life.', material, 'motion');
+      return writePrompt(chat.adult, 'You bring a picture from an interactive story to life.', material, 'motion', 'auto', undefined, target);
     },
     async pictureFile(req: FastifyRequest, id: string): Promise<{ row: any; data: Buffer } | null> {
       const p = await visiblePicture(req, id);

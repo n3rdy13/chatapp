@@ -39,8 +39,14 @@ class VideoError extends Error {
 }
 
 export interface PictureHelpers {
-  writeVideoPrompt: (req: FastifyRequest, chat: any, messageId: string | null, framing?: 'auto' | 'side' | 'behind' | 'pov' | 'wide' | 'close') => Promise<string>;
-  writeMotionPrompt: (req: FastifyRequest, chat: any, picture: { prompt: string; message_id: string | null }) => Promise<string>;
+  writeVideoPrompt: (
+    req: FastifyRequest,
+    chat: any,
+    messageId: string | null,
+    framing?: 'auto' | 'side' | 'behind' | 'pov' | 'wide' | 'close',
+    target?: string,
+  ) => Promise<string>;
+  writeMotionPrompt: (req: FastifyRequest, chat: any, picture: { prompt: string; message_id: string | null }, target?: string) => Promise<string>;
   pictureFile: (req: FastifyRequest, id: string) => Promise<{ row: any; data: Buffer } | null>;
   videoRefs: (
     req: FastifyRequest,
@@ -136,6 +142,18 @@ export function registerVideos(
   // reference pictures (portraits), a Venice reference-to-video model and the pictures, so
   // their faces stay the same. Null when there's no such model or no pictures: the video is
   // then made the usual way.
+  // The name of the video model that will be used (the one chosen in Settings, or the
+  // automatic pick), for the prompt writer. Undefined when there isn't one.
+  async function videoModelName(adult: boolean, needImage: boolean): Promise<string | undefined> {
+    try {
+      const m = await modelFor(adult, needImage);
+      const id = `${m.provider}:${m.model.id}`;
+      return m.model.name && m.model.name !== m.model.id ? `${m.model.name} (${id})` : id;
+    } catch {
+      return undefined;
+    }
+  }
+
   async function referenceFor(req: FastifyRequest, chat: any, prompt: string) {
     const venice = (await listFor('venice')).models;
     const chosen = parseVideoModel(await settings.option(chat.adult ? 'video_model_adult' : 'video_model'));
@@ -192,9 +210,11 @@ export function registerVideos(
     if (!chat) return reply;
     try {
       const pic = await pictureFor(req, chat, body.data.pictureId);
-      if (pic) return { prompt: await pictures.writeMotionPrompt(req, chat, pic.row) };
+      // The video model chosen in Settings right now, so the writer knows what it's writing for.
+      const target = await videoModelName(chat.adult, !!pic);
+      if (pic) return { prompt: await pictures.writeMotionPrompt(req, chat, pic.row, target) };
       const messageId = await messageIn(chat, body.data.messageId);
-      return { prompt: await pictures.writeVideoPrompt(req, chat, messageId, body.data.framing) };
+      return { prompt: await pictures.writeVideoPrompt(req, chat, messageId, body.data.framing, target) };
     } catch (e: any) {
       if (e instanceof VideoError) return send(reply, e);
       return reply.code(e?.status ?? 502).send({ error: e?.message ?? 'Could not write the description.' });
