@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { api, ApiError, errorText, pictureToBase64, type LiveEvent } from '../api';
+import { api, ApiError, DroppedError, errorText, pictureToBase64, type LiveEvent } from '../api';
 import { go } from '../router';
 import { useApp } from '../state';
 import { settings, speaker, speechSupported, useSpeakingId, useSpeechError } from '../speech';
@@ -9,6 +9,7 @@ import { ComicCard, ComicSheet, useComicUpdates } from '../comics';
 import { Avatar, CameraPicker, PictureImg, PictureViewer, rememberedFraming } from '../pictures';
 import { AdultBadge, ErrorBanner, Header, Icon, IconButton, Sheet, StoryText } from '../ui';
 import { blockNonsenseHost } from '../nonsense';
+import { followReply } from '../catchUp';
 import { DeviceReader, deviceAvailable, devicePatterns, deviceQueue, useDeviceStatus } from '../device';
 
 const STREAMING = 'streaming';
@@ -28,6 +29,8 @@ export function ChatScreen({ id }: { id: string }) {
   const [rulebook, setRulebook] = useState<ChatDetail['rulebook']>(null);
   const [showDice, setShowDice] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
   const [missing, setMissing] = useState(false);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
@@ -226,6 +229,7 @@ export function ChatScreen({ id }: { id: string }) {
       let wait = 1000;
       let first = true;
       while (!ctrl.signal.aborted) {
+        const opened = Date.now();
         try {
           if (!first || liveRound > 0) await reload();
           first = false;
@@ -234,6 +238,8 @@ export function ChatScreen({ id }: { id: string }) {
         } catch (e) {
           if (ctrl.signal.aborted) return;
           if (e instanceof ApiError && e.status === 404) return;
+          // A connection that worked for a while and then dropped comes back quickly.
+          if (Date.now() - opened > 30_000) wait = 1000;
         }
         await new Promise((r) => setTimeout(r, wait));
         wait = Math.min(wait * 2, 15000);
@@ -256,8 +262,16 @@ export function ChatScreen({ id }: { id: string }) {
       setVisible(now);
       if (now) setLiveRound((n) => n + 1);
     };
+    // Back online (Wi-Fi to cellular and the like): reconnect now rather than at the next retry.
+    const onOnline = () => {
+      if (document.visibilityState === 'visible') setLiveRound((n) => n + 1);
+    };
     document.addEventListener('visibilitychange', onChange);
-    return () => document.removeEventListener('visibilitychange', onChange);
+    window.addEventListener('online', onOnline);
+    return () => {
+      document.removeEventListener('visibilitychange', onChange);
+      window.removeEventListener('online', onOnline);
+    };
   }, [together]);
 
   const nameOf = (authorId?: string | null) => players.find((p) => p.id === authorId)?.name ?? null;
@@ -301,18 +315,42 @@ export function ChatScreen({ id }: { id: string }) {
     }
   };
 
+  // Everything the server has written of the reply so far (when catching up after a drop).
+  const showSoFar = (serverText: string) => {
+    rawReply.current = serverText;
+    const text = replyReader.current ? replyReader.current.read(serverText) : serverText;
+    setMessages((ms) => ms.map((m) => (m.id === STREAMING ? { ...m, content: text } : m)));
+  };
+
   const runStream = async (path: string, body: object) => {
     setSending(true);
     stickToBottom.current = true;
     abort.current = new AbortController();
+    const signal = abort.current.signal;
     rawReply.current = '';
     replyReader.current = new DeviceReader(deviceOnRef.current);
     if (deviceOnRef.current) deviceQueue.newReply();
     // The phone's saved patterns, so the AI can pick one by name.
     const withDevice = deviceOnRef.current ? { ...body, devicePatterns: devicePatterns() } : body;
+    const known = new Set(messagesRef.current.map((m) => m.id));
     try {
-      await api.stream(path, withDevice, appendToStreaming, abort.current.signal);
-      const ms = await reload();
+      let ms: Message[];
+      try {
+        await api.stream(path, withDevice, appendToStreaming, signal);
+        ms = await reload();
+      } catch (e) {
+        if (!(e instanceof DroppedError)) throw e;
+        // The connection dropped (the app went to the background, the network changed). The
+        // server carries on writing the reply, so follow it there instead of showing an error.
+        setNote('Reconnecting… getting the rest of the reply.');
+        await followReply(id, showSoFar, signal);
+        if (signal.aborted) return;
+        setNote(null);
+        ms = await reload();
+        const last = ms[ms.length - 1];
+        // No new reply: the message never reached the server, or the reply failed there.
+        if (last?.role !== 'assistant' || known.has(last.id)) throw e;
+      }
       readLastReplyIfWanted(ms);
       // Auto-pictures: one for every new reply.
       const last = ms[ms.length - 1];

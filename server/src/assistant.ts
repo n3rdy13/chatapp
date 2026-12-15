@@ -6,6 +6,7 @@ import { completeWithFallback, type Completer, type FallbackResult } from './llm
 import type { Settings } from './settings.js';
 import { findKey } from './lore.js';
 import { entryFromRow, isUnlocked } from './library.js';
+import { SSE_HEADERS, keepAlive } from './live.js';
 
 // The Story Assistant: a conversation that helps build characters, scenarios, lorebooks
 // and rulebooks. When it has something to offer, it writes a draft in a ```draft block of
@@ -404,7 +405,9 @@ export function registerAssistant(
       result,
     );
 
-    reply.raw.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+    reply.raw.writeHead(200, SSE_HEADERS);
+    // Keeps the connection open while the model thinks (see keepAlive).
+    const stopBeat = keepAlive(reply.raw);
     const send = (o: object) => reply.raw.write(`data: ${JSON.stringify(o)}\n\n`);
     let full = '';
     let sent = 0;
@@ -435,6 +438,8 @@ export function registerAssistant(
       send({ done: true, message: decode(rows[0]) });
     } catch (e: any) {
       send({ error: e.message });
+    } finally {
+      stopBeat();
     }
     reply.raw.end();
     return reply;
