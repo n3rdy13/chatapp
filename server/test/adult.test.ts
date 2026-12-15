@@ -98,6 +98,7 @@ test('every adult chat route returns 404 while locked', async () => {
     ['POST', `/chats/${adultChatId}/messages`, { content: 'hi', stream: false }],
     ['POST', `/chats/${adultChatId}/regenerate`, { messageId: adultMsgId, stream: false }],
     ['GET', `/chats/${adultChatId}/memories`],
+    ['GET', `/chats/${adultChatId}/reply`],
     ['POST', `/chats/${adultChatId}/memories`, { fact: 'x' }],
     ['PUT', `/memories/${adultMemId}`, { fact: 'x', pinned: false }],
     ['DELETE', `/memories/${adultMemId}`],

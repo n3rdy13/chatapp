@@ -76,6 +76,92 @@ export class ApiError extends Error {
   }
 }
 
+// The connection to the server dropped partway (the app went to the background, the network
+// changed, or the line went quiet). The server may still be working on the request.
+export class DroppedError extends ApiError {
+  constructor(message = 'The connection to the server dropped.') {
+    super(message, 0);
+  }
+}
+
+// The server sends a keep-alive every 15 seconds on every stream. Hearing nothing for this
+// long means the connection died without saying so (common on phones), so give up on it.
+const SILENCE_MS = 45_000;
+
+// An abort controller that also aborts when `outer` does, and when `touch()` isn't called
+// for SILENCE_MS. `quiet` says whether the silence was the reason.
+function watched(outer?: AbortSignal | null) {
+  const ctrl = new AbortController();
+  const onOuter = () => ctrl.abort();
+  if (outer) {
+    if (outer.aborted) ctrl.abort();
+    else outer.addEventListener('abort', onOuter, { once: true });
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const w = {
+    signal: ctrl.signal,
+    quiet: false,
+    touch() {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        w.quiet = true;
+        ctrl.abort();
+      }, SILENCE_MS);
+    },
+    done() {
+      clearTimeout(timer);
+      outer?.removeEventListener('abort', onOuter);
+    },
+  };
+  w.touch();
+  return w;
+}
+
+// Reads server-sent events from a response, calling onData with each `data:` payload.
+// Returns at the end of the stream; a dropped or silent connection throws DroppedError.
+async function readEvents(
+  res: Response,
+  w: ReturnType<typeof watched>,
+  outer: AbortSignal | undefined | null,
+  onData: (data: any) => boolean | void,
+): Promise<boolean> {
+  if (!res.body) return false;
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  for (;;) {
+    let chunk: ReadableStreamReadResult<Uint8Array>;
+    try {
+      chunk = await reader.read();
+    } catch (e) {
+      if (outer?.aborted) throw e;
+      throw new DroppedError();
+    }
+    if (chunk.done) return false;
+    w.touch();
+    buffer += decoder.decode(chunk.value, { stream: true });
+    let gap: number;
+    while ((gap = buffer.indexOf('\n\n')) >= 0) {
+      const block = buffer.slice(0, gap);
+      buffer = buffer.slice(gap + 2);
+      for (const line of block.split('\n')) {
+        // Lines starting with ":" are keep-alives; they only reset the silence timer.
+        if (!line.startsWith('data: ')) continue;
+        if (onData(JSON.parse(line.slice(6))) === true) {
+          reader.cancel().catch(() => {});
+          return true;
+        }
+      }
+    }
+  }
+}
+
+export interface ReplyProgress {
+  replying: boolean;
+  parentId: string | null;
+  text: string;
+}
+
 // The API is served from the same address as this page.
 // Identifies this open copy of the app, so the server doesn't echo your own changes back.
 const CLIENT_ID = Math.random().toString(36).slice(2) + Date.now().toString(36);
@@ -207,28 +293,27 @@ class Api {
   restoreBackup = (name: string, password: string) =>
     this.json<{ ok: true; safety: string; media: boolean }>('POST', `/backups/${encodeURIComponent(name)}/restore`, { password });
 
-  // Listens to a together chat until `signal` aborts. Resolves when the connection drops.
+  // Listens to a chat until `signal` aborts. Resolves when the server ends the stream; a dropped
+  // or silent connection throws DroppedError (the caller reconnects).
   async live(chatId: string, onEvent: (e: LiveEvent) => void, signal: AbortSignal): Promise<void> {
-    const res = await fetch(`/chats/${chatId}/live`, { headers: this.headers(false), signal });
-    if (!res.ok) await this.fail(res);
-    if (!res.body) return;
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) return;
-      buffer += decoder.decode(value, { stream: true });
-      let gap: number;
-      while ((gap = buffer.indexOf('\n\n')) >= 0) {
-        const block = buffer.slice(0, gap);
-        buffer = buffer.slice(gap + 2);
-        for (const line of block.split('\n')) {
-          if (line.startsWith('data: ')) onEvent(JSON.parse(line.slice(6)) as LiveEvent);
-        }
+    const w = watched(signal);
+    try {
+      let res: Response;
+      try {
+        res = await fetch(`/chats/${chatId}/live`, { headers: this.headers(false), signal: w.signal });
+      } catch (e) {
+        if (signal.aborted) throw e;
+        throw new DroppedError("Can't reach the server. Check your connection.");
       }
+      if (!res.ok) await this.fail(res);
+      await readEvents(res, w, signal, (e) => onEvent(e as LiveEvent));
+    } finally {
+      w.done();
     }
   }
+
+  // How far a reply being written on the server has got (to catch up after a dropped connection).
+  replyProgress = (chatId: string) => this.json<ReplyProgress>('GET', `/chats/${chatId}/reply`);
 
   // ---- lorebooks ----
   lorebooks = () => this.json<Lorebook[]>('GET', '/lorebooks');
@@ -369,7 +454,8 @@ class Api {
   deleteMemory = (id: string) => this.json<void>('DELETE', `/memories/${id}`);
 
   // Streams the assistant's reply (server-sent events), calling onDelta with each piece.
-  // Resolves with the saved reply.
+  // Resolves with the saved reply. If the connection drops partway, throws DroppedError: the
+  // server carries on writing the reply, and the chat screens catch up with replyProgress.
   async stream<T = Message>(
     path: string,
     body: object,
@@ -378,43 +464,37 @@ class Api {
     // The assistant says when it starts and stops writing a draft.
     onDrafting?: (drafting: boolean) => void,
   ): Promise<T> {
-    let res: Response;
+    const w = watched(signal);
     try {
-      res = await fetch(path, {
-        method: 'POST',
-        headers: this.headers(true),
-        body: JSON.stringify({ ...body, stream: true }),
-        signal,
-      });
-    } catch (e) {
-      if ((e as Error).name === 'AbortError') throw e;
-      throw new ApiError("Can't reach the server. Check your connection.", 0);
-    }
-    if (!res.ok) await this.fail(res);
-    if (!res.body) throw new ApiError('The reply ended early.', 0);
-
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      let gap: number;
-      while ((gap = buffer.indexOf('\n\n')) >= 0) {
-        const block = buffer.slice(0, gap);
-        buffer = buffer.slice(gap + 2);
-        for (const line of block.split('\n')) {
-          if (!line.startsWith('data: ')) continue;
-          const event = JSON.parse(line.slice(6));
-          if (event.error) throw new ApiError(event.error, 502);
-          if (event.delta) onDelta(event.delta);
-          if (typeof event.drafting === 'boolean') onDrafting?.(event.drafting);
-          if (event.done && event.message) return event.message as T;
-        }
+      let res: Response;
+      try {
+        res = await fetch(path, {
+          method: 'POST',
+          headers: this.headers(true),
+          body: JSON.stringify({ ...body, stream: true }),
+          signal: w.signal,
+        });
+      } catch (e) {
+        if (signal?.aborted) throw e;
+        throw new DroppedError("Can't reach the server. Check your connection.");
       }
+      if (!res.ok) await this.fail(res);
+
+      let saved: T | undefined;
+      await readEvents(res, w, signal, (event) => {
+        if (event.error) throw new ApiError(event.error, 502);
+        if (event.delta) onDelta(event.delta);
+        if (typeof event.drafting === 'boolean') onDrafting?.(event.drafting);
+        if (event.done && event.message) {
+          saved = event.message as T;
+          return true;
+        }
+      });
+      if (saved !== undefined) return saved;
+      throw new DroppedError('The reply ended early.');
+    } finally {
+      w.done();
     }
-    throw new ApiError('The reply ended early.', 0);
   }
 }
 

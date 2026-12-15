@@ -4,6 +4,27 @@
 // Each open chat screen keeps one stream open (GET /chats/:id/live). Events are small hints;
 // on "changed" the app simply reloads the chat.
 
+import type { ServerResponse } from 'node:http';
+
+// Headers for every server-sent-events stream. no-transform and X-Accel-Buffering keep
+// proxies from holding pieces back to compress or buffer them.
+export const SSE_HEADERS = {
+  'Content-Type': 'text/event-stream',
+  'Cache-Control': 'no-cache, no-transform',
+  Connection: 'keep-alive',
+  'X-Accel-Buffering': 'no',
+} as const;
+
+// Sends a comment line every `ms` so a quiet stream isn't closed by the phone or a proxy
+// (iOS gives up on a connection that's silent for about a minute). Returns a stop function.
+export function keepAlive(res: ServerResponse, ms = Number(process.env.KEEPALIVE_MS ?? 15_000)): () => void {
+  const timer = setInterval(() => {
+    if (!res.writableEnded && !res.destroyed) res.write(': keep-alive\n\n');
+  }, ms);
+  timer.unref?.();
+  return () => clearInterval(timer);
+}
+
 export interface LiveEvent {
   type: 'changed' | 'streaming' | 'typing' | 'presence' | 'deleted' | 'left';
   [key: string]: unknown;

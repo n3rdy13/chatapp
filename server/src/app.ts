@@ -23,7 +23,7 @@ import { registerAssistant } from './assistant.js';
 import { registerPictures } from './pictures.js';
 import { registerComics } from './comics.js';
 import { registerVideos } from './videos.js';
-import { ChatLocks, LiveHub } from './live.js';
+import { ChatLocks, LiveHub, SSE_HEADERS, keepAlive } from './live.js';
 import { defaultVideoServices, type VideoProvider, type VideoService } from './videoServices.js';
 import { defaultImageServices, type ImageProvider, type ImageService } from './images.js';
 import { tryKeys } from './keys.js';
@@ -816,25 +816,33 @@ export function buildApp(opts: {
     return reply.code(204).send();
   });
 
+  // Is a reply being written right now, and how far has it got? The app asks this when its
+  // connection dropped mid-reply, to catch up instead of losing the reply.
+  app.get('/chats/:id/reply', { preHandler: auth }, async (req, reply) => {
+    const chat = await chatFor(req, reply, (req.params as any).id);
+    if (!chat) return;
+    const job = replying.get(chat.id);
+    return job ? { replying: true, parentId: job.parentId, text: job.text } : { replying: false, parentId: null, text: '' };
+  });
+
   // The live stream of what the other player does in this chat (server-sent events).
   app.get('/chats/:id/live', { preHandler: auth }, async (req, reply) => {
     const chat = await chatFor(req, reply, (req.params as any).id);
     if (!chat) return;
     reply.hijack();
-    reply.raw.writeHead(200, {
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive',
-      'X-Accel-Buffering': 'no',
-    });
+    reply.raw.writeHead(200, SSE_HEADERS);
     const write = (e: object) => reply.raw.write(`data: ${JSON.stringify(e)}\n\n`);
     write({ type: 'hello' });
     const leave = hub.join(chat.id, { userId: req.user!.id, name: req.user!.name, clientId: clientOf(req), send: write });
-    // A comment every 20 seconds keeps phones and proxies from closing a quiet connection.
-    const beat = setInterval(() => reply.raw.write(': keep-alive\n\n'), 20_000);
+    // Coming back in the middle of a reply: show what's written so far straight away.
+    const now = replying.get(chat.id);
+    if (now?.text) write({ type: 'streaming', parentId: now.parentId, text: now.text });
+    // A comment every 15 seconds keeps phones and proxies from closing a quiet connection,
+    // and lets the app notice a connection that died without saying so.
+    const stopBeat = keepAlive(reply.raw);
     let untrack = () => {};
     const stop = () => {
-      clearInterval(beat);
+      stopBeat();
       leave();
       untrack();
     };
@@ -920,9 +928,24 @@ export function buildApp(opts: {
     return chat.together ? sorted : sorted.slice(0, 1);
   }
 
+  // Replies being written right now, per chat. If the phone loses the connection mid-reply
+  // (the app went to the background, the network changed), the reply carries on here and the
+  // app catches up from GET /chats/:id/reply instead of showing an error.
+  const replying = new Map<string, { parentId: string; text: string }>();
   // Writes the AI's next message after `leafId` (a chat reply, or the next part of a story) and
   // saves it. onPiece gets the words as they arrive. Throws if every model fails.
-  async function generate(
+  async function generate(...args: Parameters<typeof writeReply>) {
+    const [chat, leafId] = args;
+    const job = { parentId: leafId, text: '' };
+    replying.set(chat.id, job);
+    try {
+      return await writeReply(...args);
+    } finally {
+      if (replying.get(chat.id) === job) replying.delete(chat.id);
+    }
+  }
+
+  async function writeReply(
     chat: any,
     leafId: string,
     user: { id: string; name: string },
@@ -1004,6 +1027,8 @@ export function buildApp(opts: {
     try {
       for await (const piece of pieces) {
         text += piece;
+        const job = replying.get(chat.id);
+        if (job) job.text = text;
         onPiece?.(piece);
         showLive();
       }
@@ -1056,12 +1081,17 @@ export function buildApp(opts: {
     const sender = clientOf(req);
     const patterns = devicePatternsOf(req.body);
     if (stream) {
-      reply.raw.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+      reply.raw.writeHead(200, SSE_HEADERS);
+      // Nothing is sent while the model thinks (up to 90 seconds per model, then the backups),
+      // and the iPhone gives up on a connection that's quiet for about a minute.
+      const stopBeat = keepAlive(reply.raw);
       try {
         const saved = await generate(chat, leafId, user, sender, (piece) => reply.raw.write(`data: ${JSON.stringify({ delta: piece })}\n\n`), patterns);
         reply.raw.write(`data: ${JSON.stringify({ done: true, message: saved })}\n\n`);
       } catch (e: any) {
         reply.raw.write(`data: ${JSON.stringify({ error: e.message })}\n\n`);
+      } finally {
+        stopBeat();
       }
       reply.raw.end();
       return reply;

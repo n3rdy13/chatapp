@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { api, ApiError, errorText, type LiveEvent } from '../api';
+import { api, ApiError, DroppedError, errorText, type LiveEvent } from '../api';
 import { go } from '../router';
 import { useApp } from '../state';
 import { settings, speaker, speechSupported, useSpeakingId, useSpeechError } from '../speech';
@@ -9,6 +9,7 @@ import { AdultBadge, ErrorBanner, Header, Icon, IconButton, Sheet, StoryText } f
 import { DeviceBar, EditBox, MemorySheet, PictureSheet, RemoteOptions, SelectionBar } from './ChatScreen';
 import { DeviceReader, deviceAvailable, devicePatterns, deviceQueue } from '../device';
 import { blockNonsenseHost } from '../nonsense';
+import { followReply } from '../catchUp';
 
 // Story writer mode: the AI writes a book with you. You steer with directions or the buttons
 // (Continue, Next chapter); it can also write chapters by itself on the server.
@@ -94,6 +95,8 @@ export function StoryScreen({ id }: { id: string }) {
   const speechError = useSpeechError();
   const [detail, setDetail] = useState<ChatDetail | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
   const [missing, setMissing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -184,8 +187,16 @@ export function StoryScreen({ id }: { id: string }) {
       setVisible(now);
       if (now) setLiveRound((n) => n + 1);
     };
+    // Back online (Wi-Fi to cellular and the like): reconnect now rather than at the next retry.
+    const onOnline = () => {
+      if (document.visibilityState === 'visible') setLiveRound((n) => n + 1);
+    };
     document.addEventListener('visibilitychange', onChange);
-    return () => document.removeEventListener('visibilitychange', onChange);
+    window.addEventListener('online', onOnline);
+    return () => {
+      document.removeEventListener('visibilitychange', onChange);
+      window.removeEventListener('online', onOnline);
+    };
   }, []);
   useEffect(() => {
     if (!visible || missing) return;
@@ -225,6 +236,7 @@ export function StoryScreen({ id }: { id: string }) {
       let wait = 1000;
       let first = true;
       while (!ctrl.signal.aborted) {
+        const opened = Date.now();
         try {
           if (!first || liveRound > 0) await reload();
           first = false;
@@ -233,6 +245,8 @@ export function StoryScreen({ id }: { id: string }) {
         } catch (e) {
           if (ctrl.signal.aborted) return;
           if (e instanceof ApiError && e.status === 404) return;
+          // A connection that worked for a while and then dropped comes back quickly.
+          if (Date.now() - opened > 30_000) wait = 1000;
         }
         await new Promise((r) => setTimeout(r, wait));
         wait = Math.min(wait * 2, 15000);
@@ -284,19 +298,43 @@ export function StoryScreen({ id }: { id: string }) {
     setMessages((ms) => ms.map((m) => (m.id === STREAMING ? { ...m, content: text } : m)));
   };
 
+  // Everything the server has written of this part so far (when catching up after a drop).
+  const showSoFar = (serverText: string) => {
+    rawReply.current = serverText;
+    const text = replyReader.current ? replyReader.current.read(serverText) : serverText;
+    setMessages((ms) => ms.map((m) => (m.id === STREAMING ? { ...m, content: text } : m)));
+  };
+
   const runStream = async (path: string, body: object) => {
     setSending(true);
     setSelected(null);
     stickToBottom.current = true;
     abort.current = new AbortController();
+    const signal = abort.current.signal;
     rawReply.current = '';
     replyReader.current = new DeviceReader(deviceOnRef.current);
     if (deviceOnRef.current) deviceQueue.newReply();
     // The phone's saved patterns, so the AI can pick one by name.
     const withDevice = deviceOnRef.current ? { ...body, devicePatterns: devicePatterns() } : body;
+    const known = new Set(messagesRef.current.map((m) => m.id));
     try {
-      await api.stream(path, withDevice, appendToStreaming, abort.current.signal);
-      const d = await reload();
+      let d: ChatDetail;
+      try {
+        await api.stream(path, withDevice, appendToStreaming, signal);
+        d = await reload();
+      } catch (e) {
+        if (!(e instanceof DroppedError)) throw e;
+        // The connection dropped (the app went to the background, the network changed). The
+        // server carries on writing, so follow it there instead of showing an error.
+        setNote('Reconnecting… getting the rest of the story.');
+        await followReply(id, showSoFar, signal);
+        if (signal.aborted) return;
+        setNote(null);
+        d = await reload();
+        const end = d.messages[d.messages.length - 1];
+        // Nothing new: the direction never reached the server, or the writing failed there.
+        if (end?.role !== 'assistant' || known.has(end.id)) throw e;
+      }
       const last = d.messages[d.messages.length - 1];
       if (last?.role === 'assistant') {
         if (autoReadRef.current) speaker.speak(plain(last.content), last.id, null);
