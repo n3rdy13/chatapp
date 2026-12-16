@@ -259,9 +259,8 @@ class Speaker {
     this.set(id);
 
     const fetchPiece = (i: number) =>
-      api.tts(voice, pieces[i], signal).then((blob) => {
-        const url = URL.createObjectURL(blob);
-        this.urls.push(url);
+      api.tts(voice, pieces[i], signal).then((url) => {
+        if (url.startsWith('blob:')) this.urls.push(url);
         return url;
       });
 

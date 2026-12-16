@@ -210,6 +210,21 @@ test('making a video: starts, shows as working, finishes in the background, play
   assert.equal(part.headers['content-range'], `bytes 0-9/${MP4.length}`);
   assert.equal(part.rawPayload.length, 10);
   assert.equal((await app.inject({ method: 'GET', url: `/videos/${v.id}/file` })).statusCode, 401);
+
+  // The player loads it by a signed address (it can't send the login), with seeking.
+  assert.equal((await app.inject({ method: 'GET', url: `/videos/${v.id}/link` })).statusCode, 401);
+  const url = (await call('GET', `/videos/${v.id}/link`)).json().url as string;
+  assert.match(url, /^\/media\/video\//);
+  const played = await app.inject({ method: 'GET', url, headers: { range: 'bytes=0-9' } });
+  assert.equal(played.statusCode, 206);
+  assert.equal(played.headers['content-type'], 'video/mp4');
+  assert.equal(played.headers['content-range'], `bytes 0-9/${MP4.length}`);
+  assert.deepEqual(played.rawPayload, MP4.subarray(0, 10));
+  assert.deepEqual((await app.inject({ method: 'GET', url })).rawPayload, MP4);
+  // A changed or missing signature, or another video's id, gets nothing.
+  assert.equal((await app.inject({ method: 'GET', url: url.replace(/sig=.*/, 'sig=nope') })).statusCode, 403);
+  assert.equal((await app.inject({ method: 'GET', url: url.split('?')[0] })).statusCode, 403);
+  assert.equal((await app.inject({ method: 'GET', url: url.replace(v.id, 'other') })).statusCode, 403);
 });
 
 test('failures: refused at the start, or failed later', async () => {
@@ -262,6 +277,8 @@ test('adult videos: uncensored model, hidden while Adult mode is off', async () 
   await waitFor(id, UNLOCKED);
   assert.equal((await call('GET', `/videos/${id}`, LOCKED)).statusCode, 404);
   assert.equal((await call('GET', `/videos/${id}/file`, LOCKED)).statusCode, 404);
+  assert.equal((await call('GET', `/videos/${id}/link`, LOCKED)).statusCode, 404);
+  assert.equal((await call('GET', `/videos/${id}/link`, UNLOCKED)).statusCode, 200);
   assert.equal((await call('DELETE', `/videos/${id}`, LOCKED)).statusCode, 404);
   assert.equal((await call('GET', `/videos/${id}/file`, UNLOCKED)).statusCode, 200);
   assert.equal((await call('PUT', '/settings', LOCKED, { options: { video_model_adult: 'venice:x' } })).statusCode, 403);
