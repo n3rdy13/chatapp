@@ -24,6 +24,7 @@ import { registerPictures } from './pictures.js';
 import { registerComics } from './comics.js';
 import { registerVideos } from './videos.js';
 import { ChatLocks, LiveHub, SSE_HEADERS, keepAlive } from './live.js';
+import { checkSigned, sendFile, signedPath } from './media.js';
 import { defaultVideoServices, type VideoProvider, type VideoService } from './videoServices.js';
 import { defaultImageServices, type ImageProvider, type ImageService } from './images.js';
 import { tryKeys } from './keys.js';
@@ -451,8 +452,27 @@ export function buildApp(opts: {
 
   // Reads text aloud with an online voice and returns the audio. The app sends a few
   // sentences at a time. The same text in the same voice is only paid for once.
+  // Cached read-aloud audio, by the signed address POST /tts gives out with `link: true`.
+  app.get('/media/tts/:id', async (req, reply) => {
+    const id = String((req.params as any).id);
+    if (!/^[0-9a-f]{64}$/.test(id) || !ttsCacheDir) return reply.code(404).send({ error: 'not found' });
+    if (!checkSigned('tts', id, req.query)) return reply.code(403).send({ error: 'This audio link has expired.' });
+    const file = join(ttsCacheDir, id);
+    let contentType = 'audio/mpeg';
+    try {
+      contentType = JSON.parse(readFileSync(`${file}.json`, 'utf8')).contentType ?? contentType;
+    } catch {
+      // no details saved: the services send mp3
+    }
+    return sendFile(req, reply, file, contentType);
+  });
+
+  // Reads text aloud with an online voice. With `link: true` (the app) the answer is a short-lived
+  // address for the audio player to load by itself; without it, the audio itself.
   app.post('/tts', { preHandler: auth }, async (req, reply) => {
-    const body = z.object({ voice: z.string().min(1), text: z.string().min(1).max(5000) }).safeParse(req.body);
+    const body = z
+      .object({ voice: z.string().min(1), text: z.string().min(1).max(5000), link: z.boolean().optional() })
+      .safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
     const parsed = parseVoice(body.data.voice);
     if (!parsed) return reply.code(400).send({ error: 'not an online voice' });
@@ -465,9 +485,11 @@ export function buildApp(opts: {
       .update(JSON.stringify([body.data.voice, parsed.provider === 'elevenlabs' ? elevenlabsModel : '', body.data.text]))
       .digest('hex');
     const file = ttsCacheDir ? join(ttsCacheDir, cacheId) : null;
+    const asLink = body.data.link && !!file;
     if (file && existsSync(file)) {
       try {
         const meta = JSON.parse(readFileSync(`${file}.json`, 'utf8'));
+        if (asLink) return reply.header('X-Cache', 'hit').send({ url: signedPath('tts', cacheId) });
         return reply.header('Content-Type', meta.contentType).header('X-Cache', 'hit').send(readFileSync(file));
       } catch {
         // damaged cache entry: make it again
@@ -479,6 +501,7 @@ export function buildApp(opts: {
         writeFileSync(file, speech.audio);
         writeFileSync(`${file}.json`, JSON.stringify({ contentType: speech.contentType }));
       }
+      if (asLink) return reply.header('X-Cache', 'miss').send({ url: signedPath('tts', cacheId) });
       return reply.header('Content-Type', speech.contentType).header('X-Cache', 'miss').send(speech.audio);
     } catch (e: any) {
       return reply.code(502).send({ error: e.message });

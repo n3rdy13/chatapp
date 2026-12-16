@@ -4,48 +4,54 @@ import type { Framing, PictureShape, Video, VideoQuote } from './types';
 import { CameraPicker, rememberedFraming } from './pictures';
 import { Icon, IconButton, Sheet } from './ui';
 
-// Videos are fetched with your login like pictures, and kept in memory as object URLs.
-const cache = new Map<string, Promise<string>>();
+// Videos play straight from the server through a short-lived signed address, so the player can
+// stream and seek. (Loading the whole file into memory as a blob made the iPhone's web view stall
+// and go blank.) Links last 2 hours on the server; refresh well before that.
+const LINK_LIFE_MS = 90 * 60_000;
+const cache = new Map<string, { at: number; url: Promise<string> }>();
 let generation = 0;
 
 export function clearVideos() {
   generation++;
-  for (const p of cache.values()) p.then((url) => URL.revokeObjectURL(url), () => {});
   cache.clear();
 }
 
-function load(id: string): Promise<string> {
-  let p = cache.get(id);
-  if (!p) {
-    p = api.videoBlob(id).then((b) => URL.createObjectURL(b));
-    p.catch(() => cache.delete(id));
-    cache.set(id, p);
-  }
-  return p;
+function load(id: string, fresh = false): Promise<string> {
+  const hit = cache.get(id);
+  if (hit && !fresh && Date.now() - hit.at < LINK_LIFE_MS) return hit.url;
+  const url = api.videoLink(id).then((r) => r.url);
+  const entry = { at: Date.now(), url };
+  url.catch(() => cache.get(id) === entry && cache.delete(id));
+  cache.set(id, entry);
+  return url;
 }
 
 function useVideoUrl(id: string, ready: boolean) {
   const [state, setState] = useState<{ id?: string; url: string | null; error: string | null }>({ url: null, error: null });
+  const [round, setRound] = useState(0);
   useEffect(() => {
     if (!ready) return;
     let live = true;
     const gen = generation;
-    load(id).then(
+    load(id, round > 0).then(
       (url) => live && gen === generation && setState({ id, url, error: null }),
       (e) => live && setState({ id, url: null, error: errorText(e) }),
     );
     return () => {
       live = false;
     };
-  }, [id, ready]);
-  return state.id === id ? state : { url: null, error: null };
+  }, [id, ready, round]);
+  // If the player can't load the link (it ran out, or the server restarted), get a new one once.
+  const onError = useCallback(() => setRound((r) => (r < 1 ? r + 1 : r)), []);
+  const shown = state.id === id ? state : { url: null, error: null };
+  return { ...shown, onError };
 }
 
 const money = (usd: number) => (usd < 0.995 ? `${Math.round(usd * 100)}¢` : `$${usd.toFixed(2)}`);
 
 // A video in the chat: still being made, failed, or ready to play.
 export function VideoCard({ video, onDelete }: { video: Video; onDelete: () => void }) {
-  const { url, error } = useVideoUrl(video.id, video.status === 'done');
+  const { url, error, onError } = useVideoUrl(video.id, video.status === 'done');
   const [showPrompt, setShowPrompt] = useState(false);
   if (video.status === 'working') {
     const pct = video.progress ? Math.round(video.progress * 100) : null;
@@ -75,7 +81,7 @@ export function VideoCard({ video, onDelete }: { video: Video; onDelete: () => v
   return (
     <div className="video-card done">
       {url ? (
-        <video src={url} controls playsInline loop preload="metadata" aria-label="Story video" />
+        <video src={url} controls playsInline loop preload="metadata" aria-label="Story video" onError={onError} />
       ) : (
         <div className="picture-loading video-loading">{error ? 'Video unavailable' : ''}</div>
       )}

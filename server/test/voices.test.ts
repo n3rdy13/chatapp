@@ -108,6 +108,26 @@ test('the same words in the same voice are only paid for once', async () => {
   assert.equal(spoken.length, before + 1);
 });
 
+test('the app can get a signed address for the audio, to play it by itself', async () => {
+  const before = spoken.length;
+  const a = await call('POST', '/tts', { voice: 'elevenlabs:abc', text: 'Play me by address.', link: true });
+  assert.equal(a.statusCode, 200, a.body);
+  const url = a.json().url as string;
+  assert.match(url, /^\/media\/tts\/[0-9a-f]{64}\?until=\d+&sig=/);
+  const audio = await app.inject({ method: 'GET', url });
+  assert.equal(audio.statusCode, 200);
+  assert.match(audio.headers['content-type'] as string, /^audio\//);
+  assert.equal(audio.headers['accept-ranges'], 'bytes');
+  const plain = await call('POST', '/tts', { voice: 'elevenlabs:abc', text: 'Play me by address.' });
+  assert.deepEqual(audio.rawPayload, plain.rawPayload);
+  assert.equal(plain.headers['x-cache'], 'hit');
+  assert.equal(spoken.length, before + 1, 'made once');
+  const part = await app.inject({ method: 'GET', url, headers: { range: 'bytes=0-1' } });
+  assert.equal(part.statusCode, 206);
+  assert.equal((await app.inject({ method: 'GET', url: url.replace(/sig=.*/, 'sig=nope') })).statusCode, 403);
+  assert.equal((await app.inject({ method: 'GET', url: '/media/tts/../../etc?until=1&sig=x' })).statusCode, 404);
+});
+
 test('changing the ElevenLabs model makes new audio', async () => {
   const s = (await call('PUT', '/settings', { options: { elevenlabs_model: 'eleven_flash_v2_5' } })).json();
   assert.equal(s.options.elevenlabs_model, 'eleven_flash_v2_5');

@@ -70,6 +70,30 @@ async function fetchWithin(input: string, init: RequestInit, ms: number): Promis
   }
 }
 
+// If the page stops reaching the server while the phone is online (the iPhone's web view can get
+// stuck this way, and only reopening the app used to fix it), check the server once more on a
+// fresh request and, if that fails too, reload the page. At most once every 3 minutes.
+const RELOAD_KEY = 'stories.lastRecoverReload';
+let recovering = false;
+async function recoverIfStuck() {
+  if (recovering || typeof window === 'undefined') return;
+  if (!navigator.onLine || document.visibilityState !== 'visible') return;
+  const last = Number(sessionStorage.getItem(RELOAD_KEY) ?? 0);
+  if (Date.now() - last < 3 * 60_000) return;
+  recovering = true;
+  try {
+    const res = await fetchWithin(`/health?t=${Date.now()}`, { cache: 'no-store' }, 8_000);
+    if (res.ok) return;
+  } catch {
+    // the server can't be reached on a fresh request either
+  } finally {
+    recovering = false;
+  }
+  if (!navigator.onLine) return;
+  sessionStorage.setItem(RELOAD_KEY, String(Date.now()));
+  location.reload();
+}
+
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
     super(message);
@@ -218,6 +242,7 @@ class Api {
         res = await fetchWithin(path, init(), reading ? TIMEOUT_MS.read : TIMEOUT_MS.write);
       } catch (e) {
         if (reading && attempt === 0) continue;
+        if (reading && (e as Error).name !== 'AbortError') void recoverIfStuck();
         if (e instanceof ApiError) throw e;
         throw new ApiError("Can't reach the server. Check your connection.", 0);
       }
@@ -367,17 +392,28 @@ class Api {
 
   // ---- online voices ----
   voices = () => this.json<OnlineVoices>('GET', '/voices');
-  async tts(voice: string, text: string, signal?: AbortSignal): Promise<Blob> {
+  // Returns an address the audio player can load by itself (a short-lived signed link), so the
+  // iPhone's web view streams the audio instead of holding it in memory. Older servers send the
+  // audio itself; then it becomes a blob: URL that the caller must revoke.
+  async tts(voice: string, text: string, signal?: AbortSignal): Promise<string> {
     let res: Response;
     try {
-      res = await fetchWithin('/tts', { method: 'POST', headers: this.headers(true), body: JSON.stringify({ voice, text }), signal }, 40_000);
+      res = await fetchWithin(
+        '/tts',
+        { method: 'POST', headers: this.headers(true), body: JSON.stringify({ voice, text, link: true }), signal },
+        40_000,
+      );
     } catch (e) {
       if (e instanceof ApiError) throw e;
       if ((e as Error).name === 'AbortError') throw e;
       throw new ApiError("Can't reach the server. Check your connection.", 0);
     }
     if (!res.ok) await this.fail(res);
-    return res.blob();
+    if ((res.headers.get('content-type') ?? '').includes('application/json')) {
+      const { url } = (await res.json()) as { url: string };
+      return url;
+    }
+    return URL.createObjectURL(await res.blob());
   }
 
   // ---- Story Assistant ----
@@ -425,9 +461,8 @@ class Api {
   ) => this.json<Video>('POST', `/chats/${chatId}/videos`, body);
   video = (id: string) => this.json<Video>('GET', `/videos/${id}`);
   deleteVideo = (id: string) => this.json<void>('DELETE', `/videos/${id}`);
-  async videoBlob(id: string): Promise<Blob> {
-    return (await this.request('GET', `/videos/${id}/file`)).blob();
-  }
+  // A short-lived signed address the video player can load and seek by itself.
+  videoLink = (id: string) => this.json<{ url: string }>('GET', `/videos/${id}/link`);
   portraitPrompt = (characterId: string) => this.json<{ prompt: string }>('POST', `/characters/${characterId}/portrait-prompt`, {});
   makePortrait = (characterId: string, prompt?: string) =>
     this.json<{ portrait_id: string }>('POST', `/characters/${characterId}/portrait`, { prompt });

@@ -7,6 +7,7 @@ import { newId } from './db.js';
 import type { KeyName, Settings } from './settings.js';
 import { tryKeys, type NamedKey } from './keys.js';
 import { isUnlocked } from './library.js';
+import { checkSigned, sendFile, signedPath } from './media.js';
 import {
   VIDEO_PROVIDERS,
   autoPickVideo,
@@ -373,6 +374,21 @@ export function registerVideos(
       return reply.code(206).header('Content-Range', `bytes ${start}-${end}/${data.length}`).send(data.subarray(start, end + 1));
     }
     return reply.send(data);
+  });
+
+  // A short-lived address the video player can load and seek by itself (see media.ts).
+  app.get('/videos/:id/link', { preHandler: auth }, async (req, reply) => {
+    const v = await visibleVideo(req, (req.params as any).id);
+    if (!v || v.status !== 'done' || !dir || !existsSync(fileOf(v))) return reply.code(404).send({ error: 'not found' });
+    return { url: signedPath('video', v.id) };
+  });
+
+  app.get('/media/video/:id', async (req, reply) => {
+    const id = (req.params as any).id;
+    if (!checkSigned('video', id, req.query)) return reply.code(403).send({ error: 'This video link has expired.' });
+    const v = (await db.query<any>('SELECT id, mime, status FROM videos WHERE id = $1', [id]))[0];
+    if (!v || v.status !== 'done' || !dir) return reply.code(404).send({ error: 'not found' });
+    return sendFile(req, reply, fileOf(v), v.mime ?? 'video/mp4');
   });
 
   app.delete('/videos/:id', { preHandler: auth }, async (req, reply) => {
