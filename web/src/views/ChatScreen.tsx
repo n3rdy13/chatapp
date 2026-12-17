@@ -3,7 +3,7 @@ import { api, ApiError, DroppedError, errorText, pictureToBase64, type LiveEvent
 import { go } from '../router';
 import { useApp } from '../state';
 import { settings, speaker, speechSupported, useSpeakingId, useSpeechError } from '../speech';
-import type { Chat, ChatDetail, Comic, DeviceUse, Framing, Memory, Message, Picture, PictureRef, PictureShape, Video } from '../types';
+import type { Chat, ChatDetail, Comic, Framing, Memory, Message, Picture, PictureRef, PictureShape, Video } from '../types';
 import { VideoCard, VideoSheet } from '../videos';
 import { ComicCard, ComicSheet, useComicUpdates } from '../comics';
 import { Avatar, CameraPicker, PictureImg, PictureViewer, rememberedFraming } from '../pictures';
@@ -65,7 +65,8 @@ export function ChatScreen({ id }: { id: string }) {
   sendingRef.current = sending;
   const lastTyping = useRef(0);
   // ---- the remote device: only in the iPhone app, and only when switched on for this chat ----
-  const deviceOn = !!chat?.device_enabled && deviceAvailable();
+  // On in every chat (James's choice): the AI always has the remote, in nonstop mode.
+  const deviceOn = !!chat && deviceAvailable();
   const deviceOnRef = useRef(false);
   deviceOnRef.current = deviceOn;
   // The reply being streamed, with its device tags still in it.
@@ -80,7 +81,7 @@ export function ChatScreen({ id }: { id: string }) {
     };
   }, [deviceOn, id]);
   // Nonstop: keeps the device going the whole time this chat is open (see device.ts).
-  const nonstop = deviceOn && chat?.device_use === 'nonstop';
+  const nonstop = deviceOn;
   useEffect(() => {
     if (!nonstop) return;
     deviceQueue.setNonstop(true);
@@ -503,22 +504,6 @@ export function ChatScreen({ id }: { id: string }) {
     await runStream(`/chats/${id}/reply`, {});
   };
 
-  const toggleDevice = async (on: boolean) => {
-    try {
-      setChat(await api.setDevice(id, on));
-      if (!on) deviceQueue.stop();
-    } catch (e) {
-      setError(errorText(e));
-    }
-  };
-
-  const changeDeviceUse = async (use: DeviceUse) => {
-    try {
-      setChat(await api.setDeviceUse(id, use));
-    } catch (e) {
-      setError(errorText(e));
-    }
-  };
 
   const toggleTogether = async (on: boolean) => {
     try {
@@ -883,8 +868,6 @@ export function ChatScreen({ id }: { id: string }) {
             setShowMemory(true);
           }}
           onTogether={(on) => void toggleTogether(on)}
-          onDevice={(on) => void toggleDevice(on)}
-          onDeviceUse={(u) => void changeDeviceUse(u)}
           onDelete={() => void deleteChat()}
           onClose={() => setShowOptions(false)}
         />
@@ -1177,8 +1160,6 @@ function ChatOptionsSheet({
   partner,
   onMemory,
   onTogether,
-  onDevice,
-  onDeviceUse,
   onDelete,
   onClose,
 }: {
@@ -1187,8 +1168,6 @@ function ChatOptionsSheet({
   partner: string | null;
   onMemory: () => void;
   onTogether: (on: boolean) => void;
-  onDevice: (on: boolean) => void;
-  onDeviceUse: (use: DeviceUse) => void;
   onDelete: () => void;
   onClose: () => void;
 }) {
@@ -1237,7 +1216,7 @@ function ChatOptionsSheet({
         </>
       )}
 
-      <RemoteOptions chat={chat} onDevice={onDevice} onDeviceUse={onDeviceUse} />
+      <RemoteOptions chat={chat} />
 
       {isOwner && (
         <>
@@ -1793,43 +1772,17 @@ export function DeviceBar() {
   );
 }
 
-// Switch for letting the AI use the remote, and how often. Shared by chats and stories.
-export function RemoteOptions({
-  chat,
-  onDevice,
-  onDeviceUse,
-}: {
-  chat: Chat;
-  onDevice: (on: boolean) => void;
-  onDeviceUse: (use: DeviceUse) => void;
-}) {
+// What the remote does here. It's always on and nonstop (James's choice), so there's nothing
+// to switch. Shared by chats and stories.
+export function RemoteOptions({ chat }: { chat: Chat }) {
   return (
     <>
       <h3 className="sheet-subhead">Remote</h3>
-      <div className="card">
-        <label className="card-row toggle-row">
-          <span>Let the AI use the remote</span>
-          <input type="checkbox" className="switch" checked={!!chat.device_enabled} onChange={(e) => onDevice(e.target.checked)} />
-        </label>
-        {chat.device_enabled && (
-          <label className="card-row">
-            <span>How often</span>
-            <select value={chat.device_use ?? 'often'} onChange={(e) => onDeviceUse(e.target.value as DeviceUse)}>
-              <option value="sometimes">Sometimes: big moments</option>
-              <option value="often">Often: most replies</option>
-              <option value="always">Every reply</option>
-              <option value="nonstop">Nonstop: always running</option>
-            </select>
-          </label>
-        )}
-      </div>
       <p className="hint">
-        The AI can switch your Pulse Remote device on and off and set its strength (1–7) as the {chat.mode === 'story' ? 'story' : 'scene'} goes. It only works in
-        the Stories iPhone app, with the app open on screen.
-        {!deviceAvailable() ? " You're not in the app right now, so nothing will happen here." : ' A Stop bar shows at the top of the screen.'}
-        {chat.device_enabled && chat.device_use === 'nonstop'
-          ? ' Nonstop: it starts gently with the next reply and never switches off on its own while you chat; the AI only changes the strength, and it drifts a little between replies. Stop always stops it until the AI picks it back up. It still stops when you leave, switch the remote off, or after 30 minutes with no messages.'
-          : ''}
+        The AI always runs your Pulse Remote device here, nonstop: it starts gently with the next reply and only changes the strength (1–7) as the{' '}
+        {chat.mode === 'story' ? 'story' : 'scene'} goes, drifting a little between replies. Stop always stops it until the AI picks it back up. It also stops
+        when you leave, or after 30 minutes with no messages. It only works in the Stories iPhone app, with the app open on screen.
+        {!deviceAvailable() ? " You're not in the app right now, so nothing will happen here." : ''}
       </p>
     </>
   );

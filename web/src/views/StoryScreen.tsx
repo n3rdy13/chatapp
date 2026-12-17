@@ -3,7 +3,7 @@ import { api, ApiError, DroppedError, errorText, type LiveEvent } from '../api';
 import { go } from '../router';
 import { useApp } from '../state';
 import { settings, speaker, speechSupported, useSpeakingId, useSpeechError } from '../speech';
-import type { Chat, ChatDetail, DeviceUse, Message, Picture, PictureRef, PictureShape, Scenario, StoryCharacter, StoryOptions } from '../types';
+import type { Chat, ChatDetail, Message, Picture, PictureRef, PictureShape, Scenario, StoryCharacter, StoryOptions } from '../types';
 import { Avatar, PictureImg, PictureViewer } from '../pictures';
 import { AdultBadge, ErrorBanner, Header, Icon, IconButton, Sheet, StoryText } from '../ui';
 import { DeviceBar, EditBox, MemorySheet, PictureSheet, RemoteOptions, SelectionBar } from './ChatScreen';
@@ -129,7 +129,8 @@ export function StoryScreen({ id }: { id: string }) {
   const autoReadRef = useRef(autoRead);
   autoReadRef.current = autoRead;
   // ---- the remote device: only in the iPhone app, and only when switched on for this story ----
-  const deviceOn = !!chat?.device_enabled && deviceAvailable();
+  // On in every story (James's choice): the AI always has the remote, in nonstop mode.
+  const deviceOn = !!chat && deviceAvailable();
   const deviceOnRef = useRef(false);
   deviceOnRef.current = deviceOn;
   // The passage being streamed, with its device tags still in it.
@@ -144,7 +145,7 @@ export function StoryScreen({ id }: { id: string }) {
     };
   }, [deviceOn, id]);
   // Nonstop: keeps the device going the whole time this story is open (see device.ts).
-  const nonstop = deviceOn && chat?.device_use === 'nonstop';
+  const nonstop = deviceOn;
   useEffect(() => {
     if (!nonstop) return;
     deviceQueue.setNonstop(true);
@@ -406,24 +407,6 @@ export function StoryScreen({ id }: { id: string }) {
     }
   };
 
-  const toggleDevice = async (on: boolean) => {
-    try {
-      const c = await api.setDevice(id, on);
-      setDetail((d) => (d ? { ...d, chat: { ...d.chat, ...c } } : d));
-      if (!on) deviceQueue.stop();
-    } catch (e) {
-      setError(errorText(e));
-    }
-  };
-
-  const changeDeviceUse = async (use: DeviceUse) => {
-    try {
-      const c = await api.setDeviceUse(id, use);
-      setDetail((d) => (d ? { ...d, chat: { ...d.chat, ...c } } : d));
-    } catch (e) {
-      setError(errorText(e));
-    }
-  };
 
   const startWriting = async (chapters: number) => {
     setSheet(null);
@@ -825,8 +808,6 @@ export function StoryScreen({ id }: { id: string }) {
             setTimeout(() => document.getElementById(`passage-${messageId}`)?.scrollIntoView({ block: 'start' }), 50);
           }}
           onDownload={download}
-          onDevice={(on) => void toggleDevice(on)}
-          onDeviceUse={(u) => void changeDeviceUse(u)}
           onTogether={async (on) => {
             try {
               await api.setTogether(id, on);
@@ -1131,8 +1112,6 @@ function StoryDetailsSheet({
   onJump,
   onDownload,
   onTogether,
-  onDevice,
-  onDeviceUse,
   onDelete,
   onClose,
 }: {
@@ -1152,8 +1131,6 @@ function StoryDetailsSheet({
   onJump: (messageId: string) => void;
   onDownload: () => void;
   onTogether: (on: boolean) => void;
-  onDevice: (on: boolean) => void;
-  onDeviceUse: (use: DeviceUse) => void;
   onDelete: () => void;
   onClose: () => void;
 }) {
@@ -1280,7 +1257,7 @@ function StoryDetailsSheet({
           )}
         </div>
 
-        <RemoteOptions chat={chat} onDevice={onDevice} onDeviceUse={onDeviceUse} />
+        <RemoteOptions chat={chat} />
       </div>
     </Sheet>
   );

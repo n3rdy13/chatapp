@@ -148,7 +148,8 @@ test('co-writing: Continue, a direction, the next chapter; the writer gets the s
   let sent = calls.at(-1)!;
   assert.match(sent.messages[0].content, /skilled novelist writing a story called "The Door"/);
   assert.match(sent.messages[0].content, /### Mira\nA lighthouse keeper\./);
-  assert.equal(sent.messages.at(-1)!.content, 'Begin the story.');
+  // The remote is always on, so its reminder follows the direction.
+  assert.equal(sent.messages.at(-1)!.content.split('\n\n((Remote reminder')[0], 'Begin the story.');
 
   r = await call('POST', `/chats/${storyId}/messages`, LOCKED, { content: '/roll 1d20 she hears a knock', stream: false });
   sent = calls.at(-1)!;
