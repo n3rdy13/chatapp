@@ -101,8 +101,10 @@ export function withDeviceTags(text: string, actions: PlacedAction[] | null | un
   return out + text.slice(last);
 }
 
-export type DeviceUse = 'sometimes' | 'often' | 'always';
-export const DEVICE_USES: DeviceUse[] = ['sometimes', 'often', 'always'];
+// 'nonstop': the device stays on the whole time the chat is open; the AI only changes its
+// strength or pattern (the app eases a stop tag to level 1 and keeps it going between tags).
+export type DeviceUse = 'sometimes' | 'often' | 'always' | 'nonstop';
+export const DEVICE_USES: DeviceUse[] = ['sometimes', 'often', 'always', 'nonstop'];
 export const asDeviceUse = (v: unknown): DeviceUse => (DEVICE_USES.includes(v as DeviceUse) ? (v as DeviceUse) : 'often');
 
 // How the setting is worded to the AI.
@@ -110,19 +112,23 @@ const USE_RULE: Record<DeviceUse, string> = {
   sometimes: 'Use it at the story\'s big moments, and change it when the scene changes.',
   often: 'Use it in most replies while a scene is active: set a strength early in the reply, and change it as things build or ease. Don\'t leave a reply without a tag unless the scene is calm or over.',
   always: 'Put at least one device tag in every reply while the scene is active, and keep changing the strength as the scene moves. Only stop it when the scene ends or someone asks.',
+  nonstop:
+    'The device stays on the whole time: never switch it off and never use [[device stop]]. Put at least one device tag in every reply and keep varying the strength as the scene moves, building up and easing off; in calm moments ease down to 1 or 2 instead of stopping.',
 };
 
 // What the device was last told to do, from the AI's own earlier tags (newest reply first).
-export function deviceState(history: (PlacedAction[] | null | undefined)[]): string {
+// In nonstop mode the app keeps it running, so a timed tag doesn't mean it switched off.
+export function deviceState(history: (PlacedAction[] | null | undefined)[], nonstop = false): string {
   for (let i = history.length - 1; i >= 0; i--) {
     const list = history[i];
     if (!list?.length) continue;
     const last = [...list].sort((x, y) => x.at - y.at)[list.length - 1];
-    if (last.kind === 'stop') return 'off';
+    if (last.kind === 'stop') return nonstop ? 'level 1' : 'off';
+    if (nonstop) return last.kind === 'level' ? `level ${last.level}` : `pattern ${last.name}`;
     if (last.kind === 'level') return last.seconds ? `level ${last.level} (set for ${last.seconds}s, so it may already have switched off)` : `level ${last.level}`;
     return `pattern ${last.name}${last.seconds ? ` (set for ${last.seconds}s)` : ''}`;
   }
-  return 'off';
+  return nonstop ? 'not started yet' : 'off';
 }
 
 // A short reminder placed right after the newest message, where the AI pays the most attention.
@@ -137,16 +143,19 @@ export function deviceInstructions(who: string | null, patterns: string[], use: 
   const them = who ?? 'them';
   const whose = who ? `${who}'s` : "the players'";
   const names = patterns.length ? patterns.map((p) => p.trim()).filter(Boolean).slice(0, 20) : [];
+  const nonstop = use === 'nonstop';
   return [
     `## The remote device`,
     `${subject} ${who ? 'has' : 'have'} a remote-controlled vibrating device connected to this chat, and you control it. To change it, put a tag in your reply at the moment in the story where it should happen:`,
     `- [[device 1]] to [[device ${DEVICE_MAX_LEVEL}]] sets the strength (1 is gentle, ${DEVICE_MAX_LEVEL} is the strongest). It stays at that strength until your next tag.`,
-    `- Add a time to hold it and then switch off, like [[device 5 20s]] or [[device 3 2m]].`,
-    `- [[device stop]] switches it off.`,
+    nonstop ? '' : `- Add a time to hold it and then switch off, like [[device 5 20s]] or [[device 3 2m]].`,
+    nonstop ? '' : `- [[device stop]] switches it off.`,
     names.length
-      ? `- [[device pattern NAME]] plays one of ${whose} saved patterns over and over (add a time to limit it): ${names.join(', ')}.`
+      ? `- [[device pattern NAME]] plays one of ${whose} saved patterns over and over${nonstop ? '' : ' (add a time to limit it)'}: ${names.join(', ')}.`
       : '',
-    `Tags are hidden from ${them} and carried out as your words appear, in order: a tag with a time finishes before the next one starts. ${USE_RULE[use]} Switch it off when the scene winds down or when ${who ?? 'someone'} asks. Never mention the tags or the numbers in the story.`,
+    nonstop
+      ? `Tags are hidden from ${them} and carried out as your words appear, in order. ${USE_RULE[use]} If ${who ?? 'someone'} asks for a break, ease it down to 1; ${who ? `${who} has` : 'they have'} a Stop button for a full stop. Never mention the tags or the numbers in the story.`
+      : `Tags are hidden from ${them} and carried out as your words appear, in order: a tag with a time finishes before the next one starts. ${USE_RULE[use]} Switch it off when the scene winds down or when ${who ?? 'someone'} asks. Never mention the tags or the numbers in the story.`,
   ]
     .filter(Boolean)
     .join('\n');

@@ -3,7 +3,7 @@ import { api, ApiError, DroppedError, errorText, pictureToBase64, type LiveEvent
 import { go } from '../router';
 import { useApp } from '../state';
 import { settings, speaker, speechSupported, useSpeakingId, useSpeechError } from '../speech';
-import type { Chat, ChatDetail, Comic, Framing, Memory, Message, Picture, PictureRef, PictureShape, Video } from '../types';
+import type { Chat, ChatDetail, Comic, DeviceUse, Framing, Memory, Message, Picture, PictureRef, PictureShape, Video } from '../types';
 import { VideoCard, VideoSheet } from '../videos';
 import { ComicCard, ComicSheet, useComicUpdates } from '../comics';
 import { Avatar, CameraPicker, PictureImg, PictureViewer, rememberedFraming } from '../pictures';
@@ -79,6 +79,13 @@ export function ChatScreen({ id }: { id: string }) {
       if (deviceQueue.getStatus().running) deviceQueue.stop();
     };
   }, [deviceOn, id]);
+  // Nonstop: keeps the device going the whole time this chat is open (see device.ts).
+  const nonstop = deviceOn && chat?.device_use === 'nonstop';
+  useEffect(() => {
+    if (!nonstop) return;
+    deviceQueue.setNonstop(true);
+    return () => deviceQueue.setNonstop(false);
+  }, [nonstop, id]);
 
   const scroller = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
@@ -505,7 +512,7 @@ export function ChatScreen({ id }: { id: string }) {
     }
   };
 
-  const changeDeviceUse = async (use: 'sometimes' | 'often' | 'always') => {
+  const changeDeviceUse = async (use: DeviceUse) => {
     try {
       setChat(await api.setDeviceUse(id, use));
     } catch (e) {
@@ -1181,7 +1188,7 @@ function ChatOptionsSheet({
   onMemory: () => void;
   onTogether: (on: boolean) => void;
   onDevice: (on: boolean) => void;
-  onDeviceUse: (use: 'sometimes' | 'often' | 'always') => void;
+  onDeviceUse: (use: DeviceUse) => void;
   onDelete: () => void;
   onClose: () => void;
 }) {
@@ -1776,6 +1783,7 @@ export function DeviceBar() {
       <span className="dot" aria-hidden="true" />
       <span className="device-label">
         Remote: {device.label}
+        {device.nonstop ? ' · nonstop' : ''}
         {device.queued ? ` · ${device.queued} waiting` : ''}
       </span>
       <button type="button" className="device-stop" onClick={() => deviceQueue.stop()}>
@@ -1793,7 +1801,7 @@ export function RemoteOptions({
 }: {
   chat: Chat;
   onDevice: (on: boolean) => void;
-  onDeviceUse: (use: 'sometimes' | 'often' | 'always') => void;
+  onDeviceUse: (use: DeviceUse) => void;
 }) {
   return (
     <>
@@ -1806,10 +1814,11 @@ export function RemoteOptions({
         {chat.device_enabled && (
           <label className="card-row">
             <span>How often</span>
-            <select value={chat.device_use ?? 'often'} onChange={(e) => onDeviceUse(e.target.value as 'sometimes' | 'often' | 'always')}>
+            <select value={chat.device_use ?? 'often'} onChange={(e) => onDeviceUse(e.target.value as DeviceUse)}>
               <option value="sometimes">Sometimes: big moments</option>
               <option value="often">Often: most replies</option>
               <option value="always">Every reply</option>
+              <option value="nonstop">Nonstop: always running</option>
             </select>
           </label>
         )}
@@ -1818,6 +1827,9 @@ export function RemoteOptions({
         The AI can switch your Pulse Remote device on and off and set its strength (1–7) as the {chat.mode === 'story' ? 'story' : 'scene'} goes. It only works in
         the Stories iPhone app, with the app open on screen.
         {!deviceAvailable() ? " You're not in the app right now, so nothing will happen here." : ' A Stop bar shows at the top of the screen.'}
+        {chat.device_enabled && chat.device_use === 'nonstop'
+          ? ' Nonstop: it starts gently with the next reply and never switches off on its own while you chat; the AI only changes the strength, and it drifts a little between replies. Stop always stops it until the AI picks it back up. It still stops when you leave, switch the remote off, or after 30 minutes with no messages.'
+          : ''}
       </p>
     </>
   );

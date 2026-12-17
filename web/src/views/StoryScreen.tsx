@@ -3,7 +3,7 @@ import { api, ApiError, DroppedError, errorText, type LiveEvent } from '../api';
 import { go } from '../router';
 import { useApp } from '../state';
 import { settings, speaker, speechSupported, useSpeakingId, useSpeechError } from '../speech';
-import type { Chat, ChatDetail, Message, Picture, PictureRef, PictureShape, Scenario, StoryCharacter, StoryOptions } from '../types';
+import type { Chat, ChatDetail, DeviceUse, Message, Picture, PictureRef, PictureShape, Scenario, StoryCharacter, StoryOptions } from '../types';
 import { Avatar, PictureImg, PictureViewer } from '../pictures';
 import { AdultBadge, ErrorBanner, Header, Icon, IconButton, Sheet, StoryText } from '../ui';
 import { DeviceBar, EditBox, MemorySheet, PictureSheet, RemoteOptions, SelectionBar } from './ChatScreen';
@@ -143,6 +143,13 @@ export function StoryScreen({ id }: { id: string }) {
       if (deviceQueue.getStatus().running) deviceQueue.stop();
     };
   }, [deviceOn, id]);
+  // Nonstop: keeps the device going the whole time this story is open (see device.ts).
+  const nonstop = deviceOn && chat?.device_use === 'nonstop';
+  useEffect(() => {
+    if (!nonstop) return;
+    deviceQueue.setNonstop(true);
+    return () => deviceQueue.setNonstop(false);
+  }, [nonstop, id]);
 
   // ---- loading ----
   const reload = useCallback(async () => {
@@ -409,7 +416,7 @@ export function StoryScreen({ id }: { id: string }) {
     }
   };
 
-  const changeDeviceUse = async (use: 'sometimes' | 'often' | 'always') => {
+  const changeDeviceUse = async (use: DeviceUse) => {
     try {
       const c = await api.setDeviceUse(id, use);
       setDetail((d) => (d ? { ...d, chat: { ...d.chat, ...c } } : d));
@@ -1146,7 +1153,7 @@ function StoryDetailsSheet({
   onDownload: () => void;
   onTogether: (on: boolean) => void;
   onDevice: (on: boolean) => void;
-  onDeviceUse: (use: 'sometimes' | 'often' | 'always') => void;
+  onDeviceUse: (use: DeviceUse) => void;
   onDelete: () => void;
   onClose: () => void;
 }) {

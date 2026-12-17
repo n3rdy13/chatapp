@@ -102,7 +102,7 @@ export interface Chat {
   // The AI may use the remote device (Pulse Remote) in this chat.
   device_enabled?: boolean;
   // How often the AI should use it.
-  device_use?: 'sometimes' | 'often' | 'always';
+  device_use?: DeviceUse;
   system_prompt?: string;
   // Played together: both of you see it and write in it.
   together?: boolean;
@@ -468,3 +468,6 @@ export interface Comic {
   created_at: string;
   panels: ComicPanel[];
 }
+
+// How often the AI uses the remote. Nonstop keeps it running the whole time the chat is open.
+export type DeviceUse = 'sometimes' | 'often' | 'always' | 'nonstop';
