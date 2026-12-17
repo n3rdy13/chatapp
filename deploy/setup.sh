@@ -162,7 +162,15 @@ systemctl restart story
 
 # ---- 6. https in front of it ----
 say "Setting up https for $DOMAIN"
+# HTTP/3 is off: on the iPhone app it left the connection stuck after a video or voice reply,
+# and the screens went blank until you switched apps. HTTP/1.1 and HTTP/2 work fine.
 cat > /etc/caddy/Caddyfile <<EOF
+{
+	servers {
+		protocols h1 h2
+	}
+}
+
 $DOMAIN {
 	encode gzip
 	reverse_proxy 127.0.0.1:8787 {
