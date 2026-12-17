@@ -32,7 +32,7 @@ import { registerBackups } from './backups.js';
 import { preview, registerPush, type PushSender } from './push.js';
 import { CHUB_SORTS, CardError, importFromUrl, searchChub } from './cardSearch.js';
 import { NEXT_CHAPTER, buildStoryPrompt, isButton, outlinePrompt, storyOf, storyOptionsSchema, storyPatchSchema } from './story.js';
-import { asDeviceUse, extractDeviceTags } from './device.js';
+import { extractDeviceTags } from './device.js';
 
 const characterBody = z.object({
   name: z.string().min(1),
@@ -877,8 +877,9 @@ export function buildApp(opts: {
     reply.raw.on('error', stop);
   });
 
-  // Let the AI use the remote device (Pulse Remote) in this chat, or not. Either player can
-  // switch it; the other's screen updates.
+  // The old per-chat remote switch. The remote is now always on and nonstop in every chat and
+  // story (James's choice), so the prompt ignores these columns; the route stays so an older
+  // page doesn't get errors.
   app.put('/chats/:id/device', { preHandler: auth }, async (req, reply) => {
     const body = z.object({ on: z.boolean().optional(), use: z.enum(['sometimes', 'often', 'always', 'nonstop']).optional() }).safeParse(req.body);
     if (!body.success || (body.data.on === undefined && body.data.use === undefined)) return reply.code(400).send({ error: 'invalid body' });
@@ -1010,7 +1011,8 @@ export function buildApp(opts: {
           authorNames,
           // Your Settings instructions are added, never replace the story writer's own.
           instructions: { own, chat: chat.system_prompt ?? '' },
-          device: chat.device_enabled ? { patterns: devicePatterns, use: asDeviceUse(chat.device_use) } : null,
+          // The remote is always on and nonstop (James's choice).
+          device: { patterns: devicePatterns, use: 'nonstop' },
         })
       : buildPrompt({
           cast: ctx.cast,
@@ -1028,7 +1030,7 @@ export function buildApp(opts: {
             replaceBuiltIn: (await settings.option('system_prompt_replace')) === '1',
             chat: chat.system_prompt ?? '',
           },
-          device: chat.device_enabled ? { patterns: devicePatterns, use: asDeviceUse(chat.device_use) } : null,
+          device: { patterns: devicePatterns, use: 'nonstop' },
         });
     const result: FallbackResult = { usedBackup: false, failures: [] };
     const pieces = completeWithFallback(

@@ -146,7 +146,8 @@ test('a together chat: both see it, both write, the AI knows who said what', asy
   assert.match(sent[0].content, /## Playing together/);
   assert.match(sent[0].content, /## How the players write/);
   assert.deepEqual(
-    sent.slice(1).map((m) => m.content),
+    // (The remote is always on, so its reminder follows the newest message.)
+    sent.slice(1).map((m) => m.content.split('\n\n((Remote reminder')[0]),
     ['Welcome, james.', 'james: *I sit at the bar*', 'stacey: "Two ales, please."'],
   );
 

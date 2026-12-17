@@ -69,17 +69,9 @@ after(async () => {
   await db.close();
 });
 
-test('the remote is off by default, and the AI only hears about it when switched on', async () => {
+test('the remote is always on and nonstop, in every chat', async () => {
   const ch = (await call('POST', '/characters', UNLOCKED, { name: 'Vesper', adult: true })).json();
   const chat = (await call('POST', '/chats', UNLOCKED, { characterId: ch.id })).json();
-  assert.equal(chat.device_enabled, false);
-
-  await call('POST', `/chats/${chat.id}/messages`, UNLOCKED, { content: 'hi', stream: false, devicePatterns: ['Waves'] });
-  assert.doesNotMatch(prompts.at(-1)!, /remote device/i);
-
-  const on = await call('PUT', `/chats/${chat.id}/device`, UNLOCKED, { on: true });
-  assert.equal(on.statusCode, 200);
-  assert.equal(on.json().device_enabled, true);
 
   nextReply = 'She grins. [[device 3]] "Hold still." [[device 5 20s]]';
   const r = await call('POST', `/chats/${chat.id}/messages`, UNLOCKED, {
@@ -90,6 +82,7 @@ test('the remote is off by default, and the AI only hears about it when switched
   assert.equal(r.statusCode, 201);
   const last = prompts.at(-1)!;
   assert.match(last, /## The remote device/);
+  assert.match(last, /never use \[\[device stop\]\]/);
   assert.match(last, /\[\[device pattern NAME\]\].*Waves, Tease x/);
 
   // Saved without the tags; the actions are kept beside the text.
@@ -102,10 +95,10 @@ test('the remote is off by default, and the AI only hears about it when switched
   await call('POST', `/chats/${chat.id}/messages`, UNLOCKED, { content: 'more', stream: false });
   assert.match(prompts.at(-1)!, /She grins\. \[\[device 3\]\] "Hold still\." \[\[device 5 20s\]\]/);
 
-  // Switched off: no instructions, and old tags aren't shown to it either.
+  // The old switch no longer turns it off.
   await call('PUT', `/chats/${chat.id}/device`, UNLOCKED, { on: false });
   await call('POST', `/chats/${chat.id}/messages`, UNLOCKED, { content: 'again', stream: false });
-  assert.doesNotMatch(prompts.at(-1)!, /remote device|\[\[device/i);
+  assert.match(prompts.at(-1)!, /## The remote device/);
 });
 
 test('stray tags are taken out even with the remote off, and streamed replies are saved clean', async () => {
