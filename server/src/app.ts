@@ -880,7 +880,7 @@ export function buildApp(opts: {
   // Let the AI use the remote device (Pulse Remote) in this chat, or not. Either player can
   // switch it; the other's screen updates.
   app.put('/chats/:id/device', { preHandler: auth }, async (req, reply) => {
-    const body = z.object({ on: z.boolean().optional(), use: z.enum(['sometimes', 'often', 'always']).optional() }).safeParse(req.body);
+    const body = z.object({ on: z.boolean().optional(), use: z.enum(['sometimes', 'often', 'always', 'nonstop']).optional() }).safeParse(req.body);
     if (!body.success || (body.data.on === undefined && body.data.use === undefined)) return reply.code(400).send({ error: 'invalid body' });
     const chat = await chatFor(req, reply, (req.params as any).id);
     if (!chat) return;

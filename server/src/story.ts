@@ -185,7 +185,7 @@ export function buildStoryPrompt(opts: StoryPromptOpts): ChatMsg[] {
   }
   // The device reminder goes right after the newest direction, where it's hardest to overlook.
   if (opts.device) {
-    const note = deviceReminder(opts.device.use ?? 'often', deviceState(all.filter((m) => m.role === 'assistant').map((m) => m.device)));
+    const note = deviceReminder(opts.device.use ?? 'often', deviceState(all.filter((m) => m.role === 'assistant').map((m) => m.device), opts.device.use === 'nonstop'));
     const last = messages[messages.length - 1];
     if (last && last.role === 'user') last.content += `\n\n${note}`;
     else messages.push({ role: 'user', content: note });

@@ -288,6 +288,6 @@ ALTER TABLE pictures ADD COLUMN IF NOT EXISTS comic_id TEXT;
 -- of a reply's text and kept here as JSON: [{ kind, level?, name?, seconds?, at }].
 ALTER TABLE chats ADD COLUMN IF NOT EXISTS device_enabled BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS device TEXT;
--- How often the AI should use the remote: 'sometimes' | 'often' | 'always'.
+-- How often the AI should use the remote: 'sometimes' | 'often' | 'always' | 'nonstop'.
 ALTER TABLE chats ADD COLUMN IF NOT EXISTS device_use TEXT NOT NULL DEFAULT 'often';
 `;

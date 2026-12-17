@@ -38,6 +38,7 @@ import type {
   OnlineVoices,
   SettingsUpdate,
   StoryCharacter,
+  DeviceUse,
 } from './types';
 
 // A request that gets no answer for this long is given up on. Without this, a connection
@@ -434,7 +435,7 @@ class Api {
   setAutoPicture = (chatId: string, on: boolean) => this.json<Chat>('PUT', `/chats/${chatId}/auto-picture`, { on });
   // Let the AI use the remote device (Pulse Remote) in this chat.
   setDevice = (chatId: string, on: boolean) => this.json<Chat>('PUT', `/chats/${chatId}/device`, { on });
-  setDeviceUse = (chatId: string, use: 'sometimes' | 'often' | 'always') => this.json<Chat>('PUT', `/chats/${chatId}/device`, { use });
+  setDeviceUse = (chatId: string, use: DeviceUse) => this.json<Chat>('PUT', `/chats/${chatId}/device`, { use });
   deletePicture = (id: string) => this.json<void>('DELETE', `/pictures/${id}`);
   async pictureBlob(id: string): Promise<Blob> {
     return (await this.request('GET', `/pictures/${id}/file`)).blob();

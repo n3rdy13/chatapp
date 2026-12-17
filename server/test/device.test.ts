@@ -168,3 +168,43 @@ test('stories get the device instructions and reminder too', async () => {
   assert.doesNotMatch(off[0].content, /remote device/i);
   assert.doesNotMatch(off.at(-1)!.content, /Remote reminder/);
 });
+
+test('nonstop mode: the AI is told never to switch it off, in chats and stories', async () => {
+  const { buildPrompt } = await import('../src/prompt.js');
+  const { buildStoryPrompt } = await import('../src/story.js');
+  const { deviceState, deviceInstructions } = await import('../src/device.js');
+  const text = deviceInstructions('Sam', ['Waves'], 'nonstop');
+  assert.match(text, /never use \[\[device stop\]\]/);
+  assert.doesNotMatch(text, /- \[\[device stop\]\] switches it off/);
+  assert.doesNotMatch(text, /Add a time/);
+  assert.match(text, /\[\[device pattern NAME\]\].*Waves/);
+  // A timed tag doesn't mean it switched off, and an old stop reads as level 1.
+  assert.equal(deviceState([[{ kind: 'level', level: 5, seconds: 20, at: 0 }]], true), 'level 5');
+  assert.equal(deviceState([[{ kind: 'stop', at: 0 }]], true), 'level 1');
+
+  const msg = (id: string, role: 'user' | 'assistant', content: string, device?: any) =>
+    ({ id, chat_id: 'c', parent_id: null, role, content, device, created_at: '' }) as any;
+  const base = { cast: [], scenario: null, lore: [], rulebook: null, aiDice: null, memories: [], playerName: 'Sam', players: ['Sam'] } as any;
+  const chat = buildPrompt({ ...base, path: [msg('1', 'user', 'Hi')], device: { patterns: [], use: 'nonstop' } });
+  assert.match(chat.at(-1)!.content, /Remote reminder: .*not started yet\. The device stays on the whole time/);
+  const story = buildStoryPrompt({
+    title: 'T',
+    options: { premise: '', outline: '', pov: 'third', tense: 'past', length: 'medium', chapters: 10, style: '', focus: '' },
+    cast: [],
+    memories: [],
+    authors: ['Sam'],
+    path: [msg('1', 'user', 'Go')],
+    device: { patterns: [], use: 'nonstop' },
+  } as any);
+  assert.match(story[0].content, /never use \[\[device stop\]\]/);
+  assert.match(story.at(-1)!.content, /The device stays on the whole time/);
+});
+
+test('a chat can be set to nonstop', async () => {
+  const ch = (await call('POST', '/characters', LOCKED, { name: 'Rook' })).json();
+  const chat = (await call('POST', '/chats', LOCKED, { characterId: ch.id })).json();
+  const r = await call('PUT', `/chats/${chat.id}/device`, LOCKED, { on: true, use: 'nonstop' });
+  assert.equal(r.statusCode, 200);
+  assert.equal(r.json().device_use, 'nonstop');
+  assert.equal((await call('PUT', `/chats/${chat.id}/device`, LOCKED, { use: 'forever' })).statusCode, 400);
+});

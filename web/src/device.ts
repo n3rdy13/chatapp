@@ -12,7 +12,15 @@ export const DEVICE_MAX_LEVEL = 7;
 const MAX_SECONDS = 600;
 // A level with no time stays on until the AI's next tag. If nothing changes for this long,
 // it's switched off anyway (someone fell asleep, or the chat was left open).
+// In nonstop mode, any chat activity counts, not just tags: it only switches off after this
+// long with nobody writing at all.
 const IDLE_STOP_MS = 30 * 60 * 1000;
+// Nonstop mode: when the AI hasn't changed anything for a while, the level drifts one step up
+// or down on its own (never more than one step from the AI's last level).
+const DRIFT_MIN_MS = 25_000;
+const DRIFT_MAX_MS = 45_000;
+// Where nonstop mode starts when a reply begins and the device is off.
+const NONSTOP_START_LEVEL = 1;
 
 export type DeviceAction =
   | { kind: 'level'; level: number; seconds?: number }
@@ -111,6 +119,7 @@ export interface DeviceStatus {
   running: boolean;
   label: string; // "Level 4", "Waves", "Off"
   queued: number;
+  nonstop: boolean; // nonstop mode is on and keeping the device going
 }
 
 class DeviceQueue {
@@ -118,7 +127,16 @@ class DeviceQueue {
   private current: DeviceAction | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private idle: ReturnType<typeof setTimeout> | undefined;
-  private status: DeviceStatus = { running: false, label: 'Off', queued: 0 };
+  private drift: ReturnType<typeof setTimeout> | undefined;
+  private status: DeviceStatus = { running: false, label: 'Off', queued: 0, nonstop: false };
+  // Nonstop mode (the chat's "How often" is Nonstop): the AI's stop tags ease to level 1, a
+  // timed step running out keeps going, and the level drifts gently between tags.
+  private nonstop = false;
+  // You stopped it (Stop button, the app's own Stop, or you took over in the app): nonstop
+  // mode lets go until the AI sends a new level or pattern, so Stop always means stop.
+  private held = false;
+  // The AI's last level, which drift stays within one step of.
+  private base: number | null = null;
   private listeners = new Set<() => void>();
 
   subscribe = (fn: () => void) => {
@@ -128,14 +146,39 @@ class DeviceQueue {
   getStatus = () => this.status;
 
   private set(running: boolean, label: string) {
-    this.status = { running, label, queued: this.queue.length };
+    this.status = { running, label, queued: this.queue.length, nonstop: this.keepsGoing() };
     this.listeners.forEach((fn) => fn());
+  }
+
+  private keepsGoing() {
+    return this.nonstop && !this.held;
+  }
+
+  // The chat or story screen says whether its remote is set to Nonstop (off when you leave).
+  setNonstop(on: boolean) {
+    if (this.nonstop === on) return;
+    this.nonstop = on;
+    this.held = false;
+    if (on) this.scheduleDrift();
+    else clearTimeout(this.drift);
+    this.set(this.status.running, this.status.label);
   }
 
   // A tag from the AI. A tag with a time holds for that time before the next one runs;
   // a tag without one lasts until the next tag arrives.
   add(a: DeviceAction) {
     if (!deviceAvailable()) return;
+    if (this.nonstop) {
+      if (a.kind === 'stop') {
+        // Nonstop never switches off from a tag. After your Stop it stays off, though.
+        if (this.held) return;
+        a = { kind: 'level', level: 1 };
+      } else {
+        // A real level or pattern from the AI picks nonstop back up after your Stop.
+        this.held = false;
+        // Timed tags just hold their place; nothing switches off when the time runs out.
+      }
+    }
     this.queue.push(a);
     // A timed step is holding: this waits its turn. Otherwise it runs now.
     if (this.timer) this.set(this.status.running, this.status.label);
@@ -147,6 +190,19 @@ class DeviceQueue {
   newReply() {
     // A timed step that's holding finishes on its own.
     this.queue = [];
+    if (this.keepsGoing() && deviceAvailable()) {
+      // Someone is chatting: the 30-minute safety stop starts over.
+      this.resetIdle();
+      // Nonstop and currently off: start gently now; the reply's tags take it from here.
+      if (!this.status.running) {
+        this.current = { kind: 'level', level: NONSTOP_START_LEVEL };
+        this.base = NONSTOP_START_LEVEL;
+        send({ type: 'level', level: NONSTOP_START_LEVEL });
+        this.set(true, `Level ${NONSTOP_START_LEVEL}`);
+        this.scheduleDrift();
+        return;
+      }
+    }
     this.set(this.status.running, this.status.label);
   }
 
@@ -157,6 +213,8 @@ class DeviceQueue {
     clearTimeout(this.timer);
     this.timer = undefined;
     clearTimeout(this.idle);
+    clearTimeout(this.drift);
+    if (this.nonstop) this.held = true;
     const was = this.status.running;
     this.set(false, 'Off');
     if (was || deviceAvailable()) send({ type: 'stop' });
@@ -182,6 +240,37 @@ class DeviceQueue {
     clearTimeout(this.timer);
     this.timer = undefined;
     clearTimeout(this.idle);
+    clearTimeout(this.drift);
+    if (this.nonstop) this.held = true;
+  }
+
+  private resetIdle() {
+    clearTimeout(this.idle);
+    this.idle = setTimeout(() => this.stop(), IDLE_STOP_MS);
+  }
+
+  // Nonstop: after a quiet spell with no new tag, move one step up or down from where it is,
+  // staying within one step of the AI's last level. Patterns are left to play.
+  private scheduleDrift() {
+    clearTimeout(this.drift);
+    if (!this.keepsGoing()) return;
+    const wait = DRIFT_MIN_MS + Math.random() * (DRIFT_MAX_MS - DRIFT_MIN_MS);
+    this.drift = setTimeout(() => {
+      const cur = this.current;
+      if (this.keepsGoing() && this.status.running && !this.timer && !this.queue.length && cur?.kind === 'level') {
+        const base = this.base ?? cur.level;
+        const lo = Math.max(1, base - 1);
+        const hi = Math.min(DEVICE_MAX_LEVEL, base + 1);
+        const options = [cur.level - 1, cur.level + 1].filter((l) => l >= lo && l <= hi);
+        if (options.length) {
+          const level = options[Math.floor(Math.random() * options.length)];
+          this.current = { kind: 'level', level };
+          send({ type: 'level', level });
+          this.set(true, `Level ${level}`);
+        }
+      }
+      this.scheduleDrift();
+    }, wait);
   }
 
   private next() {
@@ -189,8 +278,8 @@ class DeviceQueue {
     this.timer = undefined;
     const a = this.queue.shift();
     if (!a) {
-      // A timed step ran out with nothing after it: switch off.
-      if (this.current && 'seconds' in this.current && this.current.seconds) {
+      // A timed step ran out with nothing after it: switch off (nonstop: keep it going).
+      if (this.current && 'seconds' in this.current && this.current.seconds && !this.keepsGoing()) {
         this.current = null;
         send({ type: 'stop' });
         this.set(false, 'Off');
@@ -203,10 +292,13 @@ class DeviceQueue {
       send({ type: 'stop' });
       this.set(false, 'Off');
     } else {
-      if (a.kind === 'level') send({ type: 'level', level: Math.max(1, Math.min(a.level, DEVICE_MAX_LEVEL)) });
-      else send({ type: 'pattern', name: a.name });
+      if (a.kind === 'level') {
+        this.base = Math.max(1, Math.min(a.level, DEVICE_MAX_LEVEL));
+        send({ type: 'level', level: this.base });
+      } else send({ type: 'pattern', name: a.name });
       this.set(true, a.kind === 'level' ? `Level ${a.level}` : a.name);
-      this.idle = setTimeout(() => this.stop(), IDLE_STOP_MS);
+      this.resetIdle();
+      this.scheduleDrift();
     }
     if ('seconds' in a && a.seconds) this.timer = setTimeout(() => this.next(), a.seconds * 1000);
     else if (this.queue.length) this.next();
