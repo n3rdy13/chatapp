@@ -83,6 +83,21 @@ export interface ImportedLorebook {
   entries: { title: string; keys: string[]; content: string; always_on: boolean; enabled: boolean; priority: number }[];
 }
 
+// What a saved lorebook may hold (library.ts checks these on save). Imports are fitted
+// to them, so a book that imports can always be saved.
+export const LORE_LIMITS = {
+  name: 200,
+  description: 5000,
+  title: 200,
+  content: 20_000,
+  keys: 50,
+  keyLength: 100,
+  priority: 1000,
+  entries: 2000,
+  scanDepth: 50,
+  minBudget: 200,
+} as const;
+
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
 const strList = (v: unknown): string[] =>
   Array.isArray(v) ? v.map(str).map((s) => s.trim()).filter(Boolean) : typeof v === 'string' ? v.split(',').map((s) => s.trim()).filter(Boolean) : [];
@@ -93,24 +108,30 @@ export function normalizeLorebook(raw: any, fallbackName = 'Imported lorebook'):
   const rawEntries = book?.entries;
   const list: any[] = Array.isArray(rawEntries) ? rawEntries : rawEntries && typeof rawEntries === 'object' ? Object.values(rawEntries) : [];
   if (!list.length) throw new Error('no lorebook entries found in this file');
+  const L = LORE_LIMITS;
   const entries = list
     .map((e) => {
-      const keys = strList(e.keys ?? e.key);
+      const keys = [...new Set(strList(e.keys ?? e.key).map((k) => k.slice(0, L.keyLength).trim()))].filter(Boolean).slice(0, L.keys);
       const title = str(e.name) || str(e.comment) || keys[0] || 'Untitled';
       const enabled = e.enabled !== undefined ? !!e.enabled : !e.disable;
-      const priority = Number(e.priority ?? e.insertion_order ?? e.order ?? 0) || 0;
-      return { title: title.slice(0, 200), keys, content: str(e.content), always_on: !!e.constant, enabled, priority };
+      const order = Math.round(Number(e.priority ?? e.insertion_order ?? e.order ?? 0) || 0);
+      const priority = Math.max(-L.priority, Math.min(L.priority, order));
+      return { title: title.slice(0, L.title), keys, content: str(e.content).slice(0, L.content), always_on: !!e.constant, enabled, priority };
     })
-    .filter((e) => e.content.trim());
+    .filter((e) => e.content.trim())
+    .slice(0, L.entries);
   if (!entries.length) throw new Error('the lorebook entries are all empty');
-  const scan = Number(book?.scan_depth);
+  const scan = Math.round(Number(book?.scan_depth));
   const budgetTokens = Number(book?.token_budget);
   return {
-    name: (str(book?.name) || str(raw?.data?.name) || fallbackName).slice(0, 200),
-    description: str(book?.description),
-    scan_depth: Number.isFinite(scan) && scan > 0 ? Math.min(scan, 50) : undefined,
+    name: (str(book?.name) || str(raw?.data?.name) || fallbackName).slice(0, L.name),
+    description: str(book?.description).slice(0, L.description),
+    scan_depth: Number.isFinite(scan) && scan > 0 ? Math.min(scan, L.scanDepth) : undefined,
     // Cards count tokens; roughly 4 characters each.
-    budget: Number.isFinite(budgetTokens) && budgetTokens > 0 ? Math.min(budgetTokens * 4, MAX_LORE_CHARS) : undefined,
+    budget:
+      Number.isFinite(budgetTokens) && budgetTokens > 0
+        ? Math.max(L.minBudget, Math.min(Math.round(budgetTokens * 4), MAX_LORE_CHARS))
+        : undefined,
     entries,
   };
 }

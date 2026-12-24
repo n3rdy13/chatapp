@@ -158,6 +158,32 @@ test('lorebook import reads a file for review without saving', async () => {
   assert.equal(bad.statusCode, 422);
 });
 
+test('an imported World Info file with out-of-range values can be saved', async () => {
+  const world = {
+    description: 'd'.repeat(6000),
+    token_budget: 10,
+    scan_depth: 2.6,
+    entries: {
+      0: { key: ['castle', `/${'x'.repeat(150)}/i`], content: 'A castle.', order: 5000 },
+      1: { key: Array.from({ length: 60 }, (_, i) => `k${i}`), content: 'c'.repeat(25_000), order: 99.5 },
+      2: { key: ['pit'], content: 'A pit.', order: -2000 },
+    },
+  };
+  const file = Buffer.from(JSON.stringify(world)).toString('base64');
+  const draft = (await call('POST', '/lorebooks/import', LOCKED, { fileBase64: file, fileName: 'Big.json' })).json();
+  const saved = await call('POST', '/lorebooks', LOCKED, draft);
+  assert.equal(saved.statusCode, 201, saved.body);
+  const entries = saved.json().entries;
+  assert.equal(entries.length, 3);
+  assert.equal(entries.find((e: any) => e.title === 'castle').priority, 1000);
+  assert.equal(entries.find((e: any) => e.title === 'pit').priority, -1000);
+
+  // A bad save says what's wrong.
+  const tooMany = await call('POST', '/lorebooks', LOCKED, { name: 'X', entries: [{ keys: [], content: 'a', priority: 5000 }] });
+  assert.equal(tooMany.statusCode, 400);
+  assert.equal(tooMany.json().error, 'entry 1, priority: too high (most 1000)');
+});
+
 test('rulebooks and characters with lorebooks', async () => {
   let r = await call('POST', '/rulebooks', LOCKED, { name: 'Simple d20', rules: 'Beat 10 to succeed.', ai_dice: true });
   assert.equal(r.statusCode, 201);

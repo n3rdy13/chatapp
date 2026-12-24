@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { Db } from './db.js';
 import { newId } from './db.js';
 import { readCardJson } from './cards.js';
-import { normalizeLorebook, type LoreEntry } from './lore.js';
+import { LORE_LIMITS, MAX_LORE_CHARS, normalizeLorebook, type LoreEntry } from './lore.js';
 
 // The library beyond characters: lorebooks, rulebooks and scenarios.
 // Like characters, anything marked adult is invisible while the adult profile is locked.
@@ -60,22 +60,58 @@ export async function shareLinked(db: Db, table: LibraryTable, rowId: string) {
   }
 }
 
+const L = LORE_LIMITS;
 const entryBody = z.object({
-  title: z.string().max(200).default(''),
-  keys: z.array(z.string().max(100)).max(50).default([]),
-  content: z.string().max(20_000).default(''),
+  title: z.string().max(L.title).default(''),
+  keys: z.array(z.string().max(L.keyLength)).max(L.keys).default([]),
+  content: z.string().max(L.content).default(''),
   always_on: z.boolean().default(false),
   enabled: z.boolean().default(true),
-  priority: z.number().int().min(-1000).max(1000).default(0),
+  priority: z.number().int().min(-L.priority).max(L.priority).default(0),
 });
 
 const lorebookBody = z.object({
-  name: z.string().min(1).max(200),
-  description: z.string().max(5000).default(''),
-  scan_depth: z.number().int().min(1).max(50).default(4),
-  budget: z.number().int().min(200).max(12_000).default(4000),
+  name: z.string().min(1).max(L.name),
+  description: z.string().max(L.description).default(''),
+  scan_depth: z.number().int().min(1).max(L.scanDepth).default(4),
+  budget: z.number().int().min(L.minBudget).max(MAX_LORE_CHARS).default(4000),
   adult: z.boolean().default(false),
 });
+
+// Says what's wrong with a lorebook or entry, e.g. "entry 12, trigger words: too many (most 50)".
+function loreBodyError(error: z.ZodError): string {
+  const issue = error.issues[0];
+  if (!issue) return 'invalid body';
+  const names: Record<string, string> = {
+    name: 'name',
+    description: 'description',
+    scan_depth: 'messages to scan',
+    budget: 'size budget',
+    title: 'title',
+    keys: 'trigger words',
+    content: 'text',
+    priority: 'priority',
+    entries: 'entries',
+  };
+  const path = issue.path;
+  const parts: string[] = [];
+  if (path[0] === 'entries' && typeof path[1] === 'number') parts.push(`entry ${path[1] + 1}`);
+  const field = [...path].reverse().find((p) => typeof p === 'string' && p !== 'entries') as string | undefined;
+  if (field) parts.push(names[field] ?? field);
+  else if (path[0] === 'entries' && path.length === 1) parts.push('entries');
+  const anyIssue = issue as any;
+  const kind = anyIssue.origin ?? anyIssue.type; // zod 4 calls it origin
+  const limit = anyIssue.maximum ?? anyIssue.minimum;
+  const why =
+    issue.code === 'too_big'
+      ? `too ${kind === 'number' ? 'high' : kind === 'array' ? 'many' : 'long'} (most ${limit})`
+      : issue.code === 'too_small'
+        ? kind === 'string' && limit === 1
+          ? 'missing'
+          : `too ${kind === 'number' ? 'low' : 'small'} (least ${limit})`
+        : issue.message;
+  return parts.length ? `${parts.join(', ')}: ${why}` : why;
+}
 
 const rulebookBody = z.object({
   name: z.string().min(1).max(200),
@@ -177,8 +213,8 @@ export function registerLibrary(app: FastifyInstance, db: Db, auth: preHandlerHo
 
   // Body may include entries, so an imported book is saved in one go.
   app.post('/lorebooks', { preHandler: auth }, async (req, reply) => {
-    const body = lorebookBody.extend({ entries: z.array(entryBody).max(2000).default([]) }).safeParse(req.body);
-    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    const body = lorebookBody.extend({ entries: z.array(entryBody).max(L.entries).default([]) }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: loreBodyError(body.error) });
     const b = body.data;
     if (b.adult && !isUnlocked(req)) return reply.code(403).send({ error: 'turn on Adult mode in Settings first' });
     const bookId = newId();
@@ -206,7 +242,7 @@ export function registerLibrary(app: FastifyInstance, db: Db, auth: preHandlerHo
 
   app.put('/lorebooks/:id', { preHandler: auth }, async (req, reply) => {
     const body = lorebookBody.safeParse(req.body);
-    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    if (!body.success) return reply.code(400).send({ error: loreBodyError(body.error) });
     const b = body.data;
     if (b.adult && !isUnlocked(req)) return notFound(reply);
     if (!(await owned('lorebooks', id(req), req, reply))) return reply;
@@ -226,7 +262,7 @@ export function registerLibrary(app: FastifyInstance, db: Db, auth: preHandlerHo
 
   app.post('/lorebooks/:id/entries', { preHandler: auth }, async (req, reply) => {
     const body = entryBody.safeParse(req.body);
-    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    if (!body.success) return reply.code(400).send({ error: loreBodyError(body.error) });
     if (!(await owned('lorebooks', id(req), req, reply))) return reply;
     const e = body.data;
     const rows = await db.query(
@@ -250,7 +286,7 @@ export function registerLibrary(app: FastifyInstance, db: Db, auth: preHandlerHo
 
   app.put('/lore-entries/:id', { preHandler: auth }, async (req, reply) => {
     const body = entryBody.safeParse(req.body);
-    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    if (!body.success) return reply.code(400).send({ error: loreBodyError(body.error) });
     if (!(await entryOwned(id(req), req, reply))) return reply;
     const e = body.data;
     const rows = await db.query(
