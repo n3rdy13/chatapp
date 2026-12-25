@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 
-export type LibrarySection = 'characters' | 'scenarios' | 'lorebooks' | 'rulebooks' | 'personas';
-const sections: LibrarySection[] = ['characters', 'scenarios', 'lorebooks', 'rulebooks', 'personas'];
+export type LibrarySection = 'characters' | 'scenarios' | 'lorebooks' | 'rulebooks' | 'personas' | 'generators';
+const sections: LibrarySection[] = ['characters', 'scenarios', 'lorebooks', 'rulebooks', 'personas', 'generators'];
 
 // Routes live after the # (e.g. #/chats/abc), so the server only ever serves "/".
 export type Route =

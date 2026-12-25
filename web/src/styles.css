@@ -426,6 +426,10 @@ button.row:hover:not(:disabled) {
 .field input,
 .field textarea,
 .field select,
+.gen-item input,
+.var-row input,
+.form > textarea,
+.form .form > textarea,
 .memory-add input,
 .card-search input,
 .card-row select {
@@ -2648,4 +2652,83 @@ button.tag-chip {
   flex-direction: column;
   gap: 8px;
   padding-top: 8px;
+}
+
+/* ---- World building: lore tester, macros, generators ---- */
+.lore-checks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.lore-checks li {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px 10px;
+}
+.lore-checks li.used {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+.lore-checks .hint {
+  margin: 2px 0 0;
+}
+.entry-more {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 8px 0 4px;
+  border-top: 1px dashed var(--line);
+  margin-top: 4px;
+}
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.88em;
+}
+.macro-help {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.macro-help li {
+  line-height: 1.35;
+}
+.macro-result {
+  white-space: pre-wrap;
+}
+.gen-items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.gen-item {
+  display: grid;
+  grid-template-columns: 1fr 64px 40px auto;
+  gap: 6px;
+  align-items: center;
+}
+.gen-item input,
+.var-row input {
+  min-width: 0;
+  padding: 9px 10px;
+}
+.gen-item input[type='number'] {
+  text-align: center;
+}
+.gen-chance {
+  font-size: 0.85em;
+  text-align: right;
+}
+.var-row {
+  display: grid;
+  grid-template-columns: minmax(70px, 0.8fr) 1fr auto;
+  gap: 6px;
+  align-items: center;
 }

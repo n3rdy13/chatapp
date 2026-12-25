@@ -11,6 +11,7 @@ const sectionNames: Record<LibrarySection, string> = {
   lorebooks: 'Lorebooks',
   rulebooks: 'Rulebooks',
   personas: 'Personas',
+  generators: 'Generators',
 };
 
 export interface AddAction {
@@ -150,6 +151,7 @@ const KIND_WORD: Record<LibraryKind, string> = {
   scenarios: 'scenario',
   lorebooks: 'lorebook',
   rulebooks: 'rulebook',
+  generators: 'generator',
 };
 const SHARES_TOO: Partial<Record<LibraryKind, string>> = {
   scenarios: ' Its characters, lorebooks and rulebook are shared too, so they can play it.',

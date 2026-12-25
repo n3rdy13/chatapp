@@ -342,7 +342,7 @@ export function registerLibrary(app: FastifyInstance, db: Db, auth: preHandlerHo
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
     try {
       const raw = readCardJson(Buffer.from(body.data.fileBase64, 'base64'));
-      const fallback = body.data.fileName?.replace(/\.(json|png)$/i, '') || 'Imported lorebook';
+      const fallback = body.data.fileName?.replace(/\.(json|png|lorebook)$/i, '') || 'Imported lorebook';
       return normalizeLorebook(raw, fallback);
     } catch (e: any) {
       return reply.code(422).send({ error: `could not read lorebook: ${e.message}` });
