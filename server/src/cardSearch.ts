@@ -1,5 +1,5 @@
 import { isIP } from 'node:net';
-import { normalizeCard, parseCard, readCardJson, type CharacterFields } from './cards.js';
+import { cleanTags, normalizeCard, parseCard, type CharacterFields } from './cards.js';
 import { normalizeLorebook, type ImportedLorebook } from './lore.js';
 import { sniffImage } from './images.js';
 
@@ -26,6 +26,8 @@ export interface CardHit {
 
 export interface OnlineCard extends CharacterFields {
   lorebook?: ImportedLorebook;
+  // The card as it came ({ format, card } as JSON text), kept for export.
+  card_original?: string | null;
   // The card's picture (base64), to become the portrait.
   picture?: string;
   adult: boolean;
@@ -210,6 +212,8 @@ async function fromChubApi(f: Fetch, path: string, source: string): Promise<Onli
   };
   const out: OnlineCard = {
     ...normalizeCard(card),
+    tags: cleanTags(tags.filter((t): t is string => typeof t === 'string')),
+    card_original: JSON.stringify({ format: 'tavern', card }),
     // Adult when tagged so, the same test the search uses (a racy picture alone doesn't count).
     adult: tags.some((t) => typeof t === 'string' && isAdultTag(t)),
     source,
@@ -308,19 +312,19 @@ export function safeUrl(raw: string): URL | null {
 
 function fromFile(data: Buffer, source: string): OnlineCard {
   let card;
-  let raw;
   try {
-    raw = readCardJson(data);
-    card = parseCard(data);
+    card = parseCard(data, new URL(source).pathname);
   } catch (e: any) {
     throw new CardError(`That link isn't a character card (${e.message}).`, 422);
   }
-  const tags: unknown[] = raw?.data?.tags ?? raw?.tags ?? [];
   const isPng = !!sniffImage(data);
+  const { original, picture, format: _format, adult, ...fields } = card;
+  const kept = original ? JSON.stringify(original) : null;
   return {
-    ...card,
-    ...(isPng ? { picture: data.toString('base64') } : {}),
-    adult: Array.isArray(tags) && tags.some((t) => typeof t === 'string' && isAdultTag(t)),
+    ...fields,
+    card_original: kept && kept.length <= 2 * 1024 * 1024 ? kept : null,
+    ...(isPng ? { picture: data.toString('base64') } : picture ? { picture } : {}),
+    adult,
     source,
   };
 }

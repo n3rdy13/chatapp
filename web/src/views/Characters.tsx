@@ -1,14 +1,42 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, errorText, fileToBase64, pictureToBase64 } from '../api';
 import { go } from '../router';
 import { useApp } from '../state';
 import { speaker, speechSupported, useSpeechError } from '../speech';
 import { VoicePicker } from '../VoicePicker';
-import { emptyDraft, type CharacterDraft, type CharacterRef, type ImportedCard, type Lorebook, type LorebookDraft, type StoryCharacter, type Owned } from '../types';
+import {
+  emptyDraft,
+  type CharacterDraft,
+  type CharacterExtras,
+  type CharacterRef,
+  type ImportedCard,
+  type Lorebook,
+  type LorebookDraft,
+  type StoryCharacter,
+  type Owned,
+  type Tag,
+} from '../types';
 import { AdultBadge, Empty, ErrorBanner, Sheet } from '../ui';
 import { AdultToggle, LibraryHeader, MultiPick, OwnerTag, readOnly, Sharing } from './LibraryParts';
 import { Avatar, PictureImg, PictureViewer } from '../pictures';
 import { CardSearchSheet } from './CardSearch';
+import {
+  CARD_ACCEPT,
+  DuplicatesSheet,
+  ImportCardsSheet,
+  LibrarySearchSheet,
+  TagChip,
+  TagInput,
+  TagManagerSheet,
+  VersionsSheet,
+  downloadCards,
+  hiddenFolders,
+  setHiddenFolders,
+  shrinkBase64,
+  tokens,
+} from './CharacterTools';
+
+type Character = StoryCharacter & CharacterExtras;
 
 // What the editor is open for: a new character, an imported card, or an existing one.
 export interface Editing {
@@ -20,38 +48,57 @@ export interface Editing {
   cardLorebook?: LorebookDraft;
   // An imported card's picture (base64), offered as the portrait.
   cardPicture?: string;
+  // Which kind of file an imported card was.
+  cardFormat?: string;
   portraitId?: string | null;
 }
 
-const editingFor = (c: StoryCharacter): Editing => ({ id: c.id, draft: { ...c }, portraitId: c.portrait_id, item: c });
-
-// A card's picture can be big: made smaller first (like any picture you upload).
-async function shrinkBase64(b64: string): Promise<string> {
-  const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-  const type = bytes[0] === 0xff ? 'image/jpeg' : bytes[0] === 0x52 ? 'image/webp' : bytes[0] === 0x47 ? 'image/gif' : 'image/png';
-  return pictureToBase64(new File([bytes], 'card', { type }));
-}
+const editingFor = (c: StoryCharacter): Editing => ({ id: c.id, draft: { ...emptyDraft(), ...c }, portraitId: c.portrait_id, item: c });
 
 // An imported card, ready for the editor.
-const fromCard = ({ lorebook, picture, adult, source: _source, ...card }: ImportedCard): Editing => ({
+const fromCard = ({ lorebook, picture, adult, source, format, ...card }: ImportedCard): Editing => ({
   id: null,
-  draft: { ...emptyDraft(), ...card, adult: !!adult },
+  draft: { ...emptyDraft(), ...card, adult: !!adult, card_source: source ?? null },
   cardLorebook: lorebook,
   cardPicture: picture,
+  cardFormat: format,
 });
+
+type Sort = 'name' | 'changed' | 'newest' | 'favorites';
+const SORT_KEY = 'stories.characterSort';
 
 export function Characters() {
   const { adultUnlocked } = useApp();
-  const [characters, setCharacters] = useState<StoryCharacter[] | null>(null);
+  const [characters, setCharacters] = useState<Character[] | null>(null);
+  const [tags, setTags] = useState<Tag[]>([]);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [error, setError] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const manyInput = useRef<HTMLInputElement>(null);
+  const folderInput = useRef<HTMLInputElement>(null);
   const [finding, setFinding] = useState(false);
+  const [importing, setImporting] = useState<File[] | null>(null);
+  const [tool, setTool] = useState<'tags' | 'duplicates' | 'search' | null>(null);
   const [painting, setPainting] = useState<{ done: number; total: number } | null>(null);
+  // Narrowing the list.
+  const [query, setQuery] = useState('');
+  const [sort, setSort] = useState<Sort>(() => (localStorage.getItem(SORT_KEY) as Sort) || 'name');
+  const [folder, setFolder] = useState<string | null>(null); // null: all, '': no folder
+  const [tagFilter, setTagFilter] = useState<string[]>([]);
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [hidden, setHidden] = useState<string[]>(hiddenFolders);
+  const [showFilters, setShowFilters] = useState(false);
+  // Choosing several.
+  const [selecting, setSelecting] = useState(false);
+  const [picked, setPicked] = useState<string[]>([]);
+  const [bulk, setBulk] = useState<'folder' | 'addTag' | 'removeTag' | 'export' | null>(null);
+  const [bulkText, setBulkText] = useState('');
 
   const load = useCallback(async () => {
     try {
-      setCharacters(await api.characters());
+      const [list, t] = await Promise.all([api.characters() as Promise<Character[]>, api.tags().catch(() => [] as Tag[])]);
+      setCharacters(list);
+      setTags(t);
     } catch (e) {
       setError(errorText(e));
     }
@@ -60,6 +107,34 @@ export function Characters() {
   useEffect(() => {
     void load();
   }, [load, adultUnlocked]);
+  useEffect(() => localStorage.setItem(SORT_KEY, sort), [sort]);
+
+  const folders = useMemo(() => [...new Set((characters ?? []).map((c) => c.folder).filter(Boolean))].sort((a, b) => a.localeCompare(b)), [characters]);
+  const tagColor = useMemo(() => new Map(tags.map((t) => [t.name.toLowerCase(), t.color])), [tags]);
+  const usedTags = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const c of characters ?? []) for (const t of c.tags ?? []) m.set(t, (m.get(t) ?? 0) + 1);
+    return [...m.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([t]) => t);
+  }, [characters]);
+
+  const shown = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    let list = (characters ?? []).filter((c) => {
+      if (folder === null ? hidden.includes(c.folder) && c.folder !== '' : c.folder !== folder) return false;
+      if (favoritesOnly && !c.favorite) return false;
+      if (tagFilter.length && !tagFilter.every((t) => c.tags?.some((x) => x.toLowerCase() === t.toLowerCase()))) return false;
+      if (!q) return true;
+      return [c.name, c.description, c.personality, c.creator_notes, c.folder, ...(c.tags ?? [])].some((f) => (f ?? '').toLowerCase().includes(q));
+    });
+    const by = {
+      name: (a: Character, b: Character) => a.name.localeCompare(b.name),
+      changed: (a: Character, b: Character) => String(b.updated_at ?? '').localeCompare(String(a.updated_at ?? '')),
+      newest: (a: Character, b: Character) => String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')),
+      favorites: (a: Character, b: Character) => Number(!!b.favorite) - Number(!!a.favorite) || a.name.localeCompare(b.name),
+    }[sort];
+    list = [...list].sort(by);
+    return list;
+  }, [characters, query, folder, favoritesOnly, tagFilter, sort, hidden]);
 
   const startChat = async (c: StoryCharacter) => {
     try {
@@ -67,6 +142,16 @@ export function Characters() {
       go(`/chats/${chat.id}`);
     } catch (e) {
       setError(errorText(e));
+    }
+  };
+
+  const toggleFavorite = async (c: Character) => {
+    setCharacters((list) => list?.map((x) => (x.id === c.id ? { ...x, favorite: !c.favorite } : x)) ?? list);
+    try {
+      await api.setFavorite(c.id, !c.favorite);
+    } catch (e) {
+      setError(errorText(e));
+      void load();
     }
   };
 
@@ -93,44 +178,206 @@ export function Characters() {
   };
   const missingCount = (characters ?? []).filter((c) => !c.portrait_id && c.mine !== false).length;
 
-  // The imported card opens in the editor so you can review it before anything is saved.
-  const onImport = async (file: File | undefined) => {
-    if (!file) return;
+  // One card opens in the editor so you can review it before anything is saved. Several (or a
+  // folder) go to the import preview instead.
+  const onFiles = async (list: FileList | null) => {
+    const files = Array.from(list ?? []);
+    for (const input of [fileInput, manyInput, folderInput]) if (input.current) input.current.value = '';
+    if (!files.length) return;
+    if (files.length > 1) {
+      setImporting(files);
+      return;
+    }
+    const file = files[0];
     try {
       const base64 = await fileToBase64(file);
-      const card = await api.importCard(base64);
+      const card = await api.importCard(base64, file.name);
       // A PNG card is also the character's picture.
       const isPng = file.type === 'image/png' || /\.png$/i.test(file.name);
-      setEditing(fromCard({ ...card, picture: isPng ? base64 : undefined }));
+      setEditing(fromCard({ ...card, picture: isPng ? base64 : card.picture }));
     } catch (e) {
       setError(errorText(e));
     }
-    if (fileInput.current) fileInput.current.value = '';
   };
+
+  const runBulk = async () => {
+    const ids = picked;
+    setError(null);
+    try {
+      if (bulk === 'folder') await api.bulkCharacters({ ids, folder: bulkText.trim() });
+      if (bulk === 'addTag') await api.bulkCharacters({ ids, add_tags: bulkText.split(',').map((t) => t.trim()).filter(Boolean) });
+      if (bulk === 'removeTag') await api.bulkCharacters({ ids, remove_tags: bulkText.split(',').map((t) => t.trim()).filter(Boolean) });
+    } catch (e) {
+      setError(errorText(e));
+    }
+    setBulk(null);
+    setBulkText('');
+    await load();
+  };
+
+  const exportPicked = async (format: 'png' | 'json') => {
+    setBulk(null);
+    try {
+      await downloadCards(picked, format, true);
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+
+  const filtersOn = folder !== null || tagFilter.length > 0 || favoritesOnly;
 
   return (
     <>
       <LibraryHeader
         section="characters"
         add={[
-          { label: 'New character', icon: 'edit', onClick: () => setEditing({ id: null, draft: emptyDraft() }) },
+          { label: 'New character', icon: 'edit', onClick: () => setEditing({ id: null, draft: { ...emptyDraft(), folder: folder ?? '' } }) },
           { label: 'Find characters online', icon: 'search', onClick: () => setFinding(true) },
-          { label: 'Import card file (PNG or JSON)', icon: 'upload', onClick: () => fileInput.current?.click() },
+          { label: 'Import card files', icon: 'upload', onClick: () => manyInput.current?.click() },
+          { label: 'Import a folder of cards', icon: 'upload', onClick: () => folderInput.current?.click() },
+          { label: 'Search characters and chats', icon: 'search', onClick: () => setTool('search') },
+          { label: 'Manage tags', icon: 'edit', onClick: () => setTool('tags') },
+          { label: 'Find duplicates', icon: 'copy', onClick: () => setTool('duplicates') },
         ]}
       />
+      <input ref={fileInput} type="file" accept={CARD_ACCEPT} hidden onChange={(e) => void onFiles(e.target.files)} />
+      <input ref={manyInput} type="file" accept={CARD_ACCEPT} multiple hidden onChange={(e) => void onFiles(e.target.files)} />
       <input
-        ref={fileInput}
+        ref={(el) => {
+          folderInput.current = el;
+          // Lets the browser pick a whole folder (not every phone can).
+          el?.setAttribute('webkitdirectory', '');
+        }}
         type="file"
-        accept=".png,.json,image/png,application/json"
+        multiple
         hidden
-        onChange={(e) => void onImport(e.target.files?.[0])}
+        onChange={(e) => {
+          const files = Array.from(e.target.files ?? []);
+          if (folderInput.current) folderInput.current.value = '';
+          if (files.length) setImporting(files);
+        }}
       />
       <main className="page">
         <ErrorBanner error={error} onClose={() => setError(null)} />
-        {characters && characters.length === 0 && (
-          <Empty title="No characters yet">Tap + to make one, find one online, or import a character card.</Empty>
+        {characters && characters.length > 0 && (
+          <div className="library-tools">
+            <div className="inline">
+              <div className="search grow-row">
+                <input value={query} placeholder={`Search ${characters.length} characters`} onChange={(e) => setQuery(e.target.value)} enterKeyHint="search" />
+                {query && (
+                  <button type="button" className="text-btn small" onClick={() => setTool('search')}>
+                    In chats too
+                  </button>
+                )}
+              </div>
+              <button type="button" className={`pill${filtersOn || showFilters ? ' on' : ''}`} onClick={() => setShowFilters((v) => !v)}>
+                Filter
+              </button>
+              <button
+                type="button"
+                className={`pill${selecting ? ' on' : ''}`}
+                onClick={() => {
+                  setSelecting((v) => !v);
+                  setPicked([]);
+                }}
+              >
+                {selecting ? 'Done' : 'Select'}
+              </button>
+            </div>
+            {showFilters && (
+              <div className="filters">
+                <div className="chip-row">
+                  <select value={sort} onChange={(e) => setSort(e.target.value as Sort)} aria-label="Order">
+                    <option value="name">A to Z</option>
+                    <option value="changed">Recently changed</option>
+                    <option value="newest">Newest</option>
+                    <option value="favorites">Favorites first</option>
+                  </select>
+                  <button type="button" className={`pill${favoritesOnly ? ' on' : ''}`} onClick={() => setFavoritesOnly((v) => !v)}>
+                    ★ Favorites
+                  </button>
+                </div>
+                {folders.length > 0 && (
+                  <div className="chip-row">
+                    <button type="button" className={`pill${folder === null ? ' on' : ''}`} onClick={() => setFolder(null)}>
+                      All
+                    </button>
+                    {folders.map((f) => (
+                      <button key={f} type="button" className={`pill${folder === f ? ' on' : ''}${hidden.includes(f) ? ' faded' : ''}`} onClick={() => setFolder(folder === f ? null : f)}>
+                        📁 {f}
+                      </button>
+                    ))}
+                    <button type="button" className={`pill${folder === '' ? ' on' : ''}`} onClick={() => setFolder(folder === '' ? null : '')}>
+                      No folder
+                    </button>
+                  </div>
+                )}
+                {folder && (
+                  <label className="toggle">
+                    <input
+                      type="checkbox"
+                      checked={hidden.includes(folder)}
+                      onChange={(e) => {
+                        const next = e.target.checked ? [...hidden, folder] : hidden.filter((h) => h !== folder);
+                        setHidden(next);
+                        setHiddenFolders(next);
+                      }}
+                    />
+                    <span>Hide "{folder}" from All (on this phone)</span>
+                  </label>
+                )}
+                {usedTags.length > 0 && (
+                  <div className="chip-row">
+                    {usedTags.slice(0, 40).map((t) => (
+                      <TagChip
+                        key={t}
+                        name={t}
+                        color={tagColor.get(t.toLowerCase())}
+                        on={tagFilter.includes(t)}
+                        onClick={() => setTagFilter((f) => (f.includes(t) ? f.filter((x) => x !== t) : [...f, t]))}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         )}
-        {missingCount > 0 && (
+        {selecting && (
+          <div className="bulk-bar">
+            <span className="hint">{picked.length} chosen</span>
+            <button type="button" className="text-btn small" onClick={() => setPicked(picked.length === shown.length ? [] : shown.map((c) => c.id))}>
+              {picked.length === shown.length ? 'None' : 'All'}
+            </button>
+            <div className="chip-row">
+              <button type="button" className="pill" disabled={!picked.length} onClick={() => setBulk('export')}>
+                Export
+              </button>
+              <button type="button" className="pill" disabled={!picked.length} onClick={() => setBulk('folder')}>
+                Folder
+              </button>
+              <button type="button" className="pill" disabled={!picked.length} onClick={() => setBulk('addTag')}>
+                Add tag
+              </button>
+              <button type="button" className="pill" disabled={!picked.length} onClick={() => setBulk('removeTag')}>
+                Remove tag
+              </button>
+              <button
+                type="button"
+                className="pill"
+                disabled={!picked.length}
+                onClick={() => void api.bulkCharacters({ ids: picked, favorite: true }).then(load, (e) => setError(errorText(e)))}
+              >
+                ★
+              </button>
+            </div>
+          </div>
+        )}
+        {characters && characters.length === 0 && (
+          <Empty title="No characters yet">Tap + to make one, find one online, or import character cards.</Empty>
+        )}
+        {characters && characters.length > 0 && shown.length === 0 && <p className="hint center">No characters match.</p>}
+        {missingCount > 0 && !selecting && (
           <button type="button" className="pill paint-missing" onClick={() => void paintMissing()} disabled={!!painting}>
             {painting
               ? `🎨 Painting ${painting.done + 1} of ${painting.total}…`
@@ -138,28 +385,128 @@ export function Characters() {
           </button>
         )}
         <ul className="list">
-          {characters?.map((c) => (
+          {shown.map((c) => (
             <li key={c.id} className="row">
+              {selecting && (
+                <input
+                  type="checkbox"
+                  className="row-check"
+                  aria-label={`Choose ${c.name}`}
+                  checked={picked.includes(c.id)}
+                  onChange={(e) => setPicked((p) => (e.target.checked ? [...p, c.id] : p.filter((x) => x !== c.id)))}
+                />
+              )}
               <button
                 type="button"
                 className="row-main as-button with-avatar"
-                onClick={() => setEditing(editingFor(c))}
+                onClick={() => (selecting ? setPicked((p) => (p.includes(c.id) ? p.filter((x) => x !== c.id) : [...p, c.id])) : setEditing(editingFor(c)))}
               >
-                <Avatar id={c.portrait_id} name={c.name} />
+                <Avatar id={c.portrait_id} name={c.name} cover />
                 <div className="grow">
                   <div className="row-title">
                     {c.name} {c.adult && <AdultBadge />} <OwnerTag item={c} />
                   </div>
                   {c.description && <div className="row-sub clamp">{c.description}</div>}
+                  {(c.tags?.length > 0 || c.folder) && (
+                    <div className="row-tags">
+                      {c.folder && <span className="folder-label">📁 {c.folder}</span>}
+                      {c.tags?.slice(0, 4).map((t) => <TagChip key={t} name={t} color={tagColor.get(t.toLowerCase())} />)}
+                      {c.tags?.length > 4 && <span className="row-meta">+{c.tags.length - 4}</span>}
+                    </div>
+                  )}
                 </div>
               </button>
-              <button type="button" className="pill" onClick={() => void startChat(c)}>
-                Chat
-              </button>
+              {!selecting && (
+                <>
+                  <button
+                    type="button"
+                    className={`icon-btn star${c.favorite ? ' on' : ''}`}
+                    aria-label={c.favorite ? `Unfavorite ${c.name}` : `Favorite ${c.name}`}
+                    onClick={() => void toggleFavorite(c)}
+                  >
+                    {c.favorite ? '★' : '☆'}
+                  </button>
+                  <button type="button" className="pill" onClick={() => void startChat(c)}>
+                    Chat
+                  </button>
+                </>
+              )}
             </li>
           ))}
         </ul>
       </main>
+      {bulk && (
+        <Sheet title={bulk === 'export' ? `Export ${picked.length}` : bulk === 'folder' ? 'Move to folder' : bulk === 'addTag' ? 'Add tags' : 'Remove tags'} onClose={() => setBulk(null)}
+          actions={bulk === 'export' ? undefined : (
+            <button type="button" className="text-btn strong" disabled={bulk !== 'folder' && !bulkText.trim()} onClick={() => void runBulk()}>
+              Save
+            </button>
+          )}
+        >
+          <div className="form">
+            {bulk === 'export' ? (
+              <>
+                <p className="hint">
+                  One ZIP file with each character as its own card file (names never clash), plus their lorebooks as World Info files. Other apps
+                  {' '}(SillyTavern and the like) read both kinds of card.
+                </p>
+                <button type="button" className="secondary" onClick={() => void exportPicked('png')}>
+                  PNG cards (with pictures)
+                </button>
+                <button type="button" className="secondary" onClick={() => void exportPicked('json')}>
+                  JSON cards
+                </button>
+              </>
+            ) : bulk === 'folder' ? (
+              <label className="field">
+                <span>Folder (empty for none)</span>
+                <input value={bulkText} list="folder-names" maxLength={100} autoFocus onChange={(e) => setBulkText(e.target.value)} />
+                <datalist id="folder-names">
+                  {folders.map((f) => (
+                    <option key={f} value={f} />
+                  ))}
+                </datalist>
+              </label>
+            ) : (
+              <label className="field">
+                <span>Tags (separate with commas)</span>
+                <input value={bulkText} list="known-tags-bulk" autoFocus onChange={(e) => setBulkText(e.target.value)} />
+                <datalist id="known-tags-bulk">
+                  {tags.map((t) => (
+                    <option key={t.id} value={t.name} />
+                  ))}
+                </datalist>
+              </label>
+            )}
+            {bulk !== 'export' && <p className="hint">Only your own characters change; ones shared with you stay as they are.</p>}
+          </div>
+        </Sheet>
+      )}
+      {importing && (
+        <ImportCardsSheet files={importing} folder={folder ?? ''} onClose={() => setImporting(null)} onDone={() => void load()} />
+      )}
+      {tool === 'tags' && <TagManagerSheet onClose={() => setTool(null)} onChanged={() => void load()} />}
+      {tool === 'duplicates' && characters && (
+        <DuplicatesSheet
+          characters={characters}
+          onOpen={(c) => {
+            setTool(null);
+            setEditing(editingFor(c));
+          }}
+          onClose={() => setTool(null)}
+        />
+      )}
+      {tool === 'search' && characters && (
+        <LibrarySearchSheet
+          start={query}
+          characters={characters}
+          onOpen={(c) => {
+            setTool(null);
+            setEditing(editingFor(c));
+          }}
+          onClose={() => setTool(null)}
+        />
+      )}
       {finding && (
         <CardSearchSheet
           onPick={(card) => {
@@ -173,6 +520,8 @@ export function Characters() {
         <CharacterEditor
           key={editing.id ?? 'new'}
           editing={editing}
+          knownTags={tags.map((t) => t.name)}
+          folders={folders}
           onCopied={(copy) => {
             void load();
             setEditing(editingFor(copy));
@@ -196,12 +545,16 @@ export function CharacterEditor({
   onClose,
   onSaved,
   onCopied,
+  knownTags = [],
+  folders = [],
 }: {
   editing: Editing;
   onClose: () => void;
   onSaved: (savedId?: string) => void;
   // After making your own copy of something shared with you (otherwise the editor closes).
   onCopied?: (copy: StoryCharacter) => void;
+  knownTags?: string[];
+  folders?: string[];
 }) {
   // Something shared with you: shown, but only the person who made it can change it.
   const locked = readOnly(editing.item);
@@ -209,16 +562,40 @@ export function CharacterEditor({
   const speechError = useSpeechError();
   const [draft, setDraft] = useState<CharacterDraft>(editing.draft);
   const [lorebooks, setLorebooks] = useState<Lorebook[]>([]);
+  const [keylessNotes, setKeylessNotes] = useState(0);
   const [keepCardBook, setKeepCardBook] = useState(true);
   const [useCardPicture, setUseCardPicture] = useState(true);
+  const [history, setHistory] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [more, setMore] = useState(() => !!(editing.draft.creator_notes || editing.draft.creator));
 
   useEffect(() => {
     api.lorebooks().then(setLorebooks, () => {});
   }, []);
+  // Notes in the linked lorebooks with no trigger words never come up (unless always on).
+  useEffect(() => {
+    let live = true;
+    void Promise.all(draft.lorebook_ids.map((id) => api.lorebook(id).catch(() => null))).then((books) => {
+      if (!live) return;
+      setKeylessNotes(books.reduce((n, b) => n + (b?.entries ?? []).filter((e) => e.enabled && !e.always_on && !e.keys.length).length, 0));
+    });
+    return () => {
+      live = false;
+    };
+  }, [draft.lorebook_ids]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const set = <K extends keyof CharacterDraft>(k: K, v: CharacterDraft[K]) => setDraft((d) => ({ ...d, [k]: v }));
+
+  // What the AI reads every reply, roughly in tokens.
+  const sent = ['description', 'appearance', 'personality', 'background', 'speech_style', 'rules', 'scenario', 'example_dialogue', 'system_prompt'] as const;
+  const total = sent.reduce((n, k) => n + tokens(draft[k] as string), 0);
+  const notes: string[] = [];
+  if (!draft.first_message.trim() && !draft.alternate_greetings.some((g) => g.trim())) notes.push('No opening message: the chat starts empty and you write first.');
+  if (tokens(draft.description) > 1500) notes.push(`The description is long (about ${tokens(draft.description)} tokens). Long descriptions leave less room for the chat itself.`);
+  if (total > 3000) notes.push(`Everything the AI reads about them comes to about ${total} tokens. Over 3,000 crowds out the chat's history on smaller models.`);
+  if (keylessNotes) notes.push(`${keylessNotes} lorebook note${keylessNotes === 1 ? ' has' : 's have'} no trigger words, so ${keylessNotes === 1 ? 'it never comes' : 'they never come'} up.`);
 
   const save = async () => {
     setSaving(true);
@@ -239,9 +616,18 @@ export function CharacterEditor({
         example_dialogue: draft.example_dialogue,
         appearance: draft.appearance ?? '',
         system_prompt: draft.system_prompt ?? '',
+        speech_style: draft.speech_style ?? '',
+        background: draft.background ?? '',
+        rules: draft.rules ?? '',
+        alternate_greetings: (draft.alternate_greetings ?? []).filter((g) => g.trim()),
+        creator: draft.creator ?? '',
+        creator_notes: draft.creator_notes ?? '',
+        folder: (draft.folder ?? '').trim(),
+        tags: draft.tags ?? [],
         voice_id: draft.voice_id || null,
         adult: draft.adult,
         lorebook_ids: lorebookIds,
+        ...(editing.id ? {} : { card_original: draft.card_original ?? null, card_source: draft.card_source ?? null }),
       };
       const saved = editing.id ? await api.updateCharacter(editing.id, body) : await api.createCharacter(body);
       // The card's picture becomes the portrait (if it can't, the character is saved anyway).
@@ -269,12 +655,27 @@ export function CharacterEditor({
     }
   };
 
-  const area = (k: keyof CharacterDraft, label: string, placeholder: string, rows = 4) => (
+  const doExport = async (format: 'png' | 'json' | 'json-v3') => {
+    if (!editing.id) return;
+    setExporting(false);
+    try {
+      await downloadCards([editing.id], format);
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+
+  const area = (k: keyof CharacterDraft, label: string, placeholder: string, rows = 4, counted = true) => (
     <label className="field">
-      <span>{label}</span>
+      <span>
+        {label}
+        {counted && tokens(draft[k] as string) > 0 && <em className="token-count">~{tokens(draft[k] as string)} tokens</em>}
+      </span>
       <textarea rows={rows} placeholder={placeholder} value={String(draft[k] ?? '')} onChange={(e) => set(k, e.target.value as never)} />
     </label>
   );
+
+  const greetings = draft.alternate_greetings ?? [];
 
   return (
     <Sheet
@@ -290,6 +691,7 @@ export function CharacterEditor({
     >
       <div className="form">
         {locked && editing.item && <Sharing<StoryCharacter> kind="characters" item={editing.item} onCopied={copied} />}
+        {editing.cardFormat && <p className="hint">Read from a {editing.cardFormat}. Nothing is saved until you tap Save.</p>}
         <fieldset className="bare" disabled={locked}>
         <label className="field">
           <span>Name</span>
@@ -309,18 +711,63 @@ export function CharacterEditor({
           <p className="hint">Save the character first, then you can make or upload a portrait.</p>
         )}
         {editing.id && !locked && <CharacterRefs characterId={editing.id} adult={draft.adult} />}
-        {area('description', 'Description', 'Background, and how they come across')}
+
+        <div className="field">
+          <span>Tags</span>
+          <TagInput value={draft.tags ?? []} onChange={(v) => set('tags', v)} known={knownTags} />
+        </div>
+        <label className="field">
+          <span>Folder</span>
+          <input value={draft.folder ?? ''} list="character-folders" maxLength={100} placeholder="No folder" onChange={(e) => set('folder', e.target.value)} />
+          <datalist id="character-folders">
+            {folders.map((f) => (
+              <option key={f} value={f} />
+            ))}
+          </datalist>
+        </label>
+
+        <h3 className="form-section">Who they are</h3>
+        {area('description', 'Description', 'Who they are and how they come across')}
         {area('appearance', 'Appearance', 'What they look like: age, build, hair, eyes, clothes, anything distinctive. Used for pictures.', 3)}
-        {area('personality', 'Personality', 'How they think, talk and behave')}
-        {area('scenario', 'Setting', 'Where and when the story starts', 3)}
-        {area('first_message', 'Opening message', 'The first thing they say or do')}
-        {area('example_dialogue', 'Example dialogue (optional)', 'A sample of how they talk', 3)}
+        {area('personality', 'Personality', 'How they think, feel and behave')}
+        {area('background', 'Background', 'Their history: where they come from, what happened to them', 3)}
+        {area('speech_style', 'Speech style', 'How they talk: accent, favourite words, short or long sentences, formal or slangy', 3)}
+
+        <h3 className="form-section">How to play them</h3>
+        {area('rules', 'Behavior rules', 'Things they always or never do, e.g. "Never lies. Always calls {{user}} by their last name."', 3)}
         {area(
           'system_prompt',
           'Instructions for the AI (optional)',
           'How the AI should play them, e.g. "Never break character. {{char}} only speaks in rhymes." Added to every chat with them.',
           3,
         )}
+
+        <h3 className="form-section">The story</h3>
+        {area('scenario', 'Setting', 'Where and when the story starts', 3)}
+        {area('first_message', 'Opening message', 'The first thing they say or do')}
+        <div className="field">
+          <span>Other opening messages {greetings.length > 0 && <em className="token-count">{greetings.length}</em>}</span>
+          {greetings.map((g, i) => (
+            <div key={i} className="greeting">
+              <textarea
+                rows={3}
+                value={g}
+                placeholder="Another way the chat could start"
+                onChange={(e) => set('alternate_greetings', greetings.map((x, n) => (n === i ? e.target.value : x)))}
+              />
+              <button type="button" className="icon-btn" aria-label={`Remove opening ${i + 2}`} onClick={() => set('alternate_greetings', greetings.filter((_, n) => n !== i))}>
+                ✕
+              </button>
+            </div>
+          ))}
+          {greetings.length < 50 && (
+            <button type="button" className="secondary" onClick={() => set('alternate_greetings', [...greetings, ''])}>
+              ＋ Add another opening
+            </button>
+          )}
+          <p className="hint">A new chat starts with the opening message; swipe it to pick one of these instead.</p>
+        </div>
+        {area('example_dialogue', 'Example dialogue (optional)', 'A sample of how they talk', 3)}
 
         {speechSupported && (
           <div className="field">
@@ -362,17 +809,72 @@ export function CharacterEditor({
           )}
         </div>
 
+        <button type="button" className="text-btn small" onClick={() => setMore((m) => !m)}>
+          {more ? 'Hide' : 'Show'} card details (creator, notes)
+        </button>
+        {more && (
+          <>
+            <label className="field">
+              <span>Creator</span>
+              <input value={draft.creator ?? ''} maxLength={200} onChange={(e) => set('creator', e.target.value)} />
+            </label>
+            {area('creator_notes', "Creator's notes (not sent to the AI)", 'Notes from whoever made the card: how to use it, credits', 3, false)}
+          </>
+        )}
+
         <AdultToggle checked={draft.adult} onChange={(v) => set('adult', v)} what="character" />
+
+        <div className={`card-check${notes.length ? ' warn' : ''}`}>
+          <strong>About {total.toLocaleString()} tokens</strong> go to the AI with every reply.
+          {notes.map((n) => (
+            <p key={n}>⚠️ {n}</p>
+          ))}
+        </div>
 
         {!locked && editing.item && <Sharing<StoryCharacter> kind="characters" item={editing.item} onCopied={copied} />}
         {error && <p className="form-error">{error}</p>}
+        </fieldset>
+        {editing.id && (
+          <div className="inline wrap">
+            <button type="button" className="secondary" onClick={() => setExporting((v) => !v)}>
+              Export card
+            </button>
+            {!locked && (
+              <button type="button" className="secondary" onClick={() => setHistory(true)}>
+                Earlier versions
+              </button>
+            )}
+          </div>
+        )}
+        {exporting && (
+          <div className="chip-row">
+            <button type="button" className="pill" onClick={() => void doExport('png')}>
+              PNG card (with picture)
+            </button>
+            <button type="button" className="pill" onClick={() => void doExport('json')}>
+              JSON (V2)
+            </button>
+            <button type="button" className="pill" onClick={() => void doExport('json-v3')}>
+              JSON (V3)
+            </button>
+          </div>
+        )}
         {editing.id && !locked && (
           <button type="button" className="danger" onClick={() => void remove()}>
             Delete character
           </button>
         )}
-        </fieldset>
       </div>
+      {history && editing.id && (
+        <VersionsSheet
+          character={{ ...(editing.item as StoryCharacter), ...draft, id: editing.id }}
+          onRestored={(c) => {
+            setHistory(false);
+            setDraft({ ...emptyDraft(), ...c });
+          }}
+          onClose={() => setHistory(false)}
+        />
+      )}
     </Sheet>
   );
 }

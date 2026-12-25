@@ -10,6 +10,10 @@ export interface PromptCharacter {
   appearance?: string;
   // The character's own instructions for the AI.
   system_prompt?: string;
+  // The structured editor's extra parts.
+  background?: string;
+  speech_style?: string;
+  rules?: string;
 }
 
 export interface ChatMsg {
@@ -69,6 +73,9 @@ function characterBlock(c: PromptCharacter, heading: string): string {
   if (c.description.trim()) parts.push(c.description.trim());
   if (c.appearance?.trim()) parts.push(`Appearance: ${c.appearance.trim()}`);
   if (c.personality.trim()) parts.push(`Personality: ${c.personality.trim()}`);
+  if (c.background?.trim()) parts.push(`Background: ${c.background.trim()}`);
+  if (c.speech_style?.trim()) parts.push(`How they talk: ${c.speech_style.trim()}`);
+  if (c.rules?.trim()) parts.push(`Rules for playing them: ${c.rules.trim()}`);
   if (c.scenario.trim()) parts.push(`Setting: ${c.scenario.trim()}`);
   return `${heading}\n${parts.join('\n\n') || '(no details yet)'}`;
 }
@@ -101,6 +108,9 @@ export function buildPrompt(opts: PromptOpts): ChatMsg[] {
     if (solo.description.trim()) parts.push(`## About ${solo.name}\n${solo.description.trim()}`);
     if (solo.appearance?.trim()) parts.push(`## Appearance\n${solo.appearance.trim()}`);
     if (solo.personality.trim()) parts.push(`## Personality\n${solo.personality.trim()}`);
+    if (solo.background?.trim()) parts.push(`## Background\n${solo.background.trim()}`);
+    if (solo.speech_style?.trim()) parts.push(`## How ${solo.name} talks\n${solo.speech_style.trim()}`);
+    if (solo.rules?.trim()) parts.push(`## Rules for playing ${solo.name}\n${solo.rules.trim()}`);
     if (solo.scenario.trim()) parts.push(`## Setting\n${solo.scenario.trim()}`);
   } else {
     // A scenario: the AI narrates and plays everyone except the player.

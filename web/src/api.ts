@@ -39,6 +39,13 @@ import type {
   SettingsUpdate,
   StoryCharacter,
   DeviceUse,
+  CardFormat,
+  CharacterVersion,
+  Duplicates,
+  ImportCheck,
+  SearchResults,
+  Tag,
+  TagMode,
 } from './types';
 
 // A request that gets no answer for this long is given up on. Without this, a connection
@@ -276,7 +283,35 @@ class Api {
   createCharacter = (d: CharacterDraft) => this.json<StoryCharacter>('POST', '/characters', d);
   updateCharacter = (id: string, d: CharacterDraft) => this.json<StoryCharacter>('PUT', `/characters/${id}`, d);
   deleteCharacter = (id: string) => this.json<void>('DELETE', `/characters/${id}`);
-  importCard = (fileBase64: string) => this.json<ImportedCard>('POST', '/characters/import', { fileBase64 });
+  importCard = (fileBase64: string, fileName?: string) => this.json<ImportedCard>('POST', '/characters/import', { fileBase64, fileName });
+  importCheck = (fileBase64: string, fileName: string) => this.json<ImportCheck>('POST', '/characters/import-check', { fileBase64, fileName });
+  importSave = (body: {
+    fileBase64: string;
+    fileName: string;
+    replaceId?: string;
+    tagMode: TagMode;
+    keepTags?: string[];
+    keepLorebook: boolean;
+    folder?: string;
+  }) => this.json<{ character: StoryCharacter; picture?: string; replaced: boolean }>('POST', '/characters/import-save', body);
+  exportLink = (ids: string[], format: CardFormat, lorebooks = false) =>
+    this.json<{ url: string }>('POST', '/characters/export-link', { ids, format, lorebooks });
+  setFavorite = (id: string, on: boolean) => this.json<{ favorite: boolean }>('PUT', `/characters/${id}/favorite`, { on });
+  bulkCharacters = (body: { ids: string[]; folder?: string; add_tags?: string[]; remove_tags?: string[]; favorite?: boolean }) =>
+    this.json<{ changed: number; skipped: number }>('POST', '/characters/bulk', body);
+  characterVersions = (id: string) => this.json<CharacterVersion[]>('GET', `/characters/${id}/versions`);
+  restoreVersion = (id: string, versionId: string) =>
+    this.json<StoryCharacter>('POST', `/characters/${id}/versions/${versionId}/restore`, {});
+  duplicates = () => this.json<Duplicates>('GET', '/characters/duplicates');
+  search = (q: string) => this.json<SearchResults>('GET', `/search?q=${encodeURIComponent(q)}`);
+  tags = () => this.json<Tag[]>('GET', '/tags');
+  updateTag = (id: string, body: { name?: string; color?: string | null }) => this.json<Tag[]>('PUT', `/tags/${id}`, body);
+  deleteTag = (id: string) => this.json<Tag[]>('DELETE', `/tags/${id}`);
+  mergeTags = (ids: string[], into: string) => this.json<Tag[]>('POST', '/tags/merge', { ids, into });
+  normalizeTags = (style: 'lower' | 'title' | 'first') => this.json<Tag[]>('POST', '/tags/normalize', { style });
+  similarTags = () => this.json<Tag[][]>('GET', '/tags/similar');
+  replaceInTags = (find: string, replace: string, dry: boolean) =>
+    this.json<{ changes: { id: string; from: string; to: string }[]; tags?: Tag[] }>('POST', '/tags/replace', { find, replace, dry });
   searchCards = (q: string, page: number, sort: CardSort) =>
     this.json<{ hits: CardHit[]; more: boolean }>('GET', `/cards/search?${new URLSearchParams({ q, page: String(page), sort })}`);
   importCardUrl = (url: string) => this.json<ImportedCard>('POST', '/cards/import-url', { url });
