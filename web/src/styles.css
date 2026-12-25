@@ -664,6 +664,11 @@ button.row:hover:not(:disabled) {
   flex-direction: column;
   gap: 12px;
 }
+/* A long sheet scrolls; nothing in it gets squeezed (a card with overflow: hidden would
+   otherwise shrink to nothing). */
+.sheet-body > * {
+  flex-shrink: 0;
+}
 @keyframes rise {
   from {
     transform: translateY(40px);
