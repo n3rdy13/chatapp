@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
-import { api, errorText } from '../api';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { isUnread } from './ChatControls';
+import { api, errorText, fileToBase64 } from '../api';
 import { go } from '../router';
 import { useApp } from '../state';
 import type { Chat, Scenario, StoryCharacter } from '../types';
@@ -53,6 +54,13 @@ export function Chats() {
   useEffect(() => {
     void load();
   }, [load, adultUnlocked]);
+  // While a reply is being written somewhere, check back now and then.
+  const writingSomewhere = !!chats?.some((c) => c.replying);
+  useEffect(() => {
+    if (!writingSomewhere) return;
+    const t = setInterval(() => void load(), 5000);
+    return () => clearInterval(t);
+  }, [writingSomewhere, load]);
 
   return (
     <>
@@ -93,7 +101,16 @@ export function Chats() {
                     </div>
                   )}
                 </div>
-                {!editing && <div className="row-meta">{timeAgo(chat.updated_at)}</div>}
+                {!editing && (
+                  <div className="row-meta chat-meta">
+                    {timeAgo(chat.updated_at)}
+                    {chat.replying ? (
+                      <span className="tab-writing" aria-label="Writing a reply">•••</span>
+                    ) : (
+                      isUnread(chat) && <span className="tab-dot" aria-label="New reply" />
+                    )}
+                  </div>
+                )}
               </a>
               {editing && (
                 <button
@@ -139,6 +156,17 @@ function CharacterPicker({ onClose, onStory }: { onClose: () => void; onStory: (
     api.users().then((us) => setPartner(us.find((u) => u.id !== me?.id)?.name ?? null), () => {});
   }, [me?.id]);
 
+  // Bringing in a chat file (SillyTavern JSONL, or Markdown/text) for a character.
+  const [importMode, setImportMode] = useState(false);
+  const importFor = useRef<string | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const onChatFile = async (file: File | undefined) => {
+    const characterId = importFor.current;
+    if (fileInput.current) fileInput.current.value = '';
+    if (!file || !characterId) return;
+    await start(async () => api.importChat(await fileToBase64(file), file.name, characterId));
+  };
+
   const start = async (make: () => Promise<Chat>) => {
     setBusy(true);
     try {
@@ -182,6 +210,13 @@ function CharacterPicker({ onClose, onStory }: { onClose: () => void; onStory: (
           account" and use the setup key.
         </p>
       )}
+      <input ref={fileInput} type="file" accept=".jsonl,.md,.txt,application/json,text/plain,text/markdown" hidden onChange={(e) => void onChatFile(e.target.files?.[0])} />
+      {tab === 'characters' && characters && characters.length > 0 && (
+        <label className="toggle">
+          <input type="checkbox" checked={importMode} onChange={(e) => setImportMode(e.target.checked)} />
+          <span>Bring in a chat file (SillyTavern JSONL, Markdown or text): tap the character it's with</span>
+        </label>
+      )}
       {tab === 'characters' && characters && characters.length === 0 && (
         <Empty title="No characters yet">
           Make one first in the <a href="#/library/characters">Library</a>.
@@ -196,7 +231,17 @@ function CharacterPicker({ onClose, onStory }: { onClose: () => void; onStory: (
         {tab === 'characters' &&
           characters?.map((c) => (
             <li key={c.id}>
-              <button type="button" className="row" onClick={() => void start(() => api.createChat(c.id, together))} disabled={busy}>
+              <button
+                type="button"
+                className="row"
+                onClick={() => {
+                  if (importMode) {
+                    importFor.current = c.id;
+                    fileInput.current?.click();
+                  } else void start(() => api.createChat(c.id, together));
+                }}
+                disabled={busy}
+              >
                 <div className="row-main">
                   <div className="row-title">
                     {c.name} {c.adult && <AdultBadge />}

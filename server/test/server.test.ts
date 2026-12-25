@@ -124,8 +124,11 @@ test('regenerate creates a sibling branch instead of overwriting', async () => {
   reply2Id = r.json().id;
   assert.notEqual(reply2Id, reply1Id);
 
-  // The model saw the same context both times (up to and including the user message).
-  assert.deepEqual(seen.at(-1)!.messages, seen.at(-2)!.messages);
+  // The model saw the same conversation both times (up to and including the user message),
+  // and was shown how the earlier version began so the new one comes out different.
+  assert.deepEqual(seen.at(-1)!.messages.slice(1), seen.at(-2)!.messages.slice(1));
+  assert.ok(seen.at(-1)!.messages[0].content.startsWith(seen.at(-2)!.messages[0].content));
+  assert.match(seen.at(-1)!.messages[0].content, /Earlier versions began like this:\n- "reply 1"/);
 
   const view = (await call('GET', `/chats/${chatId}`, tokenA)).json();
   const last = view.messages.at(-1);

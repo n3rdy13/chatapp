@@ -46,6 +46,7 @@ import type {
   SearchResults,
   Tag,
   TagMode,
+  QuickReply,
 } from './types';
 
 // A request that gets no answer for this long is given up on. Without this, a connection
@@ -420,6 +421,17 @@ class Api {
   siblings = (messageId: string) => this.json<Message[]>('GET', `/messages/${messageId}/siblings`);
   setBranch = (chatId: string, messageId: string) =>
     this.json<{ active_leaf: string }>('PUT', `/chats/${chatId}/branch`, { messageId });
+  deleteMessage = (id: string) => this.json<{ deleted: number; active_leaf: string | null }>('DELETE', `/messages/${id}`);
+  impersonate = (chatId: string, hint = '') => this.json<{ text: string }>('POST', `/chats/${chatId}/impersonate`, { hint });
+  courseCheck = (chatId: string) => this.json<{ note: string }>('POST', `/chats/${chatId}/course-check`, {});
+  setCourse = (chatId: string, body: { every?: number; note?: string }) => this.json<Chat>('PUT', `/chats/${chatId}/course`, body);
+  quickReplies = () => this.json<QuickReply[]>('GET', '/quick-replies');
+  saveQuickReplies = (list: QuickReply[]) =>
+    this.json<QuickReply[]>('PUT', '/quick-replies', list.map(({ label, text }) => ({ label, text })));
+  chatExportLink = (chatId: string, format: 'md' | 'txt' | 'jsonl') =>
+    this.json<{ url: string }>('POST', `/chats/${chatId}/export-link`, { format });
+  importChat = (fileBase64: string, fileName: string, characterId: string) =>
+    this.json<Chat & { imported: number }>('POST', '/chats/import', { fileBase64, fileName, characterId });
 
   // ---- settings ----
   settings = () => this.json<AppSettings>('GET', '/settings');

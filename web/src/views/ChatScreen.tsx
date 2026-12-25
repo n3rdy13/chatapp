@@ -3,7 +3,19 @@ import { api, ApiError, DroppedError, errorText, pictureToBase64, type LiveEvent
 import { go } from '../router';
 import { useApp } from '../state';
 import { settings, speaker, speechSupported, useSpeakingId, useSpeechError } from '../speech';
-import type { Chat, ChatDetail, Comic, Framing, Memory, Message, Picture, PictureRef, PictureShape, Video } from '../types';
+import type { Chat, ChatDetail, Comic, Framing, Memory, Message, Picture, PictureRef, PictureShape, Steer, Video } from '../types';
+import {
+  ChatTabs,
+  CourseOptions,
+  ExportChatOptions,
+  QuickRepliesSheet,
+  SteerSheet,
+  fillQuick,
+  markSeen,
+  steerIsEmpty,
+  steerSummary,
+  useQuickReplies,
+} from './ChatControls';
 import { VideoCard, VideoSheet } from '../videos';
 import { ComicCard, ComicSheet, useComicUpdates } from '../comics';
 import { Avatar, CameraPicker, PictureImg, PictureViewer, rememberedFraming } from '../pictures';
@@ -51,6 +63,12 @@ export function ChatScreen({ id }: { id: string }) {
   const [showOptions, setShowOptions] = useState(false);
   // The reply whose ⋯ menu is open.
   const [moreFor, setMoreFor] = useState<Message | null>(null);
+  // Steering: for your next reply, or for trying a reply again.
+  const [nextSteer, setNextSteer] = useState<Steer>({});
+  const [steerFor, setSteerFor] = useState<{ kind: 'next' } | { kind: 'retry'; message: Message } | null>(null);
+  const [quick] = useQuickReplies();
+  const [editQuick, setEditQuick] = useState(false);
+  const [impersonating, setImpersonating] = useState(false);
   // ---- playing together ----
   const [players, setPlayers] = useState<{ id: string; name: string }[]>([]);
   const [present, setPresent] = useState<string[]>([]); // names of who else has the chat open
@@ -117,6 +135,7 @@ export function ChatScreen({ id }: { id: string }) {
     setVideos(detail.videos ?? []);
     setComics(detail.comics ?? []);
     setPlayers(detail.players ?? []);
+    markSeen(id);
     return detail.messages;
   }, [id]);
 
@@ -146,6 +165,13 @@ export function ChatScreen({ id }: { id: string }) {
         setVideos(detail.videos ?? []);
         setComics(detail.comics ?? []);
         setPlayers(detail.players ?? []);
+        markSeen(id);
+        // A reply still being written (you left the chat while it was coming, or it was asked
+        // for elsewhere): show it as it comes. Chats played together get it over the live line.
+        if (!detail.chat.together) {
+          const now = await api.replyProgress(id).catch(() => null);
+          if (live && now?.replying) void catchUp(now.text);
+        }
       } catch (e) {
         if (!live) return;
         if (e instanceof ApiError && e.status === 404) setMissing(true);
@@ -330,12 +356,34 @@ export function ChatScreen({ id }: { id: string }) {
     setMessages((ms) => ms.map((m) => (m.id === STREAMING ? { ...m, content: text } : m)));
   };
 
-  const runStream = async (path: string, body: object) => {
+  // Follows a reply the server is writing without this screen having asked for it.
+  const catchUp = async (soFar: string) => {
+    if (sendingRef.current) return;
+    setSending(true);
+    abort.current = new AbortController();
+    const signal = abort.current.signal;
+    rawReply.current = '';
+    // Only hides any remote-device tags; they were carried out when the reply was asked for.
+    replyReader.current = new DeviceReader(false);
+    setMessages((ms) => [...ms, { id: STREAMING, parent_id: null, role: 'assistant', content: '' }]);
+    showSoFar(soFar);
+    try {
+      await followReply(id, showSoFar, signal);
+      if (!signal.aborted) await reload();
+    } catch {
+      // the next reload shows whatever was saved
+    } finally {
+      if (!signal.aborted) setSending(false);
+    }
+  };
+
+  // startText: the words already there (continuing a reply), shown before the new ones.
+  const runStream = async (path: string, body: object, startText = '') => {
     setSending(true);
     stickToBottom.current = true;
     abort.current = new AbortController();
     const signal = abort.current.signal;
-    rawReply.current = '';
+    rawReply.current = startText;
     replyReader.current = new DeviceReader(deviceOnRef.current);
     if (deviceOnRef.current) deviceQueue.newReply();
     // The phone's saved patterns, so the AI can pick one by name.
@@ -480,8 +528,52 @@ export function ChatScreen({ id }: { id: string }) {
       ];
     });
     // Editing an earlier message continues from the message before it (that makes a new branch).
-    const body = editing ? { content: text, parentId: editing.parent_id } : { content: text };
+    // Your choices for the next reply (length, tone...) go with it, then reset.
+    const steer = steerIsEmpty(nextSteer) ? undefined : nextSteer;
+    setNextSteer({});
+    const body = editing ? { content: text, parentId: editing.parent_id, steer } : { content: text, steer };
     await runStream(`/chats/${id}/messages`, body);
+  };
+
+  // Writes your next message for you (from what you've typed, if anything), to change and send.
+  const impersonate = async () => {
+    if (impersonating || sending) return;
+    setImpersonating(true);
+    setError(null);
+    try {
+      const { text } = await api.impersonate(id, input.trim());
+      setInput(text);
+      pendingCursor.current = text.length;
+      lastSelection.current = { start: text.length, end: text.length };
+    } catch (e) {
+      setError(errorText(e));
+    }
+    setImpersonating(false);
+  };
+
+  // The AI carries on its reply from where it stopped (as a new version beside the old one).
+  const continueReply = async (message: Message) => {
+    if (sending || message.role !== 'assistant') return;
+    speaker.stop();
+    setMessages((ms) => {
+      const idx = ms.findIndex((m) => m.id === message.id);
+      return [...ms.slice(0, idx), { id: STREAMING, parent_id: null, role: 'assistant', content: message.content }];
+    });
+    await runStream(`/chats/${id}/continue`, { messageId: message.id }, message.content);
+  };
+
+  // Deletes a message and everything after it.
+  const deleteMessage = async (message: Message) => {
+    if (sending) return;
+    const after = messages.length - 1 - messages.findIndex((m) => m.id === message.id);
+    const more = after > 0 ? ` and the ${after === 1 ? 'message' : `${after} messages`} after it` : '';
+    if (!confirm(`Delete this message${more}? Other versions stay. This can't be undone.`)) return;
+    try {
+      await api.deleteMessage(message.id);
+      await reload();
+    } catch (e) {
+      setError(errorText(e));
+    }
   };
 
   // "Skip my turn": the AI carries the scene on by itself. Whatever you've typed stays in the box.
@@ -532,14 +624,14 @@ export function ChatScreen({ id }: { id: string }) {
     }
   };
 
-  const regenerate = async (message: Message) => {
+  const regenerate = async (message: Message, steer?: Steer) => {
     if (sending || message.role !== 'assistant') return;
     speaker.stop();
     setMessages((ms) => {
       const idx = ms.findIndex((m) => m.id === message.id);
       return [...ms.slice(0, idx), { id: STREAMING, parent_id: null, role: 'assistant', content: '' }];
     });
-    await runStream(`/chats/${id}/regenerate`, { messageId: message.id });
+    await runStream(`/chats/${id}/regenerate`, { messageId: message.id, steer: steer && !steerIsEmpty(steer) ? steer : undefined });
   };
 
   // Gibberish: stop using the host that wrote it, then write it again.
@@ -701,6 +793,7 @@ export function ChatScreen({ id }: { id: string }) {
           </span>
         </div>
       )}
+      <ChatTabs current={id} onReady={(c) => setNote(`"${c.title}" has a new reply.`)} />
       {deviceOn && <DeviceBar />}
       {note && <div className="notice">{note}</div>}
       <ErrorBanner error={error} onClose={() => setError(null)} />
@@ -730,6 +823,7 @@ export function ChatScreen({ id }: { id: string }) {
               onSaveEdit={(text) => saveEdit(m, text)}
               onResendEdit={(text) => void send(text, m)}
               onBranch={(step) => void switchBranch(m, step)}
+              onDelete={() => void deleteMessage(m)}
               pictures={pictures.filter((p) => p.message_id === m.id)}
               painting={painting[m.id] ?? 0}
               onOpenPicture={setViewing}
@@ -786,6 +880,33 @@ export function ChatScreen({ id }: { id: string }) {
             <span>🎲 The server will roll {pendingRoll} when you send.</span>
           </div>
         )}
+        {!steerIsEmpty(nextSteer) && (
+          <div className="composer-note">
+            <span>Next reply: {steerSummary(nextSteer)}</span>
+            <button type="button" className="text-btn small" onClick={() => setNextSteer({})} aria-label="Clear the choices for the next reply">
+              ✕
+            </button>
+          </div>
+        )}
+        {quick.length > 0 && (
+          <div className="quick-bar" role="toolbar" aria-label="Quick replies">
+            {quick.map((q) => (
+              <button
+                key={q.id ?? q.label}
+                type="button"
+                className="pill"
+                disabled={sending || !!remote}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => void send(fillQuick(q.text, face?.name ?? cast[0]?.name ?? 'the narrator', me?.name ?? 'you'))}
+              >
+                {q.label}
+              </button>
+            ))}
+            <button type="button" className="pill" aria-label="Change quick replies" onClick={() => setEditQuick(true)}>
+              ✎
+            </button>
+          </div>
+        )}
         <div className="format-bar" role="toolbar" aria-label="Formatting">
           <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => wrap('*', '*')} title="Action: wraps in *asterisks*">
             <em>*Action*</em>
@@ -804,6 +925,29 @@ export function ChatScreen({ id }: { id: string }) {
           <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => setShowDice(true)} title="Roll dice">
             🎲 Dice
           </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => void impersonate()}
+            disabled={sending || impersonating || !!remote}
+            title="Write my next message for me (from what I've typed, if anything)"
+          >
+            {impersonating ? '🪄 Writing…' : '🪄 Write mine'}
+          </button>
+          <button
+            type="button"
+            className={steerIsEmpty(nextSteer) ? '' : 'on'}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setSteerFor({ kind: 'next' })}
+            title="Length, pace, tone and how the next reply starts"
+          >
+            🎚 Reply
+          </button>
+          {!quick.length && (
+            <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => setEditQuick(true)} title="Saved messages you send in one tap">
+              ⚡ Quick
+            </button>
+          )}
           <button
             type="button"
             onMouseDown={(e) => e.preventDefault()}
@@ -869,9 +1013,25 @@ export function ChatScreen({ id }: { id: string }) {
           }}
           onTogether={(on) => void toggleTogether(on)}
           onDelete={() => void deleteChat()}
+          onChat={setChat}
           onClose={() => setShowOptions(false)}
         />
       )}
+      {steerFor && (
+        <SteerSheet
+          title={steerFor.kind === 'next' ? 'Your next reply' : 'Try again with changes'}
+          start={steerFor.kind === 'next' ? nextSteer : {}}
+          goLabel={steerFor.kind === 'next' ? 'Done' : 'Write it'}
+          onGo={(s) => {
+            const target = steerFor;
+            setSteerFor(null);
+            if (target.kind === 'next') setNextSteer(s);
+            else void regenerate(target.message, s);
+          }}
+          onClose={() => setSteerFor(null)}
+        />
+      )}
+      {editQuick && <QuickRepliesSheet onClose={() => setEditQuick(false)} />}
       {showMemory && chat && (
         <MemorySheet chat={chat} onChatChange={setChat} onClose={() => setShowMemory(false)} />
       )}
@@ -924,6 +1084,9 @@ export function ChatScreen({ id }: { id: string }) {
           onEdit={() => setEditingId(moreFor.id)}
           onNonsense={() => void nonsense(moreFor)}
           onComic={() => setComicFor(moreFor.id)}
+          onSteer={() => setSteerFor({ kind: 'retry', message: moreFor })}
+          onContinue={() => void continueReply(moreFor)}
+          onDelete={() => void deleteMessage(moreFor)}
         />
       )}
       {comicFor && (
@@ -954,6 +1117,7 @@ function MessageBubble({
   onSaveEdit,
   onResendEdit,
   onBranch,
+  onDelete,
   pictures,
   painting,
   onOpenPicture,
@@ -978,6 +1142,7 @@ function MessageBubble({
   onSaveEdit: (text: string) => Promise<void>;
   onResendEdit: (text: string) => void;
   onBranch: (step: number) => void;
+  onDelete: () => void;
   pictures: Picture[];
   painting: number;
   onOpenPicture: (p: Picture) => void;
@@ -1070,7 +1235,10 @@ function MessageBubble({
             </span>
           )}
           {isUser ? (
-            <IconButton icon="edit" label="Edit message" onClick={onEdit} disabled={busy} size={18} />
+            <>
+              <IconButton icon="edit" label="Edit message" onClick={onEdit} disabled={busy} size={18} />
+              <IconButton icon="trash" label="Delete this message and what follows" onClick={onDelete} disabled={busy} size={18} />
+            </>
           ) : (
             <>
               {message.parent_id && (
@@ -1096,6 +1264,9 @@ function ReplyActionsSheet({
   onEdit,
   onNonsense,
   onComic,
+  onSteer,
+  onContinue,
+  onDelete,
 }: {
   message: Message;
   busy: boolean;
@@ -1105,6 +1276,9 @@ function ReplyActionsSheet({
   onEdit: () => void;
   onNonsense: () => void;
   onComic: () => void;
+  onSteer: () => void;
+  onContinue: () => void;
+  onDelete: () => void;
 }) {
   const [copied, setCopied] = useState(false);
   const run = (fn: () => void) => () => {
@@ -1131,6 +1305,19 @@ function ReplyActionsSheet({
         </button>
         <button type="button" className="card-row link" onClick={run(onComic)}>
           <Icon name="comic" size={20} /> Make a comic of the story so far
+        </button>
+      </div>
+      <div className="card action-list">
+        <button type="button" className="card-row link" onClick={run(onContinue)} disabled={busy}>
+          <Icon name="right" size={20} /> Continue this reply
+        </button>
+        {message.parent_id && (
+          <button type="button" className="card-row link" onClick={run(onSteer)} disabled={busy}>
+            <Icon name="retry" size={20} /> Try again with changes (length, tone…)
+          </button>
+        )}
+        <button type="button" className="card-row link danger-text" onClick={run(onDelete)} disabled={busy}>
+          <Icon name="trash" size={20} /> Delete this reply
         </button>
       </div>
       <div className="card action-list">
@@ -1161,6 +1348,7 @@ function ChatOptionsSheet({
   onMemory,
   onTogether,
   onDelete,
+  onChat,
   onClose,
 }: {
   chat: Chat;
@@ -1169,6 +1357,7 @@ function ChatOptionsSheet({
   onMemory: () => void;
   onTogether: (on: boolean) => void;
   onDelete: () => void;
+  onChat: (c: Chat) => void;
   onClose: () => void;
 }) {
   const [other, setOther] = useState<string | null>(partner);
@@ -1217,6 +1406,9 @@ function ChatOptionsSheet({
       )}
 
       <RemoteOptions chat={chat} />
+
+      <CourseOptions chat={chat} onChat={onChat} />
+      <ExportChatOptions chat={chat} />
 
       {isOwner && (
         <>

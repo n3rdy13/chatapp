@@ -8,6 +8,8 @@ export interface CompleteOpts {
   apiKey?: string;
   signal?: AbortSignal;
   tuning?: ModelTuning;
+  // The most the reply may be, in tokens (unset: the model's own limit).
+  maxTokens?: number;
   // Told which company ("host") actually ran the model, when OpenRouter says.
   onMeta?: (meta: { provider?: string; generationId?: string }) => void;
 }
@@ -39,6 +41,7 @@ export function openRouterBody(opts: CompleteOpts, routing = true): Record<strin
     stream: true,
     ...(t.temperature !== undefined ? { temperature: t.temperature } : {}),
     ...(t.minP ? { min_p: t.minP } : {}),
+    ...(opts.maxTokens ? { max_tokens: opts.maxTokens } : {}),
     ...(Object.keys(provider).length ? { provider } : {}),
   };
 }
@@ -158,6 +161,7 @@ export async function* completeWithFallback(
     firstTokenMs?: number;
     // Settings for every model, plus the hosts blocked for each model.
     tuning?: Omit<ModelTuning, 'ignore'> & { blocked?: Record<string, string[]> };
+    maxTokens?: number;
   },
   result: FallbackResult,
 ): AsyncGenerator<string> {
@@ -174,6 +178,7 @@ export async function* completeWithFallback(
       apiKey: opts.apiKey,
       signal: ac.signal,
       tuning: opts.tuning ? { ...shared, ignore: blocked?.[model] } : undefined,
+      maxTokens: opts.maxTokens,
       onMeta: (m) => {
         if (m.provider) meta.provider = m.provider;
         if (m.generationId) meta.generationId = m.generationId;
