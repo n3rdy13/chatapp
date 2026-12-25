@@ -14,7 +14,7 @@ const sectionNames: Record<LibrarySection, string> = {
 
 export interface AddAction {
   label: string;
-  icon: 'edit' | 'upload' | 'search';
+  icon: 'edit' | 'upload' | 'search' | 'copy';
   onClick: () => void;
 }
 

@@ -60,11 +60,20 @@ export function PictureImg({ id, alt, className, onClick }: { id: string; alt: s
   );
 }
 
-// A round portrait, or the first letter of the name.
-export function Avatar({ id, name, size = 40 }: { id?: string | null; name: string; size?: number }) {
+// A soft two-colour cover from a name, for a character without a picture.
+export function coverFor(name: string) {
+  let h = 0;
+  for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  const hue = h % 360;
+  return `linear-gradient(135deg, hsl(${hue} 60% 58%), hsl(${(hue + 50) % 360} 65% 38%))`;
+}
+
+// A round portrait, or the first letter of the name (on a coloured cover with `cover`).
+export function Avatar({ id, name, size = 40, cover }: { id?: string | null; name: string; size?: number; cover?: boolean }) {
   const { url } = usePictureUrl(id ?? null);
+  const bg = cover && !url ? { background: coverFor(name), color: '#fff' } : {};
   return (
-    <span className="avatar" style={{ width: size, height: size, fontSize: size * 0.42 }} aria-hidden="true">
+    <span className="avatar" style={{ width: size, height: size, fontSize: size * 0.42, ...bg }} aria-hidden="true">
       {url ? <img src={url} alt="" /> : name.trim().charAt(0).toUpperCase() || '?'}
     </span>
   );

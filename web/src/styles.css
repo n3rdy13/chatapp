@@ -664,6 +664,11 @@ button.row:hover:not(:disabled) {
   flex-direction: column;
   gap: 12px;
 }
+/* A long sheet scrolls; nothing in it gets squeezed (a card with overflow: hidden would
+   otherwise shrink to nothing). */
+.sheet-body > * {
+  flex-shrink: 0;
+}
 @keyframes rise {
   from {
     transform: translateY(40px);
@@ -2300,4 +2305,208 @@ fieldset.bare:disabled select {
 }
 .comic-line-edit input.who {
   flex: 0 0 30%;
+}
+
+/* ---------- character library: search, filters, tags, bulk, import ---------- */
+.library-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.library-tools .inline {
+  align-items: center;
+}
+.grow-row {
+  flex: 1;
+  min-width: 0;
+}
+.filters {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.filters select {
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink);
+}
+.pill.faded {
+  opacity: 0.55;
+}
+.inline.wrap {
+  flex-wrap: wrap;
+  align-items: center;
+}
+.bulk-bar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+}
+.row-check {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+}
+.row-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+  align-items: center;
+}
+.folder-label {
+  font-size: 12px;
+  color: var(--muted);
+  margin-right: 2px;
+}
+.tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+button.tag-chip {
+  font-size: 13px;
+  padding: 4px 10px;
+}
+.tag-chip.on {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+.tag-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.tag-x {
+  cursor: pointer;
+  margin-left: 2px;
+  opacity: 0.7;
+}
+.tag-input {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.tag-input input {
+  flex: 1;
+  min-width: 120px;
+  border: 0;
+  background: none;
+  outline: none;
+  padding: 4px 0;
+  color: var(--ink);
+  font: inherit;
+}
+.icon-btn.star {
+  font-size: 22px;
+  color: var(--muted);
+}
+.icon-btn.star.on {
+  color: #e0a800;
+}
+.form-section {
+  margin: 10px 0 0;
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.token-count {
+  font-style: normal;
+  font-weight: 400;
+  color: var(--muted);
+  font-size: 12px;
+  margin-left: 8px;
+}
+.greeting {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+}
+.greeting textarea {
+  flex: 1;
+}
+.card-check {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  font-size: 14px;
+}
+.card-check.warn {
+  background: color-mix(in srgb, #e0a800 14%, var(--surface));
+}
+.card-check p {
+  margin: 6px 0 0;
+}
+.swatch {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+}
+.swatch.on {
+  border-color: var(--ink);
+}
+.tag-row .grow input {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+}
+.tag-row .row-main.as-button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.import-list select {
+  max-width: 130px;
+}
+.dupe-group {
+  margin-bottom: 10px;
+  padding-left: 10px;
+  border-left: 3px solid var(--accent-soft);
+}
+.stack-row {
+  flex-direction: column;
+  align-items: stretch;
+}
+.version-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.version-detail .hint {
+  word-break: break-word;
 }

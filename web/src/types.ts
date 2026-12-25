@@ -35,6 +35,27 @@ export interface StoryCharacter extends Owned {
   appearance: string;
   system_prompt: string;
   portrait_id?: string | null;
+  // The structured editor's extra parts.
+  speech_style: string;
+  background: string;
+  rules: string;
+  alternate_greetings: string[];
+  creator: string;
+  creator_notes: string;
+  folder: string;
+  tags: string[];
+  // Imported cards: the card as it came (JSON text), kept so an export gives back everything.
+  card_original?: string | null;
+  card_source?: string | null;
+}
+
+// What the server sends back on top of a character's own fields.
+export interface CharacterExtras {
+  favorite?: boolean;
+  has_original?: boolean;
+  tag_colors?: Record<string, string>;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export type CharacterDraft = Omit<StoryCharacter, 'id' | 'portrait_id' | keyof Owned>;
@@ -51,12 +72,28 @@ export const emptyDraft = (): CharacterDraft => ({
   lorebook_ids: [],
   appearance: '',
   system_prompt: '',
+  speech_style: '',
+  background: '',
+  rules: '',
+  alternate_greetings: [],
+  creator: '',
+  creator_notes: '',
+  folder: '',
+  tags: [],
 });
 
 export type ImportedCard = Pick<
   StoryCharacter,
   'name' | 'description' | 'personality' | 'scenario' | 'first_message' | 'example_dialogue' | 'system_prompt'
-> & {
+> &
+  Partial<
+    Pick<
+      StoryCharacter,
+      'appearance' | 'speech_style' | 'background' | 'rules' | 'alternate_greetings' | 'creator' | 'creator_notes' | 'tags' | 'card_original'
+    >
+  > & {
+  // Which kind of file it was, e.g. "Tavern card V2 (PNG)".
+  format?: string;
   lorebook?: LorebookDraft;
   // From an online card: its picture (base64), whether it's for adults, and where it came from.
   picture?: string;
@@ -471,3 +508,51 @@ export interface Comic {
 
 // How often the AI uses the remote. Nonstop keeps it running the whole time the chat is open.
 export type DeviceUse = 'sometimes' | 'often' | 'always' | 'nonstop';
+
+// ---- the character library ----
+
+export interface Tag {
+  id: string;
+  name: string;
+  color: string | null;
+  // How many of your characters (that you can see right now) have it.
+  count: number;
+}
+
+// One file looked at for a bulk import, before anything is saved.
+export interface ImportCheck {
+  status: 'new' | 'match' | 'duplicate' | 'error';
+  error?: string;
+  name?: string;
+  format?: string;
+  tags?: string[];
+  adult?: boolean;
+  description?: string;
+  greetings?: number;
+  lorebook_entries?: number;
+  has_picture?: boolean;
+  fingerprint?: string;
+  // One of your characters with the same name (same: it's the same card).
+  match?: { id: string; name: string; same: boolean } | null;
+}
+
+export type TagMode = 'all' | 'existing' | 'none' | 'custom';
+export type CardFormat = 'png' | 'json' | 'json-v3';
+
+export interface SearchResults {
+  characters: { id: string; name: string; description: string; portrait_id: string | null; adult: boolean }[];
+  chats: { id: string; title: string; mode: 'chat' | 'story'; updated_at: string }[];
+  messages: { id: string; chat_id: string; chat_title: string; chat_mode: 'chat' | 'story'; role: string; created_at: string; snippet: string }[];
+}
+
+export interface CharacterVersion {
+  id: string;
+  created_at: string;
+  adult: boolean;
+  character: Partial<StoryCharacter>;
+}
+
+export interface Duplicates {
+  characters: { id: string; name: string; portrait_id: string | null; mine: boolean }[][];
+  lorebooks: { id: string; name: string; mine: boolean }[][];
+}

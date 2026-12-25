@@ -78,6 +78,9 @@ function characterBlock(c: PromptCharacter): string {
   if (c.appearance?.trim()) parts.push(`Appearance: ${c.appearance.trim()}`);
   if (c.personality.trim()) parts.push(`Personality: ${c.personality.trim()}`);
   if (c.scenario.trim()) parts.push(`Background: ${c.scenario.trim()}`);
+  if (c.background?.trim()) parts.push(`History: ${c.background.trim()}`);
+  if (c.speech_style?.trim()) parts.push(`How they talk: ${c.speech_style.trim()}`);
+  if (c.rules?.trim()) parts.push(`Keep in mind: ${c.rules.trim()}`);
   if (c.example_dialogue.trim()) parts.push(`How they talk (example):\n${c.example_dialogue.trim()}`);
   return `### ${c.name}\n${parts.join('\n\n') || '(no details yet)'}`;
 }

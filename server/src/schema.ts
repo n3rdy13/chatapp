@@ -290,4 +290,47 @@ ALTER TABLE chats ADD COLUMN IF NOT EXISTS device_enabled BOOLEAN NOT NULL DEFAU
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS device TEXT;
 -- How often the AI should use the remote: 'sometimes' | 'often' | 'always' | 'nonstop'.
 ALTER TABLE chats ADD COLUMN IF NOT EXISTS device_use TEXT NOT NULL DEFAULT 'often';
+
+-- ---- Character library: richer cards, folders, tags, favourites, version history ----
+-- alternate_greetings is a JSON array of other opening messages (each becomes a branch of the
+-- first message). card_original keeps the card a character was imported from, as JSON text
+-- ({ format, card }), so an export can give back fields this app doesn't use.
+ALTER TABLE characters ADD COLUMN IF NOT EXISTS alternate_greetings TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE characters ADD COLUMN IF NOT EXISTS speech_style TEXT NOT NULL DEFAULT '';
+ALTER TABLE characters ADD COLUMN IF NOT EXISTS background TEXT NOT NULL DEFAULT '';
+ALTER TABLE characters ADD COLUMN IF NOT EXISTS rules TEXT NOT NULL DEFAULT '';
+ALTER TABLE characters ADD COLUMN IF NOT EXISTS creator TEXT NOT NULL DEFAULT '';
+ALTER TABLE characters ADD COLUMN IF NOT EXISTS creator_notes TEXT NOT NULL DEFAULT '';
+ALTER TABLE characters ADD COLUMN IF NOT EXISTS folder TEXT NOT NULL DEFAULT '';
+ALTER TABLE characters ADD COLUMN IF NOT EXISTS card_original TEXT;
+ALTER TABLE characters ADD COLUMN IF NOT EXISTS card_source TEXT;
+-- Tags belong to the person who made them, and a character carries its maker's tags.
+CREATE TABLE IF NOT EXISTS tags (
+  id          TEXT PRIMARY KEY,
+  created_by  TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name        TEXT NOT NULL,
+  color       TEXT,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS tags_owner_name_idx ON tags(created_by, lower(name));
+CREATE TABLE IF NOT EXISTS character_tags (
+  character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+  tag_id       TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+  PRIMARY KEY (character_id, tag_id)
+);
+-- Favourites are each person's own.
+CREATE TABLE IF NOT EXISTS character_favorites (
+  user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+  PRIMARY KEY (user_id, character_id)
+);
+-- How a character was before each save (snapshot is the row as JSON text).
+CREATE TABLE IF NOT EXISTS character_versions (
+  id           TEXT PRIMARY KEY,
+  character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+  snapshot     TEXT NOT NULL,
+  adult        BOOLEAN NOT NULL DEFAULT false,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS character_versions_char_idx ON character_versions(character_id);
 `;

@@ -23,7 +23,7 @@ ios/      "Stories" iPhone app: the web app in a WKWebView plus the Pulse Remote
 ```
 # server
 cd server && npm install
-npm test            # 15 tests, in-memory PGlite
+npm test            # node:test, in-memory PGlite
 npm run typecheck
 SETUP_KEY=secret OPENROUTER_API_KEY=... ADULT_MODEL=... npm start   # port 8787, data in ./data
 
@@ -54,6 +54,12 @@ The first session had no Swift toolchain; it verified the iOS code only through 
 - `server/src/db.ts`: uses real Postgres when `DATABASE_URL` is set, otherwise PGlite (Postgres in WASM). Same SQL runs on both. The schema runs statement by statement at startup; new columns use `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`.
 - **The server rolls dice and tracks stats in code; the AI only narrates outcomes.** Keep it that way in the rules engine.
 - iOS: `AppState` (login, adult lock), `APIClient` (async/await, SSE streaming through `URLSession.bytes`), `Speaker` (speech), views under `ios/StoryApp/Views`. Screens with async helpers are marked `@MainActor`.
+
+## Character library (Dec 25)
+- Card import (`server/src/cards.ts`): Tavern V1/V2/V3 JSON and PNG (tEXt, zTXt and iTXt chunks), Pygmalion/TavernAI JSON, text-generation-webui YAML (`yaml.ts`, a small reader for flat files), Agnai JSON, Backyard AI `.byaf` and RisuAI `.charx` archives (`zip.ts`). `characters.card_original` keeps the imported card (`{ format, card }`) so exports give back fields the app doesn't use.
+- Export (`cardExport.ts`): JSON V2 with V1 mirror fields, JSON V3, PNG with both `chara` and `ccv3`. The app's own fields (appearance, background, speech_style, rules) go in `data.extensions.stories` and are also written into the description for other apps. Non-PNG portraits get a plain gradient PNG (no image library on the server). The phone downloads through `POST /characters/export-link` (short-lived link, the iPhone app turns downloads into the share sheet).
+- `characterLibrary.ts`: tags (each person's own; `tags`, `character_tags`), favourites (per person), folders (`characters.folder`), `/search` over characters and chat messages, version history (`character_versions`, before each change, last 30), bulk import preview (`/characters/import-check` then `/characters/import-save`), duplicates. Matching art is found in the web app (difference hash on a canvas), since the server can't decode pictures.
+- `alternate_greetings` become sibling branches of the first message when a chat starts.
 
 ## Remote device (Pulse Remote)
 - The device listens for Bluetooth advertisements (see ios/Stories/DeviceProtocol.swift). Only a native app in the foreground can send them; browsers can't advertise at all. That's why the iPhone app exists.

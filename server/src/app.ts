@@ -10,6 +10,8 @@ import { newId } from './db.js';
 import { cookieToken, createUser, endSession, login, loginCookie, requireAuth, userFromToken, verifyPassword } from './auth.js';
 import { requestScope } from './scope.js';
 import { parseCard } from './cards.js';
+import { isPng } from './png.js';
+import { registerCharacterLibrary } from './characterLibrary.js';
 import { addMessage, editMessage, newestLeafUnder, pathTo, siblings } from './tree.js';
 import { buildPrompt, fillNames, isSkip } from './prompt.js';
 import { DEFAULT_MODEL, completeWithFallback, lookUpProvider, type Completer, type FallbackResult } from './llm.js';
@@ -48,6 +50,20 @@ const characterBody = z.object({
   adult: z.boolean().default(false),
   // Lorebooks that come along whenever this character is in a chat.
   lorebook_ids: z.array(z.string()).max(20).optional(),
+  // The structured editor's extra parts. Speech style, background and behavior rules go to
+  // the AI; creator notes are for you (from the card's author) and don't.
+  speech_style: z.string().max(10_000).default(''),
+  background: z.string().max(20_000).default(''),
+  rules: z.string().max(10_000).default(''),
+  alternate_greetings: z.array(z.string().max(20_000)).max(50).default([]),
+  creator: z.string().max(200).default(''),
+  creator_notes: z.string().max(20_000).default(''),
+  folder: z.string().max(100).default(''),
+  // Leaving tags out keeps the ones it has.
+  tags: z.array(z.string().max(60)).max(50).optional(),
+  // An imported card as it came ({ format, card } as JSON text), kept for export. New characters only.
+  card_original: z.string().max(2 * 1024 * 1024).nullable().optional(),
+  card_source: z.string().max(2000).nullable().optional(),
 });
 
 export function buildApp(opts: {
@@ -128,6 +144,13 @@ export function buildApp(opts: {
     },
   });
   const push = registerPush(app, db, auth, { sender: opts.pushSender });
+  const charLib = registerCharacterLibrary(app, db, auth, {
+    visible: (table, id, req) => library.visible(table, id, req),
+    owned: (table, id, req, reply) => library.owned(table, id, req, reply),
+    saveLorebook: (req, book, adult) => library.saveImported(req, book, adult),
+    pictureFile: (req, id) => pictures.pictureFile(req, id),
+    present: (rows, req) => withLorebooks(rows, req),
+  });
   const comics = registerComics(app, db, auth, {
     pictures,
     chatFor,
@@ -175,7 +198,7 @@ export function buildApp(opts: {
        FROM character_lorebooks cl JOIN lorebooks l ON l.id = cl.lorebook_id WHERE cl.character_id = ANY($1)`,
       [rows.map((r) => r.id)],
     );
-    return (await withOwner(db, rows, req)).map((r) => ({
+    return (await charLib.decorate(await withOwner(db, rows, req), req)).map((r) => ({
       ...r,
       lorebook_ids: links.filter((l) => l.character_id === r.id && canSeeItem(l, req)).map((l) => l.lorebook_id),
     }));
@@ -525,13 +548,18 @@ export function buildApp(opts: {
     const c = body.data;
     if (c.adult && !isUnlocked(req)) return reply.code(403).send({ error: 'turn on Adult mode in Settings first' });
     const rows = await db.query(
-      `INSERT INTO characters (id, created_by, name, description, personality, scenario, first_message, example_dialogue, voice_id, adult, appearance, system_prompt)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
-      [newId(), req.user!.id, c.name, c.description, c.personality, c.scenario, c.first_message, c.example_dialogue, c.voice_id ?? null, c.adult, c.appearance, c.system_prompt],
+      `INSERT INTO characters (id, created_by, name, description, personality, scenario, first_message, example_dialogue, voice_id, adult, appearance, system_prompt,
+         speech_style, background, rules, alternate_greetings, creator, creator_notes, folder, card_original, card_source)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21) RETURNING *`,
+      [
+        newId(), req.user!.id, c.name, c.description, c.personality, c.scenario, c.first_message, c.example_dialogue, c.voice_id ?? null, c.adult, c.appearance, c.system_prompt,
+        c.speech_style, c.background, c.rules, JSON.stringify(c.alternate_greetings), c.creator, c.creator_notes, c.folder.trim(), c.card_original ?? null, c.card_source ?? null,
+      ],
     );
     if (!(await setCharacterLorebooks(req, (rows[0] as any).id, c.lorebook_ids))) {
       return reply.code(400).send({ error: 'a chosen lorebook was not found' });
     }
+    if (c.tags) await charLib.setTags((rows[0] as any).id, req.user!.id, c.tags);
     return reply.code(201).send((await withLorebooks(rows as any[], req))[0]);
   });
 
@@ -546,16 +574,26 @@ export function buildApp(opts: {
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
     const c = body.data;
     if (c.adult && !isUnlocked(req)) return reply.code(404).send({ error: 'not found' });
-    if (!(await library.owned('characters', (req.params as any).id, req, reply))) return reply;
+    const before = await library.owned('characters', (req.params as any).id, req, reply);
+    if (!before) return reply;
+    // How it was is kept in its version history.
+    let lorebooksOk = true;
+    const rows = await charLib.withHistory(before.id, async () => {
     const rows = await db.query(
       `UPDATE characters SET name=$2, description=$3, personality=$4, scenario=$5,
-         first_message=$6, example_dialogue=$7, voice_id=$8, adult=$9, appearance=$10, system_prompt=$11, updated_at=now()
+         first_message=$6, example_dialogue=$7, voice_id=$8, adult=$9, appearance=$10, system_prompt=$11,
+         speech_style=$12, background=$13, rules=$14, alternate_greetings=$15, creator=$16, creator_notes=$17, folder=$18, updated_at=now()
        WHERE id=$1 RETURNING *`,
-      [(req.params as any).id, c.name, c.description, c.personality, c.scenario, c.first_message, c.example_dialogue, c.voice_id ?? null, c.adult, c.appearance, c.system_prompt],
+      [
+        (req.params as any).id, c.name, c.description, c.personality, c.scenario, c.first_message, c.example_dialogue, c.voice_id ?? null, c.adult, c.appearance, c.system_prompt,
+        c.speech_style, c.background, c.rules, JSON.stringify(c.alternate_greetings), c.creator, c.creator_notes, c.folder.trim(),
+      ],
     );
-    if (!(await setCharacterLorebooks(req, (req.params as any).id, c.lorebook_ids))) {
-      return reply.code(400).send({ error: 'a chosen lorebook was not found' });
-    }
+    lorebooksOk = await setCharacterLorebooks(req, (req.params as any).id, c.lorebook_ids);
+    if (c.tags) await charLib.setTags(before.id, before.created_by, c.tags);
+    return rows;
+    });
+    if (!lorebooksOk) return reply.code(400).send({ error: 'a chosen lorebook was not found' });
     await spreadAdult(db);
     await shareLinked(db, 'characters', (req.params as any).id);
     return (await withLorebooks(rows as any[], req))[0];
@@ -576,11 +614,17 @@ export function buildApp(opts: {
     if (!c) return reply.code(404).send({ error: 'not found' });
     const copyId = newId();
     await db.query(
-      `INSERT INTO characters (id, created_by, name, description, personality, scenario, first_message, example_dialogue, voice_id, adult, appearance, system_prompt)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
-      [copyId, req.user!.id, `${c.name} (copy)`.slice(0, 200), c.description, c.personality, c.scenario, c.first_message, c.example_dialogue, c.voice_id, c.adult, c.appearance, c.system_prompt],
+      `INSERT INTO characters (id, created_by, name, description, personality, scenario, first_message, example_dialogue, voice_id, adult, appearance, system_prompt,
+         speech_style, background, rules, alternate_greetings, creator, creator_notes, folder, card_original, card_source)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)`,
+      [
+        copyId, req.user!.id, `${c.name} (copy)`.slice(0, 200), c.description, c.personality, c.scenario, c.first_message, c.example_dialogue, c.voice_id, c.adult, c.appearance, c.system_prompt,
+        c.speech_style, c.background, c.rules, c.alternate_greetings, c.creator, c.creator_notes, c.created_by === req.user!.id ? c.folder : '', c.card_original, c.card_source,
+      ],
     );
-    const books = (await withLorebooks([c], req))[0].lorebook_ids;
+    const decorated = (await withLorebooks([c], req))[0];
+    await charLib.setTags(copyId, req.user!.id, decorated.tags);
+    const books = decorated.lorebook_ids;
     for (const b of books) await db.query('INSERT INTO character_lorebooks (character_id, lorebook_id) VALUES ($1,$2)', [copyId, b]);
     await pictures.copyCharacterPictures(req, c.id, copyId);
     const row = (await db.query<any>('SELECT * FROM characters WHERE id = $1', [copyId]))[0];
@@ -590,10 +634,18 @@ export function buildApp(opts: {
   // Body: { fileBase64 } holding a PNG card or a JSON card. Returns the fields so the
   // app can show them for editing; nothing is saved until the user confirms with POST /characters.
   app.post('/characters/import', { preHandler: auth }, async (req, reply) => {
-    const body = z.object({ fileBase64: z.string().min(1) }).safeParse(req.body);
+    const body = z.object({ fileBase64: z.string().min(1), fileName: z.string().max(300).optional() }).safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
     try {
-      return parseCard(Buffer.from(body.data.fileBase64, 'base64'));
+      const data = Buffer.from(body.data.fileBase64, 'base64');
+      const { original, picture, ...card } = parseCard(data, body.data.fileName);
+      const kept = original ? JSON.stringify(original) : null;
+      return {
+        ...card,
+        // The app already has a PNG card's picture; an archive's comes back.
+        ...(picture && !isPng(data) ? { picture } : {}),
+        card_original: kept && kept.length <= 2 * 1024 * 1024 ? kept : null,
+      };
     } catch (e: any) {
       return reply.code(422).send({ error: `could not read card: ${e.message}` });
     }
@@ -684,14 +736,13 @@ export function buildApp(opts: {
         'INSERT INTO chats (id, created_by, character_id, scenario_id, title, model, adult, together) VALUES ($1,$2,NULL,$3,$4,$5,$6,$7)',
         [chatId, req.user!.id, sc.id, body.data.title ?? sc.name, body.data.model ?? null, sc.adult, body.data.together],
       );
-      // The scenario's opening scene, or the only character's first message.
-      let opening = sc.opening.trim();
-      if (!opening && view.character_ids.length === 1) {
-        opening = ((await db.query<any>('SELECT first_message FROM characters WHERE id = $1', [view.character_ids[0]]))[0]?.first_message ?? '').trim();
-      }
+      // The scenario's opening scene, or the only character's first message (and its other greetings).
+      const opening = sc.opening.trim();
+      const only = view.character_ids.length === 1 ? (await db.query<any>('SELECT * FROM characters WHERE id = $1', [view.character_ids[0]]))[0] : null;
       if (opening) {
-        const names = view.character_ids.length === 1 ? (await db.query<any>('SELECT name FROM characters WHERE id = $1', [view.character_ids[0]]))[0]?.name : '';
-        await addMessage(db, { chatId, parentId: null, role: 'assistant', content: fillNames(opening, names || 'the narrator', req.user!.name) });
+        await addMessage(db, { chatId, parentId: null, role: 'assistant', content: fillNames(opening, only?.name || 'the narrator', req.user!.name) });
+      } else if (only) {
+        await addGreetings(chatId, only, req.user!.name);
       }
       return reply.code(201).send((await db.query('SELECT * FROM chats WHERE id = $1', [chatId]))[0]);
     }
@@ -704,11 +755,26 @@ export function buildApp(opts: {
       'INSERT INTO chats (id, created_by, character_id, title, model, adult, together) VALUES ($1,$2,$3,$4,$5,$6,$7)',
       [chatId, req.user!.id, ch.id, body.data.title ?? `Chat with ${ch.name}`, body.data.model ?? null, ch.adult, body.data.together],
     );
-    if (ch.first_message.trim()) {
-      await addMessage(db, { chatId, parentId: null, role: 'assistant', content: fillNames(ch.first_message, ch.name, req.user!.name) });
-    }
+    await addGreetings(chatId, ch, req.user!.name);
     return reply.code(201).send((await db.query('SELECT * FROM chats WHERE id = $1', [chatId]))[0]);
   });
+
+  // A character's opening message, with its other greetings as alternatives you can swipe
+  // through (siblings of the first message). The chat starts on the first one.
+  async function addGreetings(chatId: string, ch: any, userName: string) {
+    let others: string[] = [];
+    try {
+      const list = JSON.parse(ch.alternate_greetings ?? '[]');
+      if (Array.isArray(list)) others = list.filter((g) => typeof g === 'string' && g.trim());
+    } catch {
+      // no other greetings
+    }
+    const all = [ch.first_message ?? '', ...others].map((g: string) => g.trim()).filter(Boolean);
+    if (!all.length) return;
+    const first = await addMessage(db, { chatId, parentId: null, role: 'assistant', content: fillNames(all[0], ch.name, userName) });
+    for (const g of all.slice(1)) await addMessage(db, { chatId, parentId: null, role: 'assistant', content: fillNames(g, ch.name, userName) });
+    if (all.length > 1) await db.query('UPDATE chats SET active_leaf = $1 WHERE id = $2', [first.id, chatId]);
+  }
 
   // The chat plus the path currently being read, with how many alternatives each message has.
   app.get('/chats/:id', { preHandler: auth }, async (req, reply) => {

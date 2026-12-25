@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { Db } from './db.js';
 import { newId } from './db.js';
 import { readCardJson } from './cards.js';
-import { LORE_LIMITS, MAX_LORE_CHARS, normalizeLorebook, type LoreEntry } from './lore.js';
+import { LORE_LIMITS, MAX_LORE_CHARS, normalizeLorebook, type ImportedLorebook, type LoreEntry } from './lore.js';
 
 // The library beyond characters: lorebooks, rulebooks and scenarios.
 // Like characters, anything marked adult is invisible while the adult profile is locked.
@@ -525,5 +525,16 @@ export function registerLibrary(app: FastifyInstance, db: Db, auth: preHandlerHo
     return reply.code(201).send(await scenarioView(newRowId, req));
   });
 
-  return { scenarioView, visible, owned, allVisible };
+  // Saves a lorebook read from a file or card (already fitted to the limits) for this person.
+  async function saveImported(req: FastifyRequest, book: ImportedLorebook, adult: boolean): Promise<string> {
+    const bookId = newId();
+    await db.query(
+      'INSERT INTO lorebooks (id, created_by, name, description, scan_depth, budget, adult) VALUES ($1,$2,$3,$4,$5,$6,$7)',
+      [bookId, req.user!.id, book.name.slice(0, L.name) || 'Imported lorebook', book.description, book.scan_depth ?? 4, book.budget ?? 4000, adult],
+    );
+    await insertEntries(bookId, book.entries);
+    return bookId;
+  }
+
+  return { scenarioView, visible, owned, allVisible, saveImported };
 }

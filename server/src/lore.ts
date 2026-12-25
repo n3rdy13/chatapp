@@ -135,3 +135,35 @@ export function normalizeLorebook(raw: any, fallbackName = 'Imported lorebook'):
     entries,
   };
 }
+
+// A lorebook as a SillyTavern World Info file, which most apps read.
+export function toWorldInfo(book: { name: string; description?: string; scan_depth: number; budget: number }, entries: LoreEntry[]) {
+  return {
+    name: book.name,
+    description: book.description ?? '',
+    scan_depth: book.scan_depth,
+    token_budget: Math.round(book.budget / 4),
+    recursive_scanning: false,
+    extensions: {},
+    entries: Object.fromEntries(
+      entries.map((e, uid) => [
+        String(uid),
+        {
+          uid,
+          key: e.keys,
+          keysecondary: [],
+          comment: e.title,
+          content: e.content,
+          constant: e.always_on,
+          selective: false,
+          order: e.priority,
+          position: 0,
+          disable: !e.enabled,
+          probability: 100,
+          useProbability: true,
+          depth: 4,
+        },
+      ]),
+    ),
+  };
+}
