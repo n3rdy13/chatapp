@@ -47,6 +47,10 @@ import type {
   Tag,
   TagMode,
   QuickReply,
+  TurnMode,
+  GroupMember,
+  Persona,
+  PersonaDraft,
 } from './types';
 
 // A request that gets no answer for this long is given up on. Without this, a connection
@@ -421,6 +425,19 @@ class Api {
   siblings = (messageId: string) => this.json<Message[]>('GET', `/messages/${messageId}/siblings`);
   setBranch = (chatId: string, messageId: string) =>
     this.json<{ active_leaf: string }>('PUT', `/chats/${chatId}/branch`, { messageId });
+  createGroup = (characterIds: string[], together = false, turnMode: TurnMode = 'addressed') =>
+    this.json<Chat>('POST', '/groups', { characterIds, together, turnMode });
+  setMembers = (chatId: string, members: { character_id: string; sees_all: boolean; model: string | null; instructions: string; muted: boolean }[]) =>
+    this.json<GroupMember[]>('PUT', `/chats/${chatId}/members`, { members });
+  setTurnMode = (chatId: string, mode: TurnMode) => this.json<Chat>('PUT', `/chats/${chatId}/turns`, { mode });
+  personas = () => this.json<Persona[]>('GET', '/personas');
+  createPersona = (d: PersonaDraft) => this.json<Persona>('POST', '/personas', d);
+  updatePersona = (id: string, d: PersonaDraft) => this.json<Persona>('PUT', `/personas/${id}`, d);
+  deletePersona = (id: string) => this.json<void>('DELETE', `/personas/${id}`);
+  keepPersona = (id: string) => this.json<Persona>('POST', `/personas/${id}/keep`, {});
+  chatPersona = (chatId: string) => this.json<{ persona: Persona | null; temporary: Persona[] }>('GET', `/chats/${chatId}/persona`);
+  setChatPersona = (chatId: string, personaId: string | null) =>
+    this.json<{ persona: Persona | null; temporary: Persona[] }>('PUT', `/chats/${chatId}/persona`, { persona_id: personaId });
   deleteMessage = (id: string) => this.json<{ deleted: number; active_leaf: string | null }>('DELETE', `/messages/${id}`);
   impersonate = (chatId: string, hint = '') => this.json<{ text: string }>('POST', `/chats/${chatId}/impersonate`, { hint });
   courseCheck = (chatId: string) => this.json<{ note: string }>('POST', `/chats/${chatId}/course-check`, {});

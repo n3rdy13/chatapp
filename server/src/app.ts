@@ -12,7 +12,7 @@ import { requestScope } from './scope.js';
 import { parseCard } from './cards.js';
 import { isPng } from './png.js';
 import { registerCharacterLibrary } from './characterLibrary.js';
-import { addMessage, editMessage, newestLeafUnder, pathTo, siblings } from './tree.js';
+import { addMessage, editMessage, newestLeafUnder, pathTo, siblings, type Message } from './tree.js';
 import { buildPrompt, fillNames, isSkip } from './prompt.js';
 import { DEFAULT_MODEL, completeWithFallback, lookUpProvider, type Completer, type FallbackResult } from './llm.js';
 import { ADULT_ONLY_OPTIONS, KEY_NAMES, OPTION_DEFAULTS, Settings, hint, type KeyName, type ModelKind, type OptionName } from './settings.js';
@@ -37,6 +37,8 @@ import { NEXT_CHAPTER, buildStoryPrompt, isButton, outlinePrompt, storyOf, story
 import { extractDeviceTags } from './device.js';
 import { applySteer, joinContinuation, openingOf, steerSchema, type Steer } from './steer.js';
 import { registerChatTools } from './chatTools.js';
+import { aiNameOf, personasFor, registerPersonas } from './personas.js';
+import { findKey } from './lore.js';
 
 const characterBody = z.object({
   name: z.string().min(1),
@@ -224,6 +226,7 @@ export function buildApp(opts: {
     app.register(fastifyStatic, { root: resolve(webDir), index: ['index.html'], wildcard: false });
   }
 
+  registerPersonas(app, db, auth, { chatFor });
   const chatTools = registerChatTools(app, db, auth, {
     chatFor,
     promptFor: (chat, leafId, user) => promptFor(chat, leafId, user),
@@ -783,7 +786,7 @@ export function buildApp(opts: {
 
   // A character's opening message, with its other greetings as alternatives you can swipe
   // through (siblings of the first message). The chat starts on the first one.
-  async function addGreetings(chatId: string, ch: any, userName: string) {
+  async function addGreetings(chatId: string, ch: any, userName: string, speakerId?: string) {
     let others: string[] = [];
     try {
       const list = JSON.parse(ch.alternate_greetings ?? '[]');
@@ -793,8 +796,8 @@ export function buildApp(opts: {
     }
     const all = [ch.first_message ?? '', ...others].map((g: string) => g.trim()).filter(Boolean);
     if (!all.length) return;
-    const first = await addMessage(db, { chatId, parentId: null, role: 'assistant', content: fillNames(all[0], ch.name, userName) });
-    for (const g of all.slice(1)) await addMessage(db, { chatId, parentId: null, role: 'assistant', content: fillNames(g, ch.name, userName) });
+    const first = await addMessage(db, { chatId, parentId: null, role: 'assistant', content: fillNames(all[0], ch.name, userName), speakerId });
+    for (const g of all.slice(1)) await addMessage(db, { chatId, parentId: null, role: 'assistant', content: fillNames(g, ch.name, userName), speakerId });
     if (all.length > 1) await db.query('UPDATE chats SET active_leaf = $1 WHERE id = $2', [first.id, chatId]);
   }
 
@@ -816,6 +819,24 @@ export function buildApp(opts: {
       players: await playersOf(chat),
       // Who's in it (for voices) and the scenario's dice settings (for the 🎲 button).
       cast: ctx.cast.map((c: any) => ({ id: c.id, name: c.name, voice_id: c.voice_id, portrait_id: c.portrait_id })),
+      // A group chat's members and their settings.
+      ...(chat.mode === 'group'
+        ? {
+            members: ctx.cast.map((c: any) => ({
+              id: c.id,
+              name: c.name,
+              portrait_id: c.portrait_id,
+              voice_id: c.voice_id,
+              joined_at: c.joined_at,
+              sees_all: c.sees_all,
+              model: c.member_model,
+              instructions: c.member_instructions,
+              muted: c.muted,
+            })),
+          }
+        : {}),
+      // The names players go by in this chat (their personas), for names on messages.
+      persona_names: Object.fromEntries([...(await personasFor(db, chat, (await playersOf(chat)).map((p) => p.id))).entries()].map(([u, p]) => [u, p.name])),
       pictures: await pictures.picturesOf(chat.id),
       videos: await videos.videosOf(chat.id, isUnlocked(req)),
       comics: await comics.comicsOf(chat.id, isUnlocked(req)),
@@ -848,6 +869,14 @@ export function buildApp(opts: {
       }
     } else if (chat.character_id) {
       cast = await db.query<any>('SELECT * FROM characters WHERE id = $1', [chat.character_id]);
+    }
+    // A group chat's members, in order, with their settings for this chat.
+    if (chat.mode === 'group') {
+      cast = await db.query<any>(
+        `SELECT c.*, cc.joined_at, cc.sees_all, cc.model AS member_model, cc.instructions AS member_instructions, cc.muted, cc.position
+         FROM chat_characters cc JOIN characters c ON c.id = cc.character_id WHERE cc.chat_id = $1 ORDER BY cc.position`,
+        [chat.id],
+      );
     }
     // A story's own cast, added to its scenario's (if any).
     if (chat.mode === 'story') {
@@ -1066,21 +1095,50 @@ export function buildApp(opts: {
     // Saved pattern names on the phone asking for this reply (for the remote device).
     devicePatterns: string[] = [],
     // Steering for this reply only; earlier versions' openings to avoid; or a reply to continue.
-    extra: { steer?: Steer; avoid?: string[]; continueOf?: { content: string } } = {},
+    extra: { steer?: Steer; avoid?: string[]; continueOf?: { content: string }; speakerId?: string } = {},
   ) {
-    const { messages, lore, dice, players, path, story } = await promptFor(chat, leafId, user, devicePatterns);
-    return finishReply(chat, leafId, sender, onPiece, extra, { messages, lore, dice, players, path, story });
+    const { messages, lore, dice, players, path, story, speaker } = await promptFor(chat, leafId, user, devicePatterns, extra.speakerId);
+    return finishReply(chat, leafId, sender, onPiece, extra, { messages, lore, dice, players, path, story, speaker });
   }
 
   // Everything the AI is sent for the next message after `leafId`, as it would be for a reply.
-  async function promptFor(chat: any, leafId: string, user: { id: string; name: string }, devicePatterns: string[] = []) {
+  async function promptFor(chat: any, leafId: string, user: { id: string; name: string }, devicePatterns: string[] = [], speakerId?: string) {
     const ctx = await chatContext(chat);
-    const players = await playersOf(chat);
+    const realPlayers = await playersOf(chat);
+    // Players go by their persona's name in the story.
+    const personas = await personasFor(db, chat, realPlayers.map((p) => p.id));
+    const players = realPlayers.map((p) => ({ id: p.id, name: personas.get(p.id) ? aiNameOf(personas.get(p.id)!) : p.name }));
+    const playerName = players.find((p) => p.id === user.id)?.name ?? user.name;
     const memories = (
       await db.query<{ fact: string }>('SELECT fact FROM memories WHERE chat_id = $1 ORDER BY pinned DESC, created_at', [chat.id])
     ).map((r) => r.fact);
-    const path = await pathTo(db, leafId);
+    let path = await pathTo(db, leafId);
     const story = chat.mode === 'story';
+    // A persona's lorebooks come along (nothing adult in a normal chat).
+    const personaBooks = await db.query<any>(
+      'SELECT l.* FROM persona_lorebooks pl JOIN lorebooks l ON l.id = pl.lorebook_id WHERE pl.persona_id = ANY($1)',
+      [[...personas.values()].map((p) => p.id)],
+    );
+    for (const b of personaBooks) if ((chat.adult || !b.adult) && !ctx.books.some((x: any) => x.id === b.id)) ctx.books.push(b);
+
+    // A group chat: who speaks next, and what they know (a late joiner only what came after).
+    let group: { speaker: any; others: any[]; speakerOf: Record<string, string> } | null = null;
+    if (chat.mode === 'group') {
+      const speaker = await pickSpeaker(chat, ctx.cast, path, speakerId);
+      if (!speaker) throw new Error('This group has no characters in it yet.');
+      if (!speaker.sees_all && speaker.joined_at) {
+        const since = new Date(speaker.joined_at).getTime();
+        path = path.filter((m, i) => i === 0 || new Date(m.created_at).getTime() >= since);
+      }
+      const names = new Map<string, string>(ctx.cast.map((c: any) => [c.id, c.name]));
+      const unknown = [...new Set(path.map((m) => m.speaker_id).filter((x): x is string => !!x && !names.has(x)))];
+      if (unknown.length) for (const r of await db.query<any>('SELECT id, name FROM characters WHERE id = ANY($1)', [unknown])) names.set(r.id, r.name);
+      group = {
+        speaker: { ...speaker, instructions: speaker.member_instructions },
+        others: ctx.cast.filter((c: any) => c.id !== speaker.id),
+        speakerOf: Object.fromEntries(path.filter((m) => m.speaker_id).map((m) => [m.id, names.get(m.speaker_id!) ?? 'Someone'])),
+      };
+    }
 
     // Lore notes whose trigger words appear in the recent messages.
     const entries = ctx.books.length
@@ -1118,7 +1176,7 @@ export function buildApp(opts: {
           aiDice: dice,
           memories,
           path,
-          playerName: user.name,
+          playerName,
           players: players.map((p) => p.name),
           authorNames,
           instructions: {
@@ -1127,8 +1185,50 @@ export function buildApp(opts: {
             chat: chat.system_prompt ?? '',
           },
           device: { patterns: devicePatterns, use: 'nonstop' },
+          personas: players.map((p) => personas.get(p.id)).filter((p): p is NonNullable<typeof p> => !!p).map((p) => ({ ...p, name: aiNameOf(p) })),
+          group,
         });
-    return { messages, lore, dice, players, path, story, ctx };
+    return { messages, lore, dice, players, path, story, ctx, speaker: group?.speaker ?? null };
+  }
+
+  // Who speaks next in a group chat. A speaker you chose; else (unless the chat only takes
+  // turns in order) a member named in the newest message; else, with 'smart', the model picks;
+  // else the next member after the last one who spoke. Muted members are skipped.
+  async function pickSpeaker(chat: any, members: any[], path: Message[], chosen?: string) {
+    if (!members.length) return null;
+    if (chosen) {
+      const m = members.find((x) => x.id === chosen);
+      if (m) return m;
+    }
+    const awake = members.filter((m) => !m.muted).length ? members.filter((m) => !m.muted) : members;
+    const lastSpeaker = [...path].reverse().find((m) => m.role === 'assistant' && m.speaker_id)?.speaker_id ?? null;
+    const at = members.findIndex((m) => m.id === lastSpeaker);
+    const next = [...members.slice(at + 1), ...members.slice(0, at + 1)].find((m) => awake.includes(m) && (awake.length === 1 || m.id !== lastSpeaker)) ?? awake[0];
+    if (chat.turn_mode === 'rotate') return next;
+    const newest = path[path.length - 1];
+    if (newest) {
+      // The member named first in the newest message (not whoever wrote it).
+      const named = awake
+        .filter((m) => m.id !== newest.speaker_id && findKey(newest.content, m.name.split(/\s+/)[0]))
+        .map((m) => ({ m, at: newest.content.toLowerCase().indexOf(m.name.split(/\s+/)[0].toLowerCase()) }))
+        .sort((a, b) => a.at - b.at)[0];
+      if (named) return named.m;
+    }
+    if (chat.turn_mode === 'smart' && awake.length > 1) {
+      try {
+        const recent = path.slice(-6).map((m) => `${m.role === 'user' ? 'Player' : (members.find((x) => x.id === m.speaker_id)?.name ?? 'Narrator')}: ${m.content.slice(0, 600)}`).join('\n\n');
+        const choices = awake;
+        const answer = await chatTools.ask(chat, [
+          { role: 'system', content: `You choose who speaks next in a group roleplay. Answer with exactly one name from this list and nothing else: ${choices.map((m) => m.name).join(', ')}.` },
+          { role: 'user', content: recent || '(the scene is just starting)' },
+        ]);
+        const picked = choices.find((m) => answer.toLowerCase().includes(m.name.toLowerCase()));
+        if (picked) return picked;
+      } catch {
+        // fall back to taking turns
+      }
+    }
+    return next;
   }
 
   async function finishReply(
@@ -1137,9 +1237,9 @@ export function buildApp(opts: {
     sender: string | undefined,
     onPiece: ((piece: string) => void) | undefined,
     extra: Parameters<typeof writeReply>[6] & {},
-    p: Pick<Awaited<ReturnType<typeof promptFor>>, 'messages' | 'lore' | 'dice' | 'players' | 'path' | 'story'>,
+    p: Pick<Awaited<ReturnType<typeof promptFor>>, 'messages' | 'lore' | 'dice' | 'players' | 'path' | 'story' | 'speaker'>,
   ) {
-    const { messages, lore, dice, players, path, story } = p;
+    const { messages, lore, dice, players, path, story, speaker } = p;
     const steered = applySteer(messages, extra.steer, {
       avoid: extra.avoid,
       courseNote: chat.course_note ?? '',
@@ -1149,7 +1249,7 @@ export function buildApp(opts: {
     const pieces = completeWithFallback(
       completer,
       {
-        models: await modelsFor(chat),
+        models: await modelsFor(chat, speaker?.member_model),
         messages: steered.messages,
         apiKey: (await settings.key('openrouter')).value,
         firstTokenMs,
@@ -1209,6 +1309,7 @@ export function buildApp(opts: {
       usedBackup: result.usedBackup,
       rolls: dice ? { ai: dice } : undefined,
       loreUsed: lore.length ? lore.map((l) => ({ title: l.entry.title, reason: l.reason })) : undefined,
+      speakerId: speaker?.id ?? null,
     });
     // In a chat played together, whoever isn't looking hears that the story moved on.
     notifyPlayers(chat, players, null, chat.title, saved.content);
@@ -1222,10 +1323,15 @@ export function buildApp(opts: {
   }
 
   // Adult chats always use the adult list; normal chats put their own model (if any) first.
-  async function modelsFor(chat: any): Promise<string[]> {
-    if (chat.adult) return (await settings.models('adult')).list;
+  // A group member's own model goes first (in an adult chat, only if it's one of the adult models).
+  async function modelsFor(chat: any, memberModel?: string | null): Promise<string[]> {
+    if (chat.adult) {
+      const adult = (await settings.models('adult')).list;
+      return memberModel && adult.includes(memberModel) ? [memberModel, ...adult.filter((m) => m !== memberModel)] : adult;
+    }
     const normal = (await settings.models('normal')).list;
-    return chat.model ? [chat.model, ...normal.filter((m) => m !== chat.model)] : normal;
+    const first = [memberModel, chat.model].filter((m): m is string => !!m);
+    return [...new Set([...first, ...normal])];
   }
 
   // Pattern names the phone sends with a request (only the iPhone app has the device).
@@ -1482,6 +1588,8 @@ export function buildApp(opts: {
         // false: just add your message (e.g. to let the other player add theirs first).
         reply: z.boolean().default(true),
         steer: steerSchema.optional(),
+        // A group chat: who answers (otherwise the chat picks).
+        speakerId: z.string().optional(),
       })
       .safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
@@ -1512,13 +1620,15 @@ export function buildApp(opts: {
       notifyPlayers(chat, await playersOf(chat), req.user!.id, `${req.user!.name} · ${chat.title}`, text);
     }
     if (!body.data.reply) return reply.code(201).send(userMsg);
-    return replyTo(req, reply, chat, userMsg.id, body.data.stream, { steer: body.data.steer });
+    return replyTo(req, reply, chat, userMsg.id, body.data.stream, { steer: body.data.steer, speakerId: body.data.speakerId });
     });
   });
 
   // Get the AI's reply now, to the messages waiting at the end of the chat.
   app.post('/chats/:id/reply', { preHandler: auth }, async (req, reply) => {
-    const body = z.object({ stream: z.boolean().default(true), steer: steerSchema.optional() }).safeParse(req.body ?? {});
+    const body = z
+      .object({ stream: z.boolean().default(true), steer: steerSchema.optional(), speakerId: z.string().optional() })
+      .safeParse(req.body ?? {});
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
     const found = await chatFor(req, reply, (req.params as any).id);
     if (!found) return;
@@ -1526,8 +1636,13 @@ export function buildApp(opts: {
     return locks.run(found.id, async () => {
       const chat = (await db.query<any>('SELECT * FROM chats WHERE id = $1', [found.id]))[0];
       const leaf = chat.active_leaf && (await db.query<any>('SELECT role FROM messages WHERE id = $1', [chat.active_leaf]))[0];
-      if (!leaf || leaf.role !== 'user') return reply.code(409).send({ error: 'The AI has already replied.' });
-      return replyTo(req, reply, chat, chat.active_leaf, body.data.stream, { steer: body.data.steer });
+      // In a group, another member can answer after a reply (that's how members talk to each other).
+      if (chat.mode === 'group') {
+        if (!chat.active_leaf) return reply.code(409).send({ error: 'Say something first.' });
+      } else if (!leaf || leaf.role !== 'user') {
+        return reply.code(409).send({ error: 'The AI has already replied.' });
+      }
+      return replyTo(req, reply, chat, chat.active_leaf, body.data.stream, { steer: body.data.steer, speakerId: body.data.speakerId });
     });
   });
 
@@ -1548,7 +1663,8 @@ export function buildApp(opts: {
     const avoid = body.data.vary
       ? (await siblings(db, target.id)).filter((m) => m.role === 'assistant').slice(-5).map((m) => openingOf(m.content))
       : [];
-    return locks.run(chat.id, () => replyTo(req, reply, chat, target.parent_id, body.data.stream, { steer: body.data.steer, avoid }));
+    // In a group, the same member writes the new version.
+    return locks.run(chat.id, () => replyTo(req, reply, chat, target.parent_id, body.data.stream, { steer: body.data.steer, avoid, speakerId: target.speaker_id ?? undefined }));
   });
 
   // Continue: the AI carries on a reply from where it stopped. The longer reply is saved as a
@@ -1564,7 +1680,98 @@ export function buildApp(opts: {
     const target = (await db.query<any>('SELECT * FROM messages WHERE id = $1 AND chat_id = $2', [body.data.messageId, chat.id]))[0];
     if (!target || target.role !== 'assistant') return reply.code(400).send({ error: 'Only a reply from the AI can be continued.' });
     const { prefill: _p, ...steer } = body.data.steer ?? {};
-    return locks.run(chat.id, () => replyTo(req, reply, chat, target.parent_id, body.data.stream, { steer, continueOf: { content: target.content } }));
+    return locks.run(chat.id, () =>
+      replyTo(req, reply, chat, target.parent_id, body.data.stream, { steer, continueOf: { content: target.content }, speakerId: target.speaker_id ?? undefined }),
+    );
+  });
+
+  // ---- group chats ----
+  const memberBody = z.object({
+    character_id: z.string(),
+    sees_all: z.boolean().default(false),
+    model: z.string().max(200).nullable().default(null),
+    instructions: z.string().max(5000).default(''),
+    muted: z.boolean().default(false),
+  });
+
+  // Checks the characters exist, can be seen, and says whether any is adult.
+  async function groupCast(req: FastifyRequest, ids: string[]) {
+    const rows = await library.allVisible('characters', [...new Set(ids)], req);
+    if ('bad' in rows) return null;
+    return { rows: rows.rows, adult: rows.rows.some((c: any) => c.adult) };
+  }
+
+  // A group chat: several characters, each answering as themselves. The first one's opening
+  // message starts it.
+  app.post('/groups', { preHandler: auth }, async (req, reply) => {
+    const body = z
+      .object({
+        title: z.string().trim().max(200).optional(),
+        characterIds: z.array(z.string()).min(2).max(12),
+        together: z.boolean().default(false),
+        turnMode: z.enum(['rotate', 'addressed', 'smart']).default('addressed'),
+      })
+      .safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'A group needs at least two characters (at most 12).' });
+    const cast = await groupCast(req, body.data.characterIds);
+    if (!cast) return reply.code(404).send({ error: 'character not found' });
+    if (cast.adult && !(await adultReady())) return reply.code(409).send({ error: NO_ADULT_MODEL });
+    const chatId = newId();
+    const names = cast.rows.map((c: any) => c.name);
+    const title = body.data.title || (names.length > 3 ? `${names.slice(0, 3).join(', ')} and others` : names.join(', '));
+    await db.query(
+      `INSERT INTO chats (id, created_by, title, adult, together, mode, turn_mode) VALUES ($1,$2,$3,$4,$5,'group',$6)`,
+      [chatId, req.user!.id, title.slice(0, 200), cast.adult, body.data.together, body.data.turnMode],
+    );
+    let i = 0;
+    for (const c of cast.rows) await db.query('INSERT INTO chat_characters (chat_id, character_id, position) VALUES ($1,$2,$3)', [chatId, c.id, i++]);
+    const first = cast.rows.find((c: any) => c.first_message.trim());
+    if (first) await addGreetings(chatId, first, req.user!.name, first.id);
+    return reply.code(201).send((await db.query('SELECT * FROM chats WHERE id = $1', [chatId]))[0]);
+  });
+
+  // The members and their settings, in order. Someone new joins now (and knows only what
+  // comes next, unless sees_all); someone left out leaves (their replies stay).
+  app.put('/chats/:id/members', { preHandler: auth }, async (req, reply) => {
+    const body = z.object({ members: z.array(memberBody).min(1).max(12) }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'A group needs at least one character (at most 12).' });
+    const chat = await chatFor(req, reply, (req.params as any).id);
+    if (!chat) return;
+    if (chat.mode !== 'group') return reply.code(400).send({ error: 'Only group chats have members.' });
+    const cast = await groupCast(req, body.data.members.map((m) => m.character_id));
+    if (!cast) return reply.code(404).send({ error: 'character not found' });
+    // An adult member makes the chat adult, which needs Adult mode on.
+    if (cast.adult && !chat.adult && !isUnlocked(req)) return reply.code(404).send({ error: 'character not found' });
+    await db.transaction(async (q) => {
+      const before = new Set((await q<any>('SELECT character_id FROM chat_characters WHERE chat_id = $1', [chat.id])).map((r) => r.character_id));
+      const keep = body.data.members.map((m) => m.character_id);
+      await q('DELETE FROM chat_characters WHERE chat_id = $1 AND NOT (character_id = ANY($2))', [chat.id, keep]);
+      let i = 0;
+      for (const m of body.data.members) {
+        if (before.has(m.character_id)) {
+          await q('UPDATE chat_characters SET position=$3, sees_all=$4, model=$5, instructions=$6, muted=$7 WHERE chat_id=$1 AND character_id=$2', [
+            chat.id, m.character_id, i++, m.sees_all, m.model?.trim() || null, m.instructions, m.muted,
+          ]);
+        } else {
+          await q('INSERT INTO chat_characters (chat_id, character_id, position, sees_all, model, instructions, muted) VALUES ($1,$2,$3,$4,$5,$6,$7)', [
+            chat.id, m.character_id, i++, m.sees_all, m.model?.trim() || null, m.instructions, m.muted,
+          ]);
+        }
+      }
+      if (cast.adult && !chat.adult) await q('UPDATE chats SET adult = true WHERE id = $1', [chat.id]);
+    });
+    return (await chatContext({ ...chat, adult: chat.adult || cast.adult })).cast.map((c: any) => ({
+      id: c.id, name: c.name, portrait_id: c.portrait_id, voice_id: c.voice_id, joined_at: c.joined_at, sees_all: c.sees_all,
+      model: c.member_model, instructions: c.member_instructions, muted: c.muted,
+    }));
+  });
+
+  app.put('/chats/:id/turns', { preHandler: auth }, async (req, reply) => {
+    const body = z.object({ mode: z.enum(['rotate', 'addressed', 'smart']) }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    const chat = await chatFor(req, reply, (req.params as any).id);
+    if (!chat) return;
+    return (await db.query<any>('UPDATE chats SET turn_mode = $2 WHERE id = $1 RETURNING *', [chat.id, body.data.mode]))[0];
   });
 
   // ---- memory (editable facts per chat) ----
