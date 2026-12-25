@@ -10,6 +10,7 @@ const sectionNames: Record<LibrarySection, string> = {
   scenarios: 'Scenarios',
   lorebooks: 'Lorebooks',
   rulebooks: 'Rulebooks',
+  personas: 'Personas',
 };
 
 export interface AddAction {

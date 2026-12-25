@@ -15,6 +15,7 @@ export interface Message {
   rolls?: any; // dice rolled for this message: { player?: Roll, ai?: { d20, d100 } }
   lore_used?: { title: string; reason: string }[] | null;
   device?: PlacedAction[] | null; // the AI's device tags, taken out of `content`
+  speaker_id?: string | null; // in a group chat: the character who wrote this reply
 }
 
 // rolls and lore_used are stored as JSON text.
@@ -43,12 +44,13 @@ export async function addMessage(
     rolls?: unknown;
     loreUsed?: unknown;
     device?: PlacedAction[];
+    speakerId?: string | null;
   },
 ): Promise<Message> {
   const id = newId();
   const rows = await db.query<Message>(
-    `INSERT INTO messages (id, chat_id, parent_id, role, author_id, content, model, used_backup, rolls, lore_used, provider, generation_id, device)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
+    `INSERT INTO messages (id, chat_id, parent_id, role, author_id, content, model, used_backup, rolls, lore_used, provider, generation_id, device, speaker_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
     [
       id,
       m.chatId,
@@ -63,6 +65,7 @@ export async function addMessage(
       m.provider ?? null,
       m.generationId ?? null,
       m.device?.length ? JSON.stringify(m.device) : null,
+      m.speakerId ?? null,
     ],
   );
   await db.query('UPDATE chats SET active_leaf = $1, updated_at = now() WHERE id = $2', [id, m.chatId]);
@@ -78,7 +81,7 @@ export async function pathTo(db: Db, leafId: string | null): Promise<Message[]> 
        UNION ALL
        SELECT m.*, p.depth + 1 FROM messages m JOIN path p ON m.id = p.parent_id
      )
-     SELECT id, chat_id, parent_id, role, author_id, content, created_at, model, used_backup, rolls, lore_used, device
+     SELECT id, chat_id, parent_id, role, author_id, content, created_at, model, used_backup, rolls, lore_used, device, speaker_id
      FROM path ORDER BY depth DESC`,
     [leafId],
   );

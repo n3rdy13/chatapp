@@ -53,6 +53,50 @@ export interface PromptOpts {
   // The remote device is switched on for this chat: the AI gets its tags, with the names of
   // the saved patterns on the phone that asked for this reply.
   device?: { patterns: string[]; use?: DeviceUse } | null;
+  // Who the players are in the story (their personas), when they've described themselves.
+  personas?: PromptPersona[];
+  // A group chat: the AI writes only `speaker`'s message; the others are in the scene too.
+  // speakerOf names the character who wrote each earlier reply (message id -> name).
+  group?: { speaker: PromptCharacter & { instructions?: string }; others: PromptCharacter[]; speakerOf: Record<string, string> } | null;
+}
+
+export interface PromptPersona {
+  name: string;
+  pronouns?: string;
+  appearance?: string;
+  personality?: string;
+  example_dialogue?: string;
+}
+
+// Pronouns as "she/her", "he/him/his", "they/them/their": subject, object, possessive.
+export function pronounSet(text: string | undefined) {
+  const parts = (text ?? '').toLowerCase().split(/[\/,\s]+/).filter(Boolean);
+  const known: Record<string, [string, string, string, string, string]> = {
+    she: ['she', 'her', 'her', 'hers', 'herself'],
+    he: ['he', 'him', 'his', 'his', 'himself'],
+    they: ['they', 'them', 'their', 'theirs', 'themselves'],
+    it: ['it', 'it', 'its', 'its', 'itself'],
+  };
+  const base = known[parts[0] ?? ''];
+  if (base) return { sub: base[0], obj: base[1], poss: base[2], poss_p: base[3], ref: base[4] };
+  if (parts.length >= 2) return { sub: parts[0], obj: parts[1], poss: parts[2] ?? parts[1], poss_p: parts[3] ?? parts[2] ?? parts[1], ref: parts[4] ?? `${parts[1]}self` };
+  return null;
+}
+
+// {{sub}}, {{obj}}, {{poss}}, {{poss_p}} and {{ref}} for the player's pronouns (also with
+// "user." in front, as some card sites write them).
+export function fillPronouns(text: string, pronouns: string | undefined): string {
+  const p = pronounSet(pronouns) ?? { sub: 'they', obj: 'them', poss: 'their', poss_p: 'theirs', ref: 'themselves' };
+  return text.replace(/\{\{(?:user\.)?(sub|obj|poss_p|poss|ref)\}\}/gi, (_, k: string) => (p as any)[k.toLowerCase()]);
+}
+
+function personaBlock(p: PromptPersona): string {
+  const parts: string[] = [];
+  if (p.pronouns?.trim()) parts.push(`Pronouns: ${p.pronouns.trim()}`);
+  if (p.appearance?.trim()) parts.push(`Appearance: ${p.appearance.trim()}`);
+  if (p.personality?.trim()) parts.push(`Personality: ${p.personality.trim()}`);
+  if (p.example_dialogue?.trim()) parts.push(`How they talk (example):\n${p.example_dialogue.trim()}`);
+  return parts.length ? `### ${p.name}\n${parts.join('\n')}` : '';
 }
 
 function groupNote(players: string[]): string {
@@ -98,7 +142,21 @@ export function buildPrompt(opts: PromptOpts): ChatMsg[] {
     if (own && !replace) parts.push(`## Instructions\n${own}`);
   };
 
-  if (solo) {
+  const g = opts.group;
+  if (g) {
+    // A group chat: the AI writes one character's message at a time.
+    const sp = g.speaker;
+    const others = g.others.map((c) => c.name);
+    opening(
+      `This is a group scene with ${[...others, ...players].join(', ')}. You are playing ${sp.name}. Write only ${sp.name}'s next message, as ${sp.name}: never speak or act for ${[...others, ...players].join(' or ')}. Each earlier message starts with the name of whoever wrote it; don't start yours with a name.`,
+    );
+    if (sp.system_prompt?.trim()) parts.push(`## How to play ${sp.name}\n${sp.system_prompt.trim()}`);
+    if (sp.instructions?.trim()) parts.push(`## For ${sp.name} in this chat\n${sp.instructions.trim()}`);
+    parts.push(characterBlock(sp, `## About ${sp.name}`));
+    if (g.others.length) {
+      parts.push(`## Others in the scene\n\n${g.others.map((c) => characterBlock({ ...c, scenario: '' }, `### ${c.name}`)).join('\n\n')}`);
+    }
+  } else if (solo) {
     // A one-on-one chat with a character.
     opening(
       `You are playing ${solo.name} in an ongoing story with ${withWho}. Stay in character, move the story forward, and never speak or act for ${notFor}.`,
@@ -131,6 +189,9 @@ export function buildPrompt(opts: PromptOpts): ChatMsg[] {
       parts.push(`## How to play them\n${notes.map((c) => `### ${c.name}\n${c.system_prompt!.trim()}`).join('\n\n')}`);
     }
   }
+
+  const personas = (opts.personas ?? []).map(personaBlock).filter(Boolean);
+  if (personas.length) parts.push(`## Who ${group ? 'the players are' : `${playerName} is`}\n${personas.join('\n\n')}`);
 
   if (lore.length) {
     parts.push(
@@ -167,20 +228,29 @@ export function buildPrompt(opts: PromptOpts): ChatMsg[] {
 
   if (memories.length) parts.push(`## Things to remember\n${memories.map((m) => `- ${m}`).join('\n')}`);
 
-  const examples = cast.filter((c) => c.example_dialogue.trim());
+  const examples = g ? [g.speaker].filter((c) => c.example_dialogue.trim()) : cast.filter((c) => c.example_dialogue.trim());
   if (examples.length) {
     parts.push(
-      examples.length === 1 && solo
+      examples.length === 1 && (solo || g)
         ? `## Example dialogue\n${examples[0].example_dialogue.trim()}`
         : `## Example dialogue\n${examples.map((c) => `### ${c.name}\n${c.example_dialogue.trim()}`).join('\n\n')}`,
     );
   }
 
-  const charName = solo?.name ?? (cast.length === 1 ? cast[0].name : 'the narrator');
-  const fill = (t: string) => fillNames(t, charName, playerName);
+  const charName = g?.speaker.name ?? solo?.name ?? (cast.length === 1 ? cast[0].name : 'the narrator');
+  const myPronouns = !group ? opts.personas?.[0]?.pronouns : undefined;
+  const fill = (t: string) => fillPronouns(fillNames(t, charName, playerName), myPronouns);
   const messages: ChatMsg[] = [{ role: 'system', content: fill(parts.join('\n\n')) }];
   for (const m of path) {
     if (m.role === 'system') continue;
+    if (g) {
+      // Group: the speaker's own messages are theirs; everyone else's arrive with a name in front.
+      const by = m.role === 'assistant' ? (g.speakerOf[m.id] ?? 'Narrator') : (opts.authorNames?.[m.author_id ?? ''] ?? playerName);
+      if (m.role === 'assistant' && by === g.speaker.name) messages.push({ role: 'assistant', content: fill(m.content) });
+      else if (m.role === 'user' && isSkip(m.content)) messages.push({ role: 'user', content: `((${by} says and does nothing this turn.))` });
+      else messages.push({ role: 'user', content: `${by}: ${fill(m.content)}` });
+      continue;
+    }
     // Together: each player's message starts with their name.
     const author = group && m.role === 'user' ? opts.authorNames?.[m.author_id ?? ''] : undefined;
     if (m.role === 'user' && isSkip(m.content)) {

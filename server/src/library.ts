@@ -155,6 +155,11 @@ export async function spreadAdult(db: Db) {
        OR rulebook_id IN (SELECT id FROM rulebooks WHERE adult))`,
   );
   await db.query('UPDATE chats SET adult = true WHERE adult = false AND scenario_id IN (SELECT id FROM scenarios WHERE adult)');
+  // A group chat or story with an adult character in its cast is adult too.
+  await db.query(
+    `UPDATE chats SET adult = true WHERE adult = false AND mode IN ('group', 'story')
+       AND id IN (SELECT cc.chat_id FROM chat_characters cc JOIN characters c ON c.id = cc.character_id WHERE c.adult)`,
+  );
 }
 
 export function registerLibrary(app: FastifyInstance, db: Db, auth: preHandlerHookHandler) {

@@ -3,7 +3,8 @@ import { api, ApiError, DroppedError, errorText, pictureToBase64, type LiveEvent
 import { go } from '../router';
 import { useApp } from '../state';
 import { settings, speaker, speechSupported, useSpeakingId, useSpeechError } from '../speech';
-import type { Chat, ChatDetail, Comic, Framing, Memory, Message, Picture, PictureRef, PictureShape, Steer, Video } from '../types';
+import type { Chat, ChatDetail, Comic, Framing, GroupMember, Memory, Message, Picture, PictureRef, PictureShape, Steer, Video } from '../types';
+import { GroupBar, GroupMembersSheet, PersonaChooser } from './GroupParts';
 import {
   ChatTabs,
   CourseOptions,
@@ -69,6 +70,12 @@ export function ChatScreen({ id }: { id: string }) {
   const [quick] = useQuickReplies();
   const [editQuick, setEditQuick] = useState(false);
   const [impersonating, setImpersonating] = useState(false);
+  // ---- group chats ----
+  const [members, setMembers] = useState<GroupMember[]>([]);
+  const [personaNames, setPersonaNames] = useState<Record<string, string>>({});
+  const [auto, setAuto] = useState<{ done: number; total: number } | null>(null);
+  const autoStop = useRef(false);
+  const [showMembers, setShowMembers] = useState(false);
   // ---- playing together ----
   const [players, setPlayers] = useState<{ id: string; name: string }[]>([]);
   const [present, setPresent] = useState<string[]>([]); // names of who else has the chat open
@@ -111,9 +118,14 @@ export function ChatScreen({ id }: { id: string }) {
   const textarea = useRef<HTMLTextAreaElement>(null);
   const abort = useRef<AbortController | null>(null);
   // Replies are read in the character's voice when there's one character; otherwise the narrator's.
-  const voiceId = cast.length === 1 ? cast[0].voice_id : null;
+  const voiceId = cast.length === 1 && chat?.mode !== 'group' ? cast[0].voice_id : null;
   // One character: their face beside each reply. (A scenario's replies speak for several.)
-  const face = cast.length === 1 ? cast[0] : null;
+  const face = cast.length === 1 && chat?.mode !== 'group' ? cast[0] : null;
+  // A group chat: each reply shows (and is read in the voice of) the member who wrote it.
+  const isGroup = chat?.mode === 'group';
+  const memberOf = (m: Message) => (isGroup && m.speaker_id ? members.find((x) => x.id === m.speaker_id) ?? null : null);
+  const faceFor = (m: Message) => (m.role !== 'assistant' ? null : isGroup ? memberOf(m) : face);
+  const voiceFor = (m: Message) => (m.role !== 'assistant' ? null : isGroup ? (memberOf(m)?.voice_id ?? null) : voiceId);
   // Read inside async callbacks, so keep the latest values in refs too.
   const voiceRef = useRef(voiceId);
   voiceRef.current = voiceId;
@@ -135,6 +147,8 @@ export function ChatScreen({ id }: { id: string }) {
     setVideos(detail.videos ?? []);
     setComics(detail.comics ?? []);
     setPlayers(detail.players ?? []);
+    setMembers(detail.members ?? []);
+    setPersonaNames(detail.persona_names ?? {});
     markSeen(id);
     return detail.messages;
   }, [id]);
@@ -165,6 +179,8 @@ export function ChatScreen({ id }: { id: string }) {
         setVideos(detail.videos ?? []);
         setComics(detail.comics ?? []);
         setPlayers(detail.players ?? []);
+        setMembers(detail.members ?? []);
+        setPersonaNames(detail.persona_names ?? {});
         markSeen(id);
         // A reply still being written (you left the chat while it was coming, or it was asked
         // for elsewhere): show it as it comes. Chats played together get it over the live line.
@@ -308,7 +324,7 @@ export function ChatScreen({ id }: { id: string }) {
     };
   }, [together]);
 
-  const nameOf = (authorId?: string | null) => players.find((p) => p.id === authorId)?.name ?? null;
+  const nameOf = (authorId?: string | null) => (authorId && personaNames[authorId]) || (players.find((p) => p.id === authorId)?.name ?? null);
   const partner = players.find((p) => p.id !== me?.id)?.name ?? chat?.owner_name ?? 'the other player';
 
   // ---- scrolling: follow new text unless you've scrolled up to read ----
@@ -345,7 +361,7 @@ export function ChatScreen({ id }: { id: string }) {
   const readLastReplyIfWanted = (ms: Message[]) => {
     const last = ms[ms.length - 1];
     if (autoReadRef.current && last?.role === 'assistant') {
-      speaker.speak(last.content, last.id, voiceRef.current);
+      speaker.speak(last.content, last.id, voiceFor(last) ?? voiceRef.current);
     }
   };
 
@@ -411,10 +427,12 @@ export function ChatScreen({ id }: { id: string }) {
       // Auto-pictures: one for every new reply.
       const last = ms[ms.length - 1];
       if (chatRef.current?.auto_picture && last?.role === 'assistant') void paint(last.id);
+      return true;
     } catch (e) {
-      if ((e as Error).name === 'AbortError') return;
+      if ((e as Error).name === 'AbortError') return false;
       setError(errorText(e));
       await reload().catch(() => {});
+      return false;
     } finally {
       setSending(false);
     }
@@ -588,12 +606,23 @@ export function ChatScreen({ id }: { id: string }) {
     await runStream(`/chats/${id}/messages`, { content: SKIP });
   };
 
-  // The AI's reply to the messages waiting at the end (after "hold reply").
-  const getReply = async () => {
-    if (sending) return;
+  // The AI's reply to the messages waiting at the end (after "hold reply"). In a group, the
+  // next member's reply (or the one you tapped), even right after another member's.
+  const getReply = async (speakerId?: string) => {
+    if (sendingRef.current) return false;
     speaker.stop();
-    setMessages((ms) => [...ms, { id: STREAMING, parent_id: null, role: 'assistant', content: '' }]);
-    await runStream(`/chats/${id}/reply`, {});
+    setMessages((ms) => [...ms, { id: STREAMING, parent_id: null, role: 'assistant', content: '', speaker_id: speakerId ?? null }]);
+    return runStream(`/chats/${id}/reply`, speakerId ? { speakerId } : {});
+  };
+
+  // Group: the members talk among themselves for a few turns (Stop ends it after the current one).
+  const runAuto = async (turns: number) => {
+    autoStop.current = false;
+    for (let i = 0; i < turns && !autoStop.current; i++) {
+      setAuto({ done: i, total: turns });
+      if (!(await getReply())) break;
+    }
+    setAuto(null);
   };
 
 
@@ -675,7 +704,7 @@ export function ChatScreen({ id }: { id: string }) {
   // ---- reading aloud ----
   const toggleSpeak = (m: Message) => {
     if (speakingId === m.id) speaker.stop();
-    else speaker.speak(m.content, m.id, m.role === 'assistant' ? voiceId : null);
+    else speaker.speak(m.content, m.id, voiceFor(m));
   };
 
   const toggleAutoRead = () => {
@@ -833,8 +862,14 @@ export function ChatScreen({ id }: { id: string }) {
               onComicChange={updateComic}
               onDeleteComic={(c) => void deleteComic(c)}
               onDeleteVideo={(v) => void deleteVideo(v)}
-              authorName={together && m.role === 'user' ? (nameOf(m.author_id) ?? me?.name ?? null) : null}
-              face={m.role === 'assistant' ? face : null}
+              authorName={
+                together && m.role === 'user'
+                  ? (nameOf(m.author_id) ?? me?.name ?? null)
+                  : isGroup && m.role === 'assistant'
+                    ? (memberOf(m)?.name ?? null)
+                    : null
+              }
+              face={faceFor(m)}
               other={together && m.role === 'user' && !!m.author_id && m.author_id !== me?.id}
             />
             ),
@@ -887,6 +922,18 @@ export function ChatScreen({ id }: { id: string }) {
               ✕
             </button>
           </div>
+        )}
+        {isGroup && members.length > 0 && (
+          <GroupBar
+            members={members}
+            busy={sending || !!remote}
+            auto={auto}
+            onSpeak={(sid) => void getReply(sid)}
+            onAuto={(n) => void runAuto(n)}
+            onStop={() => {
+              autoStop.current = true;
+            }}
+          />
         )}
         {quick.length > 0 && (
           <div className="quick-bar" role="toolbar" aria-label="Quick replies">
@@ -1014,7 +1061,28 @@ export function ChatScreen({ id }: { id: string }) {
           onTogether={(on) => void toggleTogether(on)}
           onDelete={() => void deleteChat()}
           onChat={setChat}
+          onMembers={
+            isGroup
+              ? () => {
+                  setShowOptions(false);
+                  setShowMembers(true);
+                }
+              : undefined
+          }
           onClose={() => setShowOptions(false)}
+        />
+      )}
+      {showMembers && chat && (
+        <GroupMembersSheet
+          chat={chat}
+          members={members}
+          onChat={setChat}
+          onSaved={(m) => {
+            setMembers(m);
+            setShowMembers(false);
+            void reload();
+          }}
+          onClose={() => setShowMembers(false)}
         />
       )}
       {steerFor && (
@@ -1349,6 +1417,7 @@ function ChatOptionsSheet({
   onTogether,
   onDelete,
   onChat,
+  onMembers,
   onClose,
 }: {
   chat: Chat;
@@ -1358,6 +1427,7 @@ function ChatOptionsSheet({
   onTogether: (on: boolean) => void;
   onDelete: () => void;
   onChat: (c: Chat) => void;
+  onMembers?: () => void;
   onClose: () => void;
 }) {
   const [other, setOther] = useState<string | null>(partner);
@@ -1371,7 +1441,14 @@ function ChatOptionsSheet({
         <button type="button" className="card-row link" onClick={onMemory}>
           🧠 Memory &amp; instructions
         </button>
+        {onMembers && (
+          <button type="button" className="card-row link" onClick={onMembers}>
+            👥 Members &amp; turns
+          </button>
+        )}
       </div>
+
+      <PersonaChooser chat={chat} />
 
       <h3 className="sheet-subhead">Play together</h3>
       {isOwner ? (

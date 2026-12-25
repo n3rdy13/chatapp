@@ -89,10 +89,10 @@ export function Chats() {
                   <div className="row-title">
                     {chat.title} {chat.adult && <AdultBadge />} {chat.together && <span className="badge-together">Together</span>}
                   </div>
-                  {(chat.character_name || chat.scenario_name || chat.together || chat.mode === 'story') && (
+                  {(chat.character_name || chat.scenario_name || chat.together || chat.mode === 'story' || chat.mode === 'group') && (
                     <div className="row-sub">
                       {[
-                        chat.mode === 'story' ? '📖 Story' : null,
+                        chat.mode === 'story' ? '📖 Story' : chat.mode === 'group' ? '👥 Group' : null,
                         chat.character_name ?? (chat.scenario_name ? `Scenario · ${chat.scenario_name}` : null),
                         chat.together && chat.created_by !== me?.id ? `shared by ${chat.owner_name}` : null,
                       ]
@@ -141,7 +141,8 @@ export function Chats() {
 }
 
 function CharacterPicker({ onClose, onStory }: { onClose: () => void; onStory: () => void }) {
-  const [tab, setTab] = useState<'characters' | 'scenarios'>('characters');
+  const [tab, setTab] = useState<'characters' | 'scenarios' | 'group'>('characters');
+  const [groupPick, setGroupPick] = useState<string[]>([]);
   const [characters, setCharacters] = useState<StoryCharacter[] | null>(null);
   const [scenarios, setScenarios] = useState<Scenario[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -194,7 +195,40 @@ function CharacterPicker({ onClose, onStory }: { onClose: () => void; onStory: (
         <button type="button" role="tab" aria-selected={tab === 'scenarios'} className={tab === 'scenarios' ? 'current' : ''} onClick={() => setTab('scenarios')}>
           Scenarios
         </button>
+        <button type="button" role="tab" aria-selected={tab === 'group'} className={tab === 'group' ? 'current' : ''} onClick={() => setTab('group')}>
+          Group
+        </button>
       </div>
+      {tab === 'group' && (
+        <div className="form">
+          <p className="hint">Pick two or more characters. Each answers as themselves, in turn or when you name them, and they can talk to each other.</p>
+          <button
+            type="button"
+            className="secondary"
+            disabled={groupPick.length < 2 || busy}
+            onClick={() => void start(() => api.createGroup(groupPick, together))}
+          >
+            {groupPick.length < 2 ? 'Pick at least two' : `Start a group chat with ${groupPick.length}`}
+          </button>
+          <ul className="checklist">
+            {characters?.map((c) => (
+              <li key={c.id}>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={groupPick.includes(c.id)}
+                    onChange={(e) => setGroupPick((p) => (e.target.checked ? [...p, c.id] : p.filter((x) => x !== c.id)).slice(0, 12))}
+                  />
+                  <span className="grow">
+                    {c.name} {c.adult && <AdultBadge />}
+                  </span>
+                  {groupPick.includes(c.id) && <span className="order">{groupPick.indexOf(c.id) + 1}</span>}
+                </label>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <ErrorBanner error={error} onClose={() => setError(null)} />
       {partner ? (
         <label className="toggle together-toggle">

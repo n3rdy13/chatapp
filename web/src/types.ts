@@ -149,8 +149,10 @@ export interface Chat {
   portrait_id?: string | null;
   active_leaf: string | null;
   updated_at?: string;
-  // 'story': the AI writes a book with you (story writer mode).
-  mode?: 'chat' | 'story';
+  // 'story': the AI writes a book with you (story writer mode); 'group': several characters.
+  mode?: 'chat' | 'story' | 'group';
+  // A group chat: how the next speaker is chosen.
+  turn_mode?: TurnMode;
   // Course correction: the note the AI follows, and how often it's made by itself (0: never).
   course_note?: string;
   course_every?: number;
@@ -200,6 +202,8 @@ export interface Message {
   used_backup?: boolean;
   rolls?: { player?: Roll; ai?: { d20: number[]; d100: number } } | null;
   lore_used?: { title: string; reason: string }[] | null;
+  // A group chat: the character who wrote this reply.
+  speaker_id?: string | null;
 }
 
 export interface Roll {
@@ -224,7 +228,51 @@ export interface ChatDetail {
   // Chapters being written by themselves on the server.
   writing?: { done: number; total: number; stop: boolean; by: string } | null;
   write_error?: string | null;
+  // Group chats: the members and their settings.
+  members?: GroupMember[];
+  // The names players go by in this chat (their personas), by user id.
+  persona_names?: Record<string, string>;
 }
+
+export type TurnMode = 'rotate' | 'addressed' | 'smart';
+
+export interface GroupMember {
+  id: string;
+  name: string;
+  portrait_id?: string | null;
+  voice_id?: string | null;
+  joined_at?: string;
+  sees_all: boolean;
+  model: string | null;
+  instructions: string;
+  muted: boolean;
+}
+
+export interface Persona {
+  id: string;
+  name: string;
+  ai_name: string;
+  pronouns: string;
+  appearance: string;
+  personality: string;
+  example_dialogue: string;
+  adult: boolean;
+  is_default: boolean;
+  chat_id: string | null;
+  lorebook_ids: string[];
+}
+export type PersonaDraft = Omit<Persona, 'id' | 'chat_id'> & { chat_id?: string | null };
+export const emptyPersona = (): PersonaDraft => ({
+  name: '',
+  ai_name: '',
+  pronouns: '',
+  appearance: '',
+  personality: '',
+  example_dialogue: '',
+  adult: false,
+  is_default: false,
+  lorebook_ids: [],
+});
 
 // ---- library: lorebooks, rulebooks, scenarios ----
 

@@ -164,13 +164,22 @@ export function registerChatTools(app: FastifyInstance, db: Db, auth: preHandler
     const users = new Map((await db.query<any>('SELECT id, name FROM users')).map((u) => [u.id, u.name]));
     let ai = 'Narrator';
     if (chat.character_id) ai = (await db.query<any>('SELECT name FROM characters WHERE id = $1', [chat.character_id]))[0]?.name ?? ai;
-    return { ai, user: (m: Message) => users.get(m.author_id ?? chat.created_by) ?? 'You', owner: users.get(chat.created_by) ?? 'You' };
+    // A group chat: each reply under the name of the member who wrote it.
+    const speakers = new Map<string, string>(
+      (await db.query<any>('SELECT DISTINCT c.id, c.name FROM messages m JOIN characters c ON c.id = m.speaker_id WHERE m.chat_id = $1', [chat.id])).map((r) => [r.id, r.name]),
+    );
+    return {
+      ai,
+      aiFor: (m: Message) => (m.speaker_id && speakers.get(m.speaker_id)) || ai,
+      user: (m: Message) => users.get(m.author_id ?? chat.created_by) ?? 'You',
+      owner: users.get(chat.created_by) ?? 'You',
+    };
   }
 
   async function exportChat(chat: any, format: 'md' | 'txt' | 'jsonl') {
     const path = (await pathTo(db, chat.active_leaf)).filter((m) => m.role !== 'system');
     const names = await namesFor(chat);
-    const who = (m: Message) => (m.role === 'assistant' ? names.ai : names.user(m));
+    const who = (m: Message) => (m.role === 'assistant' ? names.aiFor(m) : names.user(m));
     const safe = chat.title.replace(/[\\/:*?"<>|\x00-\x1f]/g, '').trim().slice(0, 80) || 'chat';
     if (format === 'jsonl') {
       // SillyTavern's chat format: a header line, then one line per message (with its other versions).
@@ -311,5 +320,8 @@ export function registerChatTools(app: FastifyInstance, db: Db, auth: preHandler
     return reply.code(201).send({ ...(await db.query<any>('SELECT * FROM chats WHERE id = $1', [chatId]))[0], imported: lines.length });
   });
 
-  return { checkCourse };
+  // A short answer from the chat's models (e.g. which group member speaks next).
+  const ask = (chat: any, messages: ChatMsg[]) => deps.complete(chat, messages, 20);
+
+  return { checkCourse, ask };
 }

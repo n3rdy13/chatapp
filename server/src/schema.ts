@@ -347,4 +347,47 @@ CREATE TABLE IF NOT EXISTS quick_replies (
   text        TEXT NOT NULL,
   position    INTEGER NOT NULL DEFAULT 0
 );
+
+-- ---- Group chats and personas ----
+-- A group chat (mode 'group') has several characters, each answering as themselves. Its cast is
+-- chat_characters, with when each joined (a late joiner only knows what came after, unless
+-- sees_all), its own model and instructions, and muted (skipped when taking turns).
+-- turn_mode: 'rotate' (in order), 'addressed' (whoever was named, else in order), 'smart'
+-- (whoever was named, else the model picks, else in order).
+ALTER TABLE chat_characters ADD COLUMN IF NOT EXISTS joined_at TIMESTAMPTZ NOT NULL DEFAULT now();
+ALTER TABLE chat_characters ADD COLUMN IF NOT EXISTS sees_all BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE chat_characters ADD COLUMN IF NOT EXISTS model TEXT;
+ALTER TABLE chat_characters ADD COLUMN IF NOT EXISTS instructions TEXT NOT NULL DEFAULT '';
+ALTER TABLE chat_characters ADD COLUMN IF NOT EXISTS muted BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE chats ADD COLUMN IF NOT EXISTS turn_mode TEXT NOT NULL DEFAULT 'addressed';
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS speaker_id TEXT;
+-- Personas: who you are in a story. name is shown in the app, ai_name is what the AI calls you
+-- (empty: the same). pronouns fill {{sub}}, {{obj}}, {{poss}} and the like. chat_id set: a
+-- temporary persona for that one chat, which can be kept for good.
+CREATE TABLE IF NOT EXISTS personas (
+  id               TEXT PRIMARY KEY,
+  user_id          TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name             TEXT NOT NULL,
+  ai_name          TEXT NOT NULL DEFAULT '',
+  pronouns         TEXT NOT NULL DEFAULT '',
+  appearance       TEXT NOT NULL DEFAULT '',
+  personality      TEXT NOT NULL DEFAULT '',
+  example_dialogue TEXT NOT NULL DEFAULT '',
+  adult            BOOLEAN NOT NULL DEFAULT false,
+  is_default       BOOLEAN NOT NULL DEFAULT false,
+  chat_id          TEXT REFERENCES chats(id) ON DELETE CASCADE,
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS persona_lorebooks (
+  persona_id  TEXT NOT NULL REFERENCES personas(id) ON DELETE CASCADE,
+  lorebook_id TEXT NOT NULL REFERENCES lorebooks(id) ON DELETE CASCADE,
+  PRIMARY KEY (persona_id, lorebook_id)
+);
+-- Which persona each person uses in a chat (none: their default persona, or just their name).
+CREATE TABLE IF NOT EXISTS chat_personas (
+  chat_id     TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  persona_id  TEXT NOT NULL REFERENCES personas(id) ON DELETE CASCADE,
+  PRIMARY KEY (chat_id, user_id)
+);
 `;
