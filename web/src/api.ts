@@ -1,3 +1,4 @@
+import { entryDefaults } from './types';
 import type {
   Backups,
   Framing,
@@ -22,6 +23,12 @@ import type {
   VideoModels,
   VideoQuote,
   LoreEntry,
+  LoreCheck,
+  LoreFileFormat,
+  Generator,
+  GeneratorDraft,
+  ChatGenerator,
+  Variables,
   Lorebook,
   LorebookDraft,
   LibraryKind,
@@ -395,6 +402,27 @@ class Api {
   deleteEntry = (id: string) => this.json<void>('DELETE', `/lore-entries/${id}`);
   importLorebook = (fileBase64: string, fileName: string) =>
     this.json<LorebookDraft>('POST', '/lorebooks/import', { fileBase64, fileName });
+  setLorebookGlobal = (id: string, on: boolean) => this.json<{ global: boolean }>('PUT', `/lorebooks/${id}/global`, { on });
+  lorebookExportLink = (id: string, format: LoreFileFormat) => this.json<{ url: string }>('POST', `/lorebooks/${id}/export-link`, { format });
+  testLore = (body: { text?: string; lorebook_ids?: string[]; chat_id?: string }) =>
+    this.json<{ used: number; checks: LoreCheck[] }>('POST', '/lorebooks/test', body);
+  chatLorebooks = (chatId: string) => this.json<{ ids: string[]; books: Lorebook[] }>('GET', `/chats/${chatId}/lorebooks`);
+  setChatLorebooks = (chatId: string, ids: string[]) => this.json<{ ids: string[]; books: Lorebook[] }>('PUT', `/chats/${chatId}/lorebooks`, { ids });
+
+  // ---- generators, macros and variables ----
+  generators = () => this.json<Generator[]>('GET', '/generators');
+  createGenerator = (d: GeneratorDraft) => this.json<Generator>('POST', '/generators', d);
+  updateGenerator = (id: string, d: GeneratorDraft) => this.json<Generator>('PUT', `/generators/${id}`, d);
+  deleteGenerator = (id: string) => this.json<void>('DELETE', `/generators/${id}`);
+  rollGenerator = (id: string, times = 5) => this.json<{ results: string[] }>('POST', `/generators/${id}/roll`, { times });
+  chatGenerators = (chatId: string) => this.json<ChatGenerator[]>('GET', `/chats/${chatId}/generators`);
+  setChatGenerators = (chatId: string, items: Omit<ChatGenerator, 'name'>[]) => this.json<ChatGenerator[]>('PUT', `/chats/${chatId}/generators`, { items });
+  chatVariables = (chatId: string) => this.json<Variables>('GET', `/chats/${chatId}/variables`);
+  setChatVariable = (chatId: string, name: string, value: string | null) => this.json<Record<string, string>>('PUT', `/chats/${chatId}/variables`, { name, value });
+  myVariables = () => this.json<Record<string, string>>('GET', '/variables');
+  setMyVariable = (name: string, value: string | null) => this.json<Record<string, string>>('PUT', '/variables', { name, value });
+  testMacros = (text: string, chatId?: string) =>
+    this.json<{ text: string; chat: Record<string, string>; mine: Record<string, string>; rolled: { name: string; result: string }[] }>('POST', '/macros/test', { text, chat_id: chatId });
 
   // ---- rulebooks ----
   rulebooks = () => this.json<Rulebook[]>('GET', '/rulebooks');
@@ -598,14 +626,7 @@ class Api {
   }
 }
 
-const stripId = ({ title, keys, content, always_on, enabled, priority }: LoreEntry) => ({
-  title,
-  keys,
-  content,
-  always_on,
-  enabled,
-  priority,
-});
+const stripId = ({ id: _id, ...e }: LoreEntry) => ({ ...entryDefaults, ...e });
 
 export const api = new Api();
 

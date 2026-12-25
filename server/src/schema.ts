@@ -390,4 +390,59 @@ CREATE TABLE IF NOT EXISTS chat_personas (
   persona_id  TEXT NOT NULL REFERENCES personas(id) ON DELETE CASCADE,
   PRIMARY KEY (chat_id, user_id)
 );
+-- ---- World building ----
+-- Lore entries: second words (and how they combine with the first), where the note goes,
+-- the chance it's used, and how words match. See lore.ts.
+ALTER TABLE lore_entries ADD COLUMN IF NOT EXISTS secondary_keys TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE lore_entries ADD COLUMN IF NOT EXISTS logic TEXT NOT NULL DEFAULT 'and_any';
+ALTER TABLE lore_entries ADD COLUMN IF NOT EXISTS position TEXT NOT NULL DEFAULT 'after';
+ALTER TABLE lore_entries ADD COLUMN IF NOT EXISTS depth INTEGER NOT NULL DEFAULT 4;
+ALTER TABLE lore_entries ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'system';
+ALTER TABLE lore_entries ADD COLUMN IF NOT EXISTS probability INTEGER NOT NULL DEFAULT 100;
+ALTER TABLE lore_entries ADD COLUMN IF NOT EXISTS case_sensitive BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE lore_entries ADD COLUMN IF NOT EXISTS whole_words BOOLEAN NOT NULL DEFAULT true;
+-- Lorebooks someone uses in all their chats, and ones added to one chat.
+CREATE TABLE IF NOT EXISTS lorebook_global (
+  user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  lorebook_id TEXT NOT NULL REFERENCES lorebooks(id) ON DELETE CASCADE,
+  PRIMARY KEY (user_id, lorebook_id)
+);
+CREATE TABLE IF NOT EXISTS chat_lorebooks (
+  chat_id     TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  lorebook_id TEXT NOT NULL REFERENCES lorebooks(id) ON DELETE CASCADE,
+  PRIMARY KEY (chat_id, lorebook_id)
+);
+-- Generators: lists of weighted choices rolled with {{gen::name}}, every turn, or by the AI.
+-- items is a JSON array of { text, weight }.
+CREATE TABLE IF NOT EXISTS generators (
+  id          TEXT PRIMARY KEY,
+  created_by  TEXT NOT NULL REFERENCES users(id),
+  name        TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  items       TEXT NOT NULL DEFAULT '[]',
+  adult       BOOLEAN NOT NULL DEFAULT false,
+  shared      BOOLEAN NOT NULL DEFAULT false,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS chat_generators (
+  chat_id      TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  generator_id TEXT NOT NULL REFERENCES generators(id) ON DELETE CASCADE,
+  each_turn    BOOLEAN NOT NULL DEFAULT false,
+  ai_can_roll  BOOLEAN NOT NULL DEFAULT false,
+  PRIMARY KEY (chat_id, generator_id)
+);
+-- Macro variables: {{setvar::name::value}} keeps one per chat, {{setglobalvar}} one per person.
+CREATE TABLE IF NOT EXISTS chat_variables (
+  chat_id    TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  name       TEXT NOT NULL,
+  value      TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (chat_id, name)
+);
+CREATE TABLE IF NOT EXISTS user_variables (
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name       TEXT NOT NULL,
+  value      TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (user_id, name)
+);
 `;

@@ -36,7 +36,8 @@ export interface PromptOpts {
   // Who the AI plays. A character chat has one; a scenario has zero or more.
   cast: PromptCharacter[];
   scenario?: PromptScenario | null;
-  lore?: { title: string; content: string }[];
+  // World notes. 'before' ones go before the characters, the rest after them.
+  lore?: { title: string; content: string; position?: string }[];
   rulebook?: PromptRulebook | null;
   // Dice the server rolled for the AI this turn, if the rulebook asks for them.
   aiDice?: { d20: number[]; d100: number } | null;
@@ -99,6 +100,10 @@ function personaBlock(p: PromptPersona): string {
   return parts.length ? `### ${p.name}\n${parts.join('\n')}` : '';
 }
 
+function worldNotes(lore: { title: string; content: string }[]): string {
+  return `## World notes\nBackground that matters right now. Use it naturally; don't recite it.\n\n${lore.map((l) => `### ${l.title}\n${l.content.trim()}`).join('\n\n')}`;
+}
+
 function groupNote(players: string[]): string {
   return `## Playing together\n${players.join(' and ')} are playing this story together, each as their own character. Each of their messages starts with the writer's name. Reply to what everyone has just done, give each of them something to react to, and keep track of who did what.`;
 }
@@ -137,9 +142,12 @@ export function buildPrompt(opts: PromptOpts): ChatMsg[] {
   const own = instructions.own?.trim() ?? '';
   const replace = !!own && !!instructions.replaceBuiltIn;
   // The opening instruction: the app's own, or yours in its place.
+  // World notes marked "before the characters" come right after it.
+  const beforeLore = lore.filter((l) => l.position === 'before');
   const opening = (builtIn: string) => {
     parts.push(replace ? own : builtIn);
     if (own && !replace) parts.push(`## Instructions\n${own}`);
+    if (beforeLore.length) parts.push(worldNotes(beforeLore));
   };
 
   const g = opts.group;
@@ -193,13 +201,8 @@ export function buildPrompt(opts: PromptOpts): ChatMsg[] {
   const personas = (opts.personas ?? []).map(personaBlock).filter(Boolean);
   if (personas.length) parts.push(`## Who ${group ? 'the players are' : `${playerName} is`}\n${personas.join('\n\n')}`);
 
-  if (lore.length) {
-    parts.push(
-      `## World notes\nBackground that matters right now. Use it naturally; don't recite it.\n\n${lore
-        .map((l) => `### ${l.title}\n${l.content.trim()}`)
-        .join('\n\n')}`,
-    );
-  }
+  const afterLore = lore.filter((l) => l.position !== 'before');
+  if (afterLore.length) parts.push(worldNotes(afterLore));
 
   if (rulebook) {
     const ruleParts: string[] = [];

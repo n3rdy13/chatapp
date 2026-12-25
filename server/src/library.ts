@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { Db } from './db.js';
 import { newId } from './db.js';
 import { readCardJson } from './cards.js';
-import { LORE_LIMITS, MAX_LORE_CHARS, normalizeLorebook, type ImportedLorebook, type LoreEntry } from './lore.js';
+import { LORE_LIMITS, LORE_LOGICS, LORE_POSITIONS, LORE_ROLES, MAX_LORE_CHARS, normalizeLorebook, type ImportedLorebook, type LoreEntry } from './lore.js';
 
 // The library beyond characters: lorebooks, rulebooks and scenarios.
 // Like characters, anything marked adult is invisible while the adult profile is locked.
@@ -15,8 +15,8 @@ import { LORE_LIMITS, MAX_LORE_CHARS, normalizeLorebook, type ImportedLorebook, 
 
 export const isUnlocked = (req: FastifyRequest) => req.headers['x-adult-unlocked'] === '1';
 
-export type LibraryTable = 'lorebooks' | 'rulebooks' | 'scenarios' | 'characters';
-export const LIBRARY_TABLES: LibraryTable[] = ['characters', 'scenarios', 'lorebooks', 'rulebooks'];
+export type LibraryTable = 'lorebooks' | 'rulebooks' | 'scenarios' | 'characters' | 'generators';
+export const LIBRARY_TABLES: LibraryTable[] = ['characters', 'scenarios', 'lorebooks', 'rulebooks', 'generators'];
 
 // May this person see this row right now?
 export const canSee = (row: any, req: FastifyRequest) =>
@@ -68,7 +68,36 @@ const entryBody = z.object({
   always_on: z.boolean().default(false),
   enabled: z.boolean().default(true),
   priority: z.number().int().min(-L.priority).max(L.priority).default(0),
+  secondary_keys: z.array(z.string().max(L.keyLength)).max(L.keys).default([]),
+  logic: z.enum(LORE_LOGICS as [string, ...string[]]).default('and_any'),
+  position: z.enum(LORE_POSITIONS as [string, ...string[]]).default('after'),
+  depth: z.number().int().min(0).max(L.depth).default(4),
+  role: z.enum(LORE_ROLES as [string, ...string[]]).default('system'),
+  probability: z.number().int().min(0).max(100).default(100),
+  case_sensitive: z.boolean().default(false),
+  whole_words: z.boolean().default(true),
 });
+type EntryBody = z.infer<typeof entryBody>;
+
+// The columns an entry is saved with, in order (placeholders start at 3, after id and book).
+const ENTRY_COLUMNS = 'title, keys, content, always_on, enabled, priority, secondary_keys, logic, position, depth, role, probability, case_sensitive, whole_words';
+const entryValues = (e: EntryBody) => [
+  e.title,
+  JSON.stringify(cleanKeys(e.keys)),
+  e.content,
+  e.always_on,
+  e.enabled,
+  e.priority,
+  JSON.stringify(cleanKeys(e.secondary_keys)),
+  e.logic,
+  e.position,
+  e.depth,
+  e.role,
+  e.probability,
+  e.case_sensitive,
+  e.whole_words,
+];
+const ENTRY_PLACES = Array.from({ length: 14 }, (_, i) => '$' + (i + 3)).join(',');
 
 const lorebookBody = z.object({
   name: z.string().min(1).max(L.name),
@@ -92,6 +121,9 @@ function loreBodyError(error: z.ZodError): string {
     content: 'text',
     priority: 'priority',
     entries: 'entries',
+    secondary_keys: 'second words',
+    depth: 'depth',
+    probability: 'chance',
   };
   const path = issue.path;
   const parts: string[] = [];
@@ -131,17 +163,16 @@ const scenarioBody = z.object({
   lorebook_ids: z.array(z.string()).max(20).default([]),
 });
 
-export const entryFromRow = (r: any): LoreEntry => ({
-  ...r,
-  keys: (() => {
-    try {
-      const k = JSON.parse(r.keys);
-      return Array.isArray(k) ? k : [];
-    } catch {
-      return [];
-    }
-  })(),
-});
+const jsonList = (text: string) => {
+  try {
+    const k = JSON.parse(text ?? '[]');
+    return Array.isArray(k) ? k : [];
+  } catch {
+    return [];
+  }
+};
+
+export const entryFromRow = (r: any): LoreEntry => ({ ...r, keys: jsonList(r.keys), secondary_keys: jsonList(r.secondary_keys) });
 
 const cleanKeys = (keys: string[]) => [...new Set(keys.map((k) => k.trim()).filter(Boolean))];
 
@@ -200,19 +231,17 @@ export function registerLibrary(app: FastifyInstance, db: Db, auth: preHandlerHo
   // ================= lorebooks =================
   app.get('/lorebooks', { preHandler: auth }, async (req) =>
     db.query(
-      `SELECT l.*, (SELECT count(*)::int FROM lore_entries e WHERE e.lorebook_id = l.id) AS entry_count
+      `SELECT l.*, (SELECT count(*)::int FROM lore_entries e WHERE e.lorebook_id = l.id) AS entry_count,
+         EXISTS (SELECT 1 FROM lorebook_global g WHERE g.lorebook_id = l.id AND g.user_id = $2) AS global
        FROM lorebooks l WHERE ($1::boolean OR l.adult = false) AND ${seeSql(2, 'l.')} ORDER BY l.name`,
       [isUnlocked(req), req.user!.id],
     ).then((rows) => withOwner(db, rows as any[], req)),
   );
 
-  async function insertEntries(bookId: string, entries: z.infer<typeof entryBody>[]) {
-    for (const e of entries) {
-      await db.query(
-        `INSERT INTO lore_entries (id, lorebook_id, title, keys, content, always_on, enabled, priority)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-        [newId(), bookId, e.title, JSON.stringify(cleanKeys(e.keys)), e.content, e.always_on, e.enabled, e.priority],
-      );
+  async function insertEntries(bookId: string, entries: Partial<EntryBody>[]) {
+    for (const raw of entries) {
+      const e = entryBody.parse({ ...raw, keys: raw.keys ?? [] });
+      await db.query(`INSERT INTO lore_entries (id, lorebook_id, ${ENTRY_COLUMNS}) VALUES ($1,$2,${ENTRY_PLACES})`, [newId(), bookId, ...entryValues(e)]);
     }
   }
 
@@ -237,7 +266,8 @@ export function registerLibrary(app: FastifyInstance, db: Db, auth: preHandlerHo
       'SELECT * FROM lore_entries WHERE lorebook_id = $1 ORDER BY always_on DESC, priority DESC, title',
       [bookId],
     );
-    return { ...(await withOwner(db, [book], req))[0], entries: entries.map(entryFromRow) };
+    const global = (await db.query('SELECT 1 FROM lorebook_global WHERE lorebook_id = $1 AND user_id = $2', [bookId, req.user!.id])).length > 0;
+    return { ...(await withOwner(db, [book], req))[0], global, entries: entries.map(entryFromRow) };
   }
 
   app.get('/lorebooks/:id', { preHandler: auth }, async (req, reply) => {
@@ -270,11 +300,11 @@ export function registerLibrary(app: FastifyInstance, db: Db, auth: preHandlerHo
     if (!body.success) return reply.code(400).send({ error: loreBodyError(body.error) });
     if (!(await owned('lorebooks', id(req), req, reply))) return reply;
     const e = body.data;
-    const rows = await db.query(
-      `INSERT INTO lore_entries (id, lorebook_id, title, keys, content, always_on, enabled, priority)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
-      [newId(), id(req), e.title, JSON.stringify(cleanKeys(e.keys)), e.content, e.always_on, e.enabled, e.priority],
-    );
+    const rows = await db.query(`INSERT INTO lore_entries (id, lorebook_id, ${ENTRY_COLUMNS}) VALUES ($1,$2,${ENTRY_PLACES}) RETURNING *`, [
+      newId(),
+      id(req),
+      ...entryValues(e),
+    ]);
     await db.query('UPDATE lorebooks SET updated_at = now() WHERE id = $1', [id(req)]);
     return reply.code(201).send(entryFromRow(rows[0]));
   });
@@ -294,10 +324,8 @@ export function registerLibrary(app: FastifyInstance, db: Db, auth: preHandlerHo
     if (!body.success) return reply.code(400).send({ error: loreBodyError(body.error) });
     if (!(await entryOwned(id(req), req, reply))) return reply;
     const e = body.data;
-    const rows = await db.query(
-      `UPDATE lore_entries SET title=$2, keys=$3, content=$4, always_on=$5, enabled=$6, priority=$7 WHERE id=$1 RETURNING *`,
-      [id(req), e.title, JSON.stringify(cleanKeys(e.keys)), e.content, e.always_on, e.enabled, e.priority],
-    );
+    const sets = ENTRY_COLUMNS.split(', ').map((c, i) => c + '=$' + (i + 2)).join(', ');
+    const rows = await db.query(`UPDATE lore_entries SET ${sets} WHERE id=$1 RETURNING *`, [id(req), ...entryValues(e)]);
     return entryFromRow(rows[0]);
   });
 
@@ -314,7 +342,7 @@ export function registerLibrary(app: FastifyInstance, db: Db, auth: preHandlerHo
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
     try {
       const raw = readCardJson(Buffer.from(body.data.fileBase64, 'base64'));
-      const fallback = body.data.fileName?.replace(/\.(json|png)$/i, '') || 'Imported lorebook';
+      const fallback = body.data.fileName?.replace(/\.(json|png|lorebook)$/i, '') || 'Imported lorebook';
       return normalizeLorebook(raw, fallback);
     } catch (e: any) {
       return reply.code(422).send({ error: `could not read lorebook: ${e.message}` });
@@ -513,6 +541,13 @@ export function registerLibrary(app: FastifyInstance, db: Db, auth: preHandlerHo
       const entries = (await db.query<any>('SELECT * FROM lore_entries WHERE lorebook_id = $1', [row.id])).map(entryFromRow);
       await insertEntries(newRowId, entries as any);
       return reply.code(201).send(await lorebookWithEntries(newRowId, req));
+    }
+    if (table === 'generators') {
+      const rows = await db.query(
+        'INSERT INTO generators (id, created_by, name, description, items, adult) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *',
+        [newRowId, me, name, row.description, row.items, row.adult],
+      );
+      return reply.code(201).send((await withOwner(db, rows.map((r: any) => ({ ...r, items: jsonList(r.items) })), req))[0]);
     }
     if (table === 'rulebooks') {
       const rows = await db.query(

@@ -1,5 +1,5 @@
 import { isPng, placeholderPng, writePngText } from './png.js';
-import type { LoreEntry } from './lore.js';
+import { toCardEntry, type LoreEntry } from './lore.js';
 
 // Writes a character back out as a standard card that other apps read:
 //   - JSON: a Tavern V2 card, with the old V1 fields copied to the top level for older apps
@@ -58,22 +58,7 @@ function characterBook(c: ExportCharacter, books: ExportBook[]) {
     token_budget: Math.round(books.reduce((s, b) => s + b.budget, 0) / 4),
     recursive_scanning: false,
     extensions: {},
-    entries: entries.map((e) => ({
-      id: n++,
-      keys: e.keys,
-      content: e.content,
-      extensions: {},
-      enabled: e.enabled,
-      insertion_order: e.priority,
-      priority: e.priority,
-      constant: e.always_on,
-      name: e.title,
-      comment: e.title,
-      selective: false,
-      secondary_keys: [],
-      case_sensitive: false,
-      position: 'before_char',
-    })),
+    entries: entries.map((e) => toCardEntry(e, n++)),
   };
 }
 

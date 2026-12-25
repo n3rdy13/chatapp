@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorText, fileToBase64 } from '../api';
 import { useApp } from '../state';
-import { emptyEntry, emptyLorebook, type LoreEntry, type Lorebook, type LorebookDraft, type Owned } from '../types';
+import { emptyEntry, emptyLorebook, entryDefaults, type LoreEntry, type LoreFileFormat, type LoreLogic, type LorePosition, type LoreRole, type Lorebook, type LorebookDraft, type Owned } from '../types';
 import { AdultBadge, Empty, ErrorBanner, Sheet } from '../ui';
 import { AdultToggle, LibraryHeader, OwnerTag, readOnly, Sharing } from './LibraryParts';
+import { openDownload } from './ChatControls';
+import { LoreTesterSheet, MacroTesterSheet } from './WorldParts';
 
 export interface Editing {
   id: string | null;
@@ -57,13 +59,13 @@ export function Lorebooks() {
         section="lorebooks"
         add={[
           { label: 'New lorebook', icon: 'edit', onClick: () => setEditing({ id: null, draft: emptyLorebook() }) },
-          { label: 'Import lorebook (JSON or card)', icon: 'upload', onClick: () => fileInput.current?.click() },
+          { label: 'Import lorebook (SillyTavern, NovelAI, Agnai, RisuAI or a card)', icon: 'upload', onClick: () => fileInput.current?.click() },
         ]}
       />
       <input
         ref={fileInput}
         type="file"
-        accept=".json,.png,application/json,image/png"
+        accept=".json,.lorebook,.png,application/json,image/png"
         hidden
         onChange={(e) => void onImport(e.target.files?.[0])}
       />
@@ -85,6 +87,7 @@ export function Lorebooks() {
                   </div>
                   <div className="row-sub">
                     {b.entry_count ?? 0} {b.entry_count === 1 ? 'note' : 'notes'}
+                    {b.global ? ' · in all your chats' : ''}
                     {b.description ? ` · ${b.description}` : ''}
                   </div>
                 </div>
@@ -113,17 +116,47 @@ export function Lorebooks() {
 }
 
 // Entries being edited carry a stable key and the trigger words as typed.
-type DraftEntry = LoreEntry & { _key: string; keysText: string };
+type DraftEntry = LoreEntry & { _key: string; keysText: string; secondText: string };
 let nextKey = 0;
-const toDraft = (e: LoreEntry): DraftEntry => ({ ...e, _key: `e${nextKey++}`, keysText: e.keys.join(', ') });
-const fromDraft = ({ _key, keysText, ...e }: DraftEntry): LoreEntry => ({
-  ...e,
-  title: e.title.trim() || keysText.split(',')[0]?.trim() || 'Untitled',
-  keys: keysText
+const toDraft = (raw: LoreEntry): DraftEntry => {
+  const e = { ...entryDefaults, ...raw, secondary_keys: raw.secondary_keys ?? [] };
+  return { ...e, _key: `e${nextKey++}`, keysText: e.keys.join(', '), secondText: e.secondary_keys.join(', ') };
+};
+const words = (text: string) =>
+  text
     .split(',')
     .map((k) => k.trim())
-    .filter(Boolean),
+    .filter(Boolean);
+const fromDraft = ({ _key, keysText, secondText, ...e }: DraftEntry): LoreEntry => ({
+  ...e,
+  title: e.title.trim() || keysText.split(',')[0]?.trim() || 'Untitled',
+  keys: words(keysText),
+  secondary_keys: words(secondText),
 });
+
+const LOGIC_LABEL: Record<LoreLogic, string> = {
+  and_any: 'Also needs one of these',
+  and_all: 'Also needs all of these',
+  not_any: 'Not if any of these come up',
+  not_all: 'Not if all of these come up',
+};
+const POSITION_LABEL: Record<LorePosition, string> = {
+  after: 'After the characters',
+  before: 'Before the characters',
+  depth: 'In among the messages',
+};
+const ROLE_LABEL: Record<LoreRole, string> = { system: 'A note from the app', user: 'You', assistant: 'The AI' };
+
+// The short summary under a closed note.
+function entrySummary(e: DraftEntry) {
+  const parts = [e.always_on ? 'Always included' : e.keysText ? `When: ${e.keysText}` : 'No trigger words yet'];
+  if (!e.always_on && e.secondText.trim()) parts.push(`${e.logic.startsWith('not') ? 'not with' : 'and'}: ${e.secondText}`);
+  if (e.position === 'depth') parts.push(`${e.depth} back in the messages`);
+  if (e.position === 'before') parts.push('before the characters');
+  if (e.probability < 100) parts.push(`${e.probability}% chance`);
+  if (!e.enabled) parts.push('off');
+  return parts.join(' · ');
+}
 const same = (a: LoreEntry, b: LoreEntry) => JSON.stringify(a) === JSON.stringify(b);
 
 export function LorebookEditor({
@@ -144,6 +177,9 @@ export function LorebookEditor({
   const [draft, setDraft] = useState(editing.draft);
   const [entries, setEntries] = useState<DraftEntry[]>(() => editing.draft.entries.map(toDraft));
   const [openKey, setOpenKey] = useState<string | null>(null);
+  const [moreKey, setMoreKey] = useState<string | null>(null);
+  const [global, setGlobal] = useState(!!(editing.item as Lorebook | undefined)?.global);
+  const [tool, setTool] = useState<'test' | 'macros' | 'export' | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const set = <K extends keyof LorebookDraft>(k: K, v: LorebookDraft[K]) => setDraft((d) => ({ ...d, [k]: v }));
@@ -164,7 +200,9 @@ export function LorebookEditor({
       const book = { ...draft, name: draft.name.trim(), adult: !!draft.adult };
       let savedId = editing.id;
       if (!editing.id) {
-        savedId = (await api.createLorebook({ ...book, entries: list })).id;
+        const { format: _format, ...plain } = book;
+        savedId = (await api.createLorebook({ ...plain, entries: list })).id;
+        if (global) await api.setLorebookGlobal(savedId, true);
       } else {
         await api.updateLorebook(editing.id, book);
         // Save only what changed.
@@ -180,6 +218,28 @@ export function LorebookEditor({
     } catch (e) {
       setError(errorText(e));
       setSaving(false);
+    }
+  };
+
+  // Used in all your chats (yours alone, even for a lorebook shared with you). Saved straight away.
+  const changeGlobal = async (on: boolean) => {
+    setGlobal(on);
+    if (!editing.id) return;
+    try {
+      await api.setLorebookGlobal(editing.id, on);
+    } catch (e) {
+      setGlobal(!on);
+      setError(errorText(e));
+    }
+  };
+
+  const exportAs = async (format: LoreFileFormat) => {
+    if (!editing.id) return;
+    setTool(null);
+    try {
+      openDownload((await api.lorebookExportLink(editing.id, format)).url);
+    } catch (e) {
+      setError(errorText(e));
     }
   };
 
@@ -206,6 +266,7 @@ export function LorebookEditor({
       }
     >
       <div className="form">
+        {draft.format && !editing.id && <p className="hint">Read from a {draft.format}. Nothing is saved until you tap Save.</p>}
         {locked && editing.item && <Sharing<Lorebook> kind="lorebooks" item={editing.item} onCopied={copied} />}
         <fieldset className="bare" disabled={locked}>
         <label className="field">
@@ -247,6 +308,14 @@ export function LorebookEditor({
         </p>
         <AdultToggle checked={!!draft.adult} onChange={(v) => set('adult', v)} what="lorebook" />
         </fieldset>
+        <label className="toggle">
+          <input type="checkbox" checked={global} onChange={(e) => void changeGlobal(e.target.checked)} />
+          <span>Use in all my chats</span>
+        </label>
+        <p className="hint">
+          Otherwise it's used where it's added: to a character, a scenario, a persona, or one chat (Chat options › World).{' '}
+          {draft.adult ? 'Being adult, it only goes into adult chats.' : ''}
+        </p>
 
         <div className="entries-head">
           <h3>
@@ -296,13 +365,95 @@ export function LorebookEditor({
                     <span>On</span>
                   </label>
                   <label className="field">
-                    <span>Priority</span>
+                    <span>Priority (higher goes first)</span>
                     <input
                       type="number"
                       value={e.priority}
                       onChange={(ev) => setEntry(e._key, { priority: Math.max(-1000, Math.min(1000, Number(ev.target.value) || 0)) })}
                     />
                   </label>
+                  <button type="button" className="text-btn small" onClick={() => setMoreKey(moreKey === e._key ? null : e._key)} aria-expanded={moreKey === e._key}>
+                    {moreKey === e._key ? 'Fewer options' : 'More options (second words, where it goes, chance)'}
+                  </button>
+                  {moreKey === e._key && (
+                    <div className="entry-more">
+                      <label className="field">
+                        <span>Second words (separate with commas)</span>
+                        <input
+                          value={e.secondText}
+                          placeholder="e.g. fire, smoke"
+                          disabled={e.always_on}
+                          onChange={(ev) => setEntry(e._key, { secondText: ev.target.value })}
+                        />
+                      </label>
+                      <label className="field">
+                        <span>How the second words count</span>
+                        <select value={e.logic} disabled={e.always_on} onChange={(ev) => setEntry(e._key, { logic: ev.target.value as LoreLogic })}>
+                          {(Object.keys(LOGIC_LABEL) as LoreLogic[]).map((k) => (
+                            <option key={k} value={k}>
+                              {LOGIC_LABEL[k]}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="field">
+                        <span>Where the note goes</span>
+                        <select value={e.position} onChange={(ev) => setEntry(e._key, { position: ev.target.value as LorePosition })}>
+                          {(Object.keys(POSITION_LABEL) as LorePosition[]).map((k) => (
+                            <option key={k} value={k}>
+                              {POSITION_LABEL[k]}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      {e.position === 'depth' && (
+                        <div className="inline">
+                          <label className="field grow">
+                            <span>Messages back from the newest</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={100}
+                              value={e.depth}
+                              onChange={(ev) => setEntry(e._key, { depth: Math.max(0, Math.min(100, Number(ev.target.value) || 0)) })}
+                            />
+                          </label>
+                          <label className="field grow">
+                            <span>As if from</span>
+                            <select value={e.role} onChange={(ev) => setEntry(e._key, { role: ev.target.value as LoreRole })}>
+                              {(Object.keys(ROLE_LABEL) as LoreRole[]).map((k) => (
+                                <option key={k} value={k}>
+                                  {ROLE_LABEL[k]}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        </div>
+                      )}
+                      <label className="field">
+                        <span>Chance it's used when it comes up (%)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          value={e.probability}
+                          onChange={(ev) => setEntry(e._key, { probability: Math.max(0, Math.min(100, Number(ev.target.value) || 0)) })}
+                        />
+                      </label>
+                      <label className="toggle">
+                        <input type="checkbox" checked={e.case_sensitive} onChange={(ev) => setEntry(e._key, { case_sensitive: ev.target.checked })} />
+                        <span>Capital letters must match</span>
+                      </label>
+                      <label className="toggle">
+                        <input type="checkbox" checked={e.whole_words} onChange={(ev) => setEntry(e._key, { whole_words: ev.target.checked })} />
+                        <span>Whole words only (“elf” won’t match “shelf”)</span>
+                      </label>
+                      <p className="hint">
+                        A trigger word written between slashes, like <span className="mono">/dragons?/i</span>, is a pattern (a regular expression). Notes
+                        can use macros such as <span className="mono">{'{{random::a::b}}'}</span>.
+                      </p>
+                    </div>
+                  )}
                   </fieldset>
                   <div className="inline">
                     <button type="button" className="secondary" onClick={() => setOpenKey(null)}>
@@ -322,16 +473,42 @@ export function LorebookEditor({
               ) : (
                 <button type="button" className="entry-summary" onClick={() => setOpenKey(e._key)}>
                   <span className="row-title">{e.title || e.keysText.split(',')[0] || 'Untitled'}</span>
-                  <span className="row-sub">
-                    {e.always_on ? 'Always included' : e.keysText ? `When: ${e.keysText}` : 'No trigger words yet'}
-                    {e.enabled ? '' : ' · off'}
-                  </span>
+                  <span className="row-sub">{entrySummary(e)}</span>
                 </button>
               )}
             </li>
           ))}
         </ul>
 
+        {editing.id && (
+          <div className="inline wrap">
+            <button type="button" className="secondary" onClick={() => setTool('test')}>
+              🔎 Test notes
+            </button>
+            <button type="button" className="secondary" onClick={() => setTool(tool === 'export' ? null : 'export')}>
+              Export
+            </button>
+            <button type="button" className="secondary" onClick={() => setTool('macros')}>
+              🧪 Try macros
+            </button>
+          </div>
+        )}
+        {editing.id && <p className="hint">Testing uses the saved notes.</p>}
+        {tool === 'export' && (
+          <div className="chip-row">
+            <button type="button" className="pill" onClick={() => void exportAs('st')}>
+              SillyTavern World Info
+            </button>
+            <button type="button" className="pill" onClick={() => void exportAs('novelai')}>
+              NovelAI lorebook
+            </button>
+            <button type="button" className="pill" onClick={() => void exportAs('agnai')}>
+              Agnai memory book
+            </button>
+          </div>
+        )}
+        {tool === 'test' && editing.id && <LoreTesterSheet lorebookIds={[editing.id]} onClose={() => setTool(null)} />}
+        {tool === 'macros' && <MacroTesterSheet onClose={() => setTool(null)} />}
         {!locked && editing.item && <Sharing<Lorebook> kind="lorebooks" item={editing.item} onCopied={copied} />}
         {error && <p className="form-error">{error}</p>}
         {editing.id && !locked && (

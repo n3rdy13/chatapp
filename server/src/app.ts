@@ -38,6 +38,9 @@ import { extractDeviceTags } from './device.js';
 import { applySteer, joinContinuation, openingOf, steerSchema, type Steer } from './steer.js';
 import { registerChatTools } from './chatTools.js';
 import { aiNameOf, personasFor, registerPersonas } from './personas.js';
+import { registerWorld } from './world.js';
+import { AI_MACROS, runMacros } from './macros.js';
+import { insertAtDepth } from './lore.js';
 import { findKey } from './lore.js';
 
 const characterBody = z.object({
@@ -245,6 +248,17 @@ export function buildApp(opts: {
     adultReady,
     noAdultModel: NO_ADULT_MODEL,
     removePicture: (id) => pictures.comicKit.removePicture(id),
+  });
+  const world = registerWorld(app, db, auth, {
+    chatFor,
+    visible: library.visible,
+    owned: library.owned,
+    chatBooks: async (chat) => {
+      const ctx = await chatContext(chat);
+      const players = await playersOf(chat);
+      const personas = await personasFor(db, chat, players.map((p) => p.id));
+      return booksFor(chat, ctx.books, [...personas.values()].map((p) => p.id), players.map((p) => p.id));
+    },
   });
 
   // Who can see a chat: the person who started it, or both of you if you play it together.
@@ -1097,11 +1111,25 @@ export function buildApp(opts: {
     // Steering for this reply only; earlier versions' openings to avoid; or a reply to continue.
     extra: { steer?: Steer; avoid?: string[]; continueOf?: { content: string }; speakerId?: string } = {},
   ) {
-    const { messages, lore, dice, players, path, story, speaker } = await promptFor(chat, leafId, user, devicePatterns, extra.speakerId);
-    return finishReply(chat, leafId, sender, onPiece, extra, { messages, lore, dice, players, path, story, speaker });
+    const { messages, lore, dice, players, path, story, speaker, turnRolls, aiRoll } = await promptFor(chat, leafId, user, devicePatterns, extra.speakerId);
+    return finishReply(chat, leafId, sender, onPiece, extra, { messages, lore, dice, players, path, story, speaker, turnRolls, aiRoll });
   }
 
   // Everything the AI is sent for the next message after `leafId`, as it would be for a reply.
+  // A chat's lorebooks plus its personas', the ones added to just this chat and the ones each
+  // player uses in all their chats (nothing adult in a normal chat).
+  async function booksFor(chat: any, books: Lorebook[], personaIds: string[], playerIds: string[]) {
+    const out = [...books];
+    const more = await db.query<any>(
+      `SELECT l.* FROM persona_lorebooks pl JOIN lorebooks l ON l.id = pl.lorebook_id WHERE pl.persona_id = ANY($1)
+       UNION SELECT l.* FROM chat_lorebooks cl JOIN lorebooks l ON l.id = cl.lorebook_id WHERE cl.chat_id = $2
+       UNION SELECT l.* FROM lorebook_global g JOIN lorebooks l ON l.id = g.lorebook_id WHERE g.user_id = ANY($3) AND (l.created_by = g.user_id OR l.shared)`,
+      [personaIds, chat.id, playerIds],
+    );
+    for (const b of more) if ((chat.adult || !b.adult) && !out.some((x: any) => x.id === b.id)) out.push(b);
+    return out;
+  }
+
   async function promptFor(chat: any, leafId: string, user: { id: string; name: string }, devicePatterns: string[] = [], speakerId?: string) {
     const ctx = await chatContext(chat);
     const realPlayers = await playersOf(chat);
@@ -1114,12 +1142,8 @@ export function buildApp(opts: {
     ).map((r) => r.fact);
     let path = await pathTo(db, leafId);
     const story = chat.mode === 'story';
-    // A persona's lorebooks come along (nothing adult in a normal chat).
-    const personaBooks = await db.query<any>(
-      'SELECT l.* FROM persona_lorebooks pl JOIN lorebooks l ON l.id = pl.lorebook_id WHERE pl.persona_id = ANY($1)',
-      [[...personas.values()].map((p) => p.id)],
-    );
-    for (const b of personaBooks) if ((chat.adult || !b.adult) && !ctx.books.some((x: any) => x.id === b.id)) ctx.books.push(b);
+    // Personas', this chat's own and everyone's global lorebooks come along too.
+    ctx.books = await booksFor(chat, ctx.books, [...personas.values()].map((p) => p.id), realPlayers.map((p) => p.id));
 
     // A group chat: who speaks next, and what they know (a late joiner only what came after).
     let group: { speaker: any; others: any[]; speakerOf: Record<string, string> } | null = null;
@@ -1145,6 +1169,8 @@ export function buildApp(opts: {
       ? (await db.query<any>('SELECT * FROM lore_entries WHERE lorebook_id = ANY($1)', [ctx.books.map((b) => b.id)])).map(entryFromRow)
       : [];
     const lore = chooseLore(ctx.books, entries, path.map((m) => m.content));
+    const loreText = (l: (typeof lore)[number]) => ({ title: l.entry.title, content: l.entry.content, position: l.entry.position ?? 'after' });
+    const placedLore = lore.filter((l) => l.entry.position !== 'depth').map(loreText);
     const dice = !story && ctx.rulebook?.ai_dice ? rollAiDice() : null;
     const own = [await settings.option('system_prompt'), chat.adult ? await settings.option('system_prompt_adult') : '']
       .map((t) => t.trim())
@@ -1158,7 +1184,7 @@ export function buildApp(opts: {
           options: storyOf(chat),
           cast: ctx.cast,
           scenario: ctx.scenario,
-          lore: lore.map((l) => ({ title: l.entry.title, content: l.entry.content })),
+          lore: placedLore,
           memories,
           path,
           authors: players.map((p) => p.name),
@@ -1171,7 +1197,7 @@ export function buildApp(opts: {
       : buildPrompt({
           cast: ctx.cast,
           scenario: ctx.scenario,
-          lore: lore.map((l) => ({ title: l.entry.title, content: l.entry.content })),
+          lore: placedLore,
           rulebook: ctx.rulebook,
           aiDice: dice,
           memories,
@@ -1188,7 +1214,54 @@ export function buildApp(opts: {
           personas: players.map((p) => personas.get(p.id)).filter((p): p is NonNullable<typeof p> => !!p).map((p) => ({ ...p, name: aiNameOf(p) })),
           group,
         });
-    return { messages, lore, dice, players, path, story, ctx, speaker: group?.speaker ?? null };
+    // Macros ({{random}}, {{getvar}}, {{gen::…}}…) in the cards, lore and instructions. Trying them
+    // here never changes variables: only your own messages do, when you send them.
+    const charName = group?.speaker?.name ?? (ctx.cast.length === 1 ? ctx.cast[0].name : 'the narrator');
+    const chatGens = await db.query<any>(
+      'SELECT g.*, cg.each_turn, cg.ai_can_roll FROM chat_generators cg JOIN generators g ON g.id = cg.generator_id WHERE cg.chat_id = $1 AND ($2::boolean OR g.adult = false) ORDER BY lower(g.name)',
+      [chat.id, !!chat.adult],
+    );
+    const macros = await world.macroContext(chat, user, { char: charName, userName: playerName, path });
+    const fill = (t: string) => runMacros(t, macros);
+    messages[0].content = fill(messages[0].content);
+    // Generators the AI may roll itself.
+    const aiGens = chatGens.filter((g) => g.ai_can_roll);
+    if (aiGens.length) {
+      messages[0].content += `\n\n## Random generators\nWhen chance should decide something, you can roll one of these by writing its tag in your reply, e.g. {{gen::${aiGens[0].name}}}. The app replaces the tag with the result before anyone sees it, so write the sentence around it.\n${aiGens
+        .map((g) => `- {{gen::${g.name}}}${g.description?.trim() ? `: ${g.description.trim()}` : ''}`)
+        .join('\n')}`;
+    }
+    // Generators rolled for every reply.
+    const before = macros.rolled?.length ?? 0;
+    const turnRolls: { name: string; result: string }[] = [];
+    for (const g of chatGens.filter((g) => g.each_turn)) {
+      const result = fill(`{{gen::${g.name}}}`);
+      if (!result.startsWith('{{gen::')) turnRolls.push({ name: g.name, result });
+    }
+    macros.rolled?.splice(before);
+    const notes = lore
+      .filter((l) => l.entry.position === 'depth')
+      .map((l) => ({ content: fill(`${l.entry.title ? `[${l.entry.title}] ` : ''}${l.entry.content.trim()}`), depth: l.entry.depth ?? 4, role: l.entry.role ?? 'system' }));
+    if (turnRolls.length) {
+      notes.push({
+        content: `((Chance has decided, for this reply: ${turnRolls.map((r) => `${r.name}: ${r.result}`).join('; ')}. Work it into the story naturally.))`,
+        depth: 0,
+        role: 'user',
+      });
+    }
+    const placed = insertAtDepth(messages, notes);
+    return {
+      messages: placed,
+      lore,
+      dice,
+      players,
+      path,
+      story,
+      ctx,
+      speaker: group?.speaker ?? null,
+      turnRolls,
+      aiRoll: aiGens.length ? { ...macros, only: AI_MACROS, generators: new Map([...(macros.generators ?? new Map())].filter(([k]) => aiGens.some((g) => g.name.trim().toLowerCase() === k))) } : null,
+    };
   }
 
   // Who speaks next in a group chat. A speaker you chose; else (unless the chat only takes
@@ -1237,9 +1310,10 @@ export function buildApp(opts: {
     sender: string | undefined,
     onPiece: ((piece: string) => void) | undefined,
     extra: Parameters<typeof writeReply>[6] & {},
-    p: Pick<Awaited<ReturnType<typeof promptFor>>, 'messages' | 'lore' | 'dice' | 'players' | 'path' | 'story' | 'speaker'>,
+    p: Pick<Awaited<ReturnType<typeof promptFor>>, 'messages' | 'lore' | 'dice' | 'players' | 'path' | 'story' | 'speaker'> &
+      Partial<Pick<Awaited<ReturnType<typeof promptFor>>, 'turnRolls' | 'aiRoll'>>,
   ) {
-    const { messages, lore, dice, players, path, story, speaker } = p;
+    const { messages, lore, dice, players, path, story, speaker, turnRolls = [], aiRoll = null } = p;
     const steered = applySteer(messages, extra.steer, {
       avoid: extra.avoid,
       courseNote: chat.course_note ?? '',
@@ -1297,17 +1371,27 @@ export function buildApp(opts: {
     // Device tags come out of the text (they're carried out by the app as the reply streams in).
     // Done for every chat, so a stray tag is never shown or read aloud.
     const tagged = extractDeviceTags(text);
+    // Generators the AI rolled ({{gen::Weather}}) are rolled here and written in.
+    let finalText = tagged.text || text;
+    const aiRolls: { name: string; result: string }[] = [];
+    if (aiRoll && finalText.includes('{{')) {
+      const rolledBefore = aiRoll.rolled?.length ?? 0;
+      finalText = runMacros(finalText, aiRoll);
+      aiRolls.push(...(aiRoll.rolled ?? []).slice(rolledBefore));
+    }
+    const gens = [...turnRolls, ...aiRolls];
+    const rolls = dice || gens.length ? { ...(dice ? { ai: dice } : {}), ...(gens.length ? { gens } : {}) } : undefined;
     const saved = await addMessage(db, {
       chatId: chat.id,
       parentId: leafId,
       role: 'assistant',
-      content: before + (tagged.text || text),
+      content: before + finalText,
       device: tagged.actions,
       model: result.model,
       provider: result.provider,
       generationId: result.generationId,
       usedBackup: result.usedBackup,
-      rolls: dice ? { ai: dice } : undefined,
+      rolls,
       loreUsed: lore.length ? lore.map((l) => ({ title: l.entry.title, reason: l.reason })) : undefined,
       speakerId: speaker?.id ?? null,
     });
@@ -1607,12 +1691,21 @@ export function buildApp(opts: {
     // "/roll 1d20+3 …": the server rolls and writes the result into your message.
     const rolled = chat.mode === 'story' ? null : applyRollCommand(body.data.content);
     if (rolled && 'error' in rolled) return reply.code(400).send({ error: rolled.error });
+    // Macros in your message ({{roll:d20}}, {{setvar::…}}, {{gen::…}}) are filled in as it's sent.
+    let content = rolled ? rolled.content : body.data.content;
+    if (content.includes('{{')) {
+      const cast = (await chatContext(chat)).cast;
+      const path = await pathTo(db, parentId);
+      const macros = await world.macroContext(chat, req.user!, { char: cast.length === 1 ? cast[0].name : 'the narrator', path });
+      content = runMacros(content, macros).trim() || content;
+      await macros.save();
+    }
     const userMsg = await addMessage(db, {
       chatId: chat.id,
       parentId,
       role: 'user',
       authorId: req.user!.id,
-      content: rolled ? rolled.content : body.data.content,
+      content,
       rolls: rolled ? { player: rolled.roll } : undefined,
     });
     if (chat.together && !isButton(userMsg.content)) {

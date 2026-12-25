@@ -19,7 +19,7 @@ export interface Owned {
   mine?: boolean;
   owner_name?: string | null;
 }
-export type LibraryKind = 'characters' | 'scenarios' | 'lorebooks' | 'rulebooks';
+export type LibraryKind = 'characters' | 'scenarios' | 'lorebooks' | 'rulebooks' | 'generators';
 
 export interface StoryCharacter extends Owned {
   id: string;
@@ -200,7 +200,8 @@ export interface Message {
   // The company (host) that ran the model for this reply, when known.
   provider?: string | null;
   used_backup?: boolean;
-  rolls?: { player?: Roll; ai?: { d20: number[]; d100: number } } | null;
+  // gens: generators rolled for this reply (every turn, or by the AI).
+  rolls?: { player?: Roll; ai?: { d20: number[]; d100: number }; gens?: { name: string; result: string }[] } | null;
   lore_used?: { title: string; reason: string }[] | null;
   // A group chat: the character who wrote this reply.
   speaker_id?: string | null;
@@ -276,14 +277,66 @@ export const emptyPersona = (): PersonaDraft => ({
 
 // ---- library: lorebooks, rulebooks, scenarios ----
 
+export type LoreLogic = 'and_any' | 'and_all' | 'not_any' | 'not_all';
+export type LorePosition = 'before' | 'after' | 'depth';
+export type LoreRole = 'system' | 'user' | 'assistant';
+
 export interface LoreEntry {
   id?: string; // missing until saved
   title: string;
+  // A word, or a pattern written like /dragons?/i.
   keys: string[];
   content: string;
   always_on: boolean;
   enabled: boolean;
   priority: number;
+  secondary_keys: string[];
+  logic: LoreLogic;
+  position: LorePosition;
+  depth: number;
+  role: LoreRole;
+  probability: number;
+  case_sensitive: boolean;
+  whole_words: boolean;
+}
+
+export type LoreFileFormat = 'st' | 'novelai' | 'agnai';
+
+export interface LoreCheck {
+  entry_id: string;
+  title: string;
+  book: string;
+  used: boolean;
+  why: string;
+  position: LorePosition;
+}
+
+export interface GeneratorItem {
+  text: string;
+  weight: number;
+}
+
+export interface Generator extends Owned {
+  id: string;
+  name: string;
+  description: string;
+  items: GeneratorItem[];
+  adult: boolean;
+}
+
+export type GeneratorDraft = Pick<Generator, 'name' | 'description' | 'items' | 'adult'>;
+export const emptyGenerator = (): GeneratorDraft => ({ name: '', description: '', items: [{ text: '', weight: 1 }], adult: false });
+
+export interface ChatGenerator {
+  generator_id: string;
+  name: string;
+  each_turn: boolean;
+  ai_can_roll: boolean;
+}
+
+export interface Variables {
+  chat: Record<string, string>;
+  mine: Record<string, string>;
 }
 
 export interface Lorebook extends Owned {
@@ -295,14 +348,28 @@ export interface Lorebook extends Owned {
   adult: boolean;
   entry_count?: number;
   entries?: LoreEntry[];
+  // You use it in all your chats.
+  global?: boolean;
 }
 
-export type LorebookDraft = Omit<Lorebook, 'id' | 'entry_count' | 'entries' | 'adult' | keyof Owned> & {
+export type LorebookDraft = Omit<Lorebook, 'id' | 'entry_count' | 'entries' | 'adult' | 'global' | keyof Owned> & {
   adult?: boolean;
   entries: LoreEntry[];
+  // Which app an imported book came from.
+  format?: string;
 };
 
-export const emptyEntry = (): LoreEntry => ({ title: '', keys: [], content: '', always_on: false, enabled: true, priority: 0 });
+export const entryDefaults = {
+  secondary_keys: [] as string[],
+  logic: 'and_any' as LoreLogic,
+  position: 'after' as LorePosition,
+  depth: 4,
+  role: 'system' as LoreRole,
+  probability: 100,
+  case_sensitive: false,
+  whole_words: true,
+};
+export const emptyEntry = (): LoreEntry => ({ title: '', keys: [], content: '', always_on: false, enabled: true, priority: 0, ...entryDefaults });
 export const emptyLorebook = (): LorebookDraft => ({ name: '', description: '', scan_depth: 4, budget: 4000, adult: false, entries: [] });
 
 export interface Rulebook extends Owned {

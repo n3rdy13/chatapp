@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, ApiError, DroppedError, errorText, pictureToBase64, type LiveEvent } from '../api';
+import { WorldOptions } from './WorldParts';
 import { go } from '../router';
 import { useApp } from '../state';
 import { settings, speaker, speechSupported, useSpeakingId, useSpeechError } from '../speech';
@@ -1484,6 +1485,7 @@ function ChatOptionsSheet({
 
       <RemoteOptions chat={chat} />
 
+      <WorldOptions chat={chat} />
       <CourseOptions chat={chat} onChat={onChat} />
       <ExportChatOptions chat={chat} />
 
@@ -1748,10 +1750,12 @@ export function diceIn(text: string): string[] {
 function MessageExtras({ message }: { message: Message }) {
   const [showLore, setShowLore] = useState(false);
   const ai = message.rolls?.ai;
+  const gens = message.rolls?.gens ?? [];
   const lore = message.lore_used ?? [];
-  if (!ai && !lore.length) return null;
+  if (!ai && !lore.length && !gens.length) return null;
   return (
     <div className="msg-extras">
+      {gens.length > 0 && <div className="msg-note">🎲 {gens.map((g) => `${g.name}: ${g.result}`).join(' · ')}</div>}
       {ai && (
         <div className="msg-note">
           🎲 AI dice: d20 {ai.d20.join(', ')} · d100 {ai.d100}
