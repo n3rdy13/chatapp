@@ -786,7 +786,7 @@ export function buildApp(opts: {
 
   // A character's opening message, with its other greetings as alternatives you can swipe
   // through (siblings of the first message). The chat starts on the first one.
-  async function addGreetings(chatId: string, ch: any, userName: string) {
+  async function addGreetings(chatId: string, ch: any, userName: string, speakerId?: string) {
     let others: string[] = [];
     try {
       const list = JSON.parse(ch.alternate_greetings ?? '[]');
@@ -796,8 +796,8 @@ export function buildApp(opts: {
     }
     const all = [ch.first_message ?? '', ...others].map((g: string) => g.trim()).filter(Boolean);
     if (!all.length) return;
-    const first = await addMessage(db, { chatId, parentId: null, role: 'assistant', content: fillNames(all[0], ch.name, userName) });
-    for (const g of all.slice(1)) await addMessage(db, { chatId, parentId: null, role: 'assistant', content: fillNames(g, ch.name, userName) });
+    const first = await addMessage(db, { chatId, parentId: null, role: 'assistant', content: fillNames(all[0], ch.name, userName), speakerId });
+    for (const g of all.slice(1)) await addMessage(db, { chatId, parentId: null, role: 'assistant', content: fillNames(g, ch.name, userName), speakerId });
     if (all.length > 1) await db.query('UPDATE chats SET active_leaf = $1 WHERE id = $2', [first.id, chatId]);
   }
 
@@ -1726,7 +1726,7 @@ export function buildApp(opts: {
     let i = 0;
     for (const c of cast.rows) await db.query('INSERT INTO chat_characters (chat_id, character_id, position) VALUES ($1,$2,$3)', [chatId, c.id, i++]);
     const first = cast.rows.find((c: any) => c.first_message.trim());
-    if (first) await addMessage(db, { chatId, parentId: null, role: 'assistant', content: fillNames(first.first_message, first.name, req.user!.name), speakerId: first.id });
+    if (first) await addGreetings(chatId, first, req.user!.name, first.id);
     return reply.code(201).send((await db.query('SELECT * FROM chats WHERE id = $1', [chatId]))[0]);
   });
 

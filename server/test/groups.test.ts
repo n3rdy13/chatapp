@@ -242,3 +242,14 @@ test('adult personas: hidden while locked, never used in a normal chat', async (
   await as(james, 'POST', `/chats/${solo}/messages`, { content: 'hi', stream: false });
   assert.doesNotMatch(seen.at(-1)!.messages[0].content, /Secret look/);
 });
+
+test('a group starts with the first character opening lines, other openings as versions', async () => {
+  const dee = (await as(james, 'POST', '/characters', { name: 'Dee', description: 'A guard.', first_message: 'Who goes there?', alternate_greetings: ['Back again?'] })).json().id;
+  const made = await as(james, 'POST', '/groups', { characterIds: [dee, cy] });
+  assert.equal(made.statusCode, 201, made.body);
+  const v = await view(made.json().id);
+  assert.equal(v.messages.length, 1);
+  assert.equal(v.messages[0].content, 'Who goes there?');
+  assert.equal(v.messages[0].speaker_id, dee);
+  assert.equal(v.messages[0].branch_count, 2);
+});
