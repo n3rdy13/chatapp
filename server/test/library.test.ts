@@ -73,7 +73,9 @@ test('normalizeLorebook reads SillyTavern files and card books', () => {
   }, 'World');
   assert.equal(st.name, 'World');
   assert.equal(st.entries.length, 2);
-  assert.deepEqual(st.entries[0], { title: 'Ash city', keys: ['Ash', 'ashes'], content: 'A grey city.', always_on: false, enabled: true, priority: 10 });
+  const { title, keys, content, always_on, enabled, priority } = st.entries[0];
+  assert.deepEqual({ title, keys, content, always_on, enabled, priority }, { title: 'Ash city', keys: ['Ash', 'ashes'], content: 'A grey city.', always_on: false, enabled: true, priority: 10 });
+  assert.equal(st.format, 'SillyTavern World Info');
   assert.equal(st.entries[1].always_on, true);
 
   const card = normalizeLorebook({ data: { name: 'Mira', character_book: { token_budget: 500, entries: [{ keys: ['tower'], content: 'Tall.', name: 'Tower' }] } } });
