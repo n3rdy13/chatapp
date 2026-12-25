@@ -77,7 +77,10 @@ export function registerChatTools(app: FastifyInstance, db: Db, auth: preHandler
       `((Out of character: write ${name}'s next message in this story for them, the way ${name} has been writing: ` +
       `actions in *asterisks* and speech in "quotes". Write only ${name}'s message: nothing for anyone else, no notes, no name in front.` +
       `${body.data.hint ? ` It should: ${body.data.hint}` : ''}))`;
-    const out = messages.map((m) => ({ ...m }));
+    // The device reminder is about the AI's replies, not yours, so it's left out here.
+    const out = messages
+      .map((m) => ({ ...m, content: typeof m.content === 'string' ? m.content.replace(/\n*\(\(Remote reminder:[\s\S]*?\)\)/g, '') : m.content }))
+      .filter((m) => typeof m.content !== 'string' || m.content.trim());
     const last = out[out.length - 1];
     if (last?.role === 'user') last.content += `\n\n${ask}`;
     else out.push({ role: 'user', content: ask });

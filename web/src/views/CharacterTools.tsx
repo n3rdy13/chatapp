@@ -670,10 +670,13 @@ export function LibrarySearchSheet({ start, characters, onOpen, onClose }: { sta
       if (n === asked.current) setError(errorText(e));
     }
   };
+  // Searches as you type, after a short pause.
   useEffect(() => {
-    if (start.trim()) void search(start);
+    if (q.trim().length < 2) return;
+    const t = setTimeout(() => void search(q), 400);
+    return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [q]);
 
   const openMessage = async (m: SearchResults['messages'][number]) => {
     // Opens the chat on the branch with that message in it.

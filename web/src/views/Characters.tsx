@@ -179,7 +179,7 @@ export function Characters() {
   const missingCount = (characters ?? []).filter((c) => !c.portrait_id && c.mine !== false).length;
 
   // One card opens in the editor so you can review it before anything is saved. Several (or a
-  // folder) go to the import preview instead.
+  // folder, or one with the same name as a character you have) go to the import preview instead.
   const onFiles = async (list: FileList | null) => {
     const files = Array.from(list ?? []);
     for (const input of [fileInput, manyInput, folderInput]) if (input.current) input.current.value = '';
@@ -192,6 +192,12 @@ export function Characters() {
     try {
       const base64 = await fileToBase64(file);
       const card = await api.importCard(base64, file.name);
+      // One you already have goes to the preview, which offers to replace it or keep both.
+      const name = card.name.trim().toLowerCase();
+      if (name && characters?.some((c) => c.name.trim().toLowerCase() === name)) {
+        setImporting(files);
+        return;
+      }
       // A PNG card is also the character's picture.
       const isPng = file.type === 'image/png' || /\.png$/i.test(file.name);
       setEditing(fromCard({ ...card, picture: isPng ? base64 : card.picture }));

@@ -119,6 +119,7 @@ test('impersonate writes your next line for you and saves nothing', async () => 
   assert.equal(r.statusCode, 200);
   assert.equal(r.json().text, '*I wave back.* "Hi!"');
   assert.match(seen.at(-1)!.messages.at(-1)!.content, /write james's next message.*be cheerful/s);
+  assert.ok(!seen.at(-1)!.messages.some((m) => String(m.content).includes('Remote reminder')));
   assert.equal((await as(james, 'GET', `/chats/${chatId}`)).json().messages.length, before);
   assert.equal((await as(stacey, 'POST', `/chats/${chatId}/impersonate`, {})).statusCode, 404);
   answer = 'A reply.';
