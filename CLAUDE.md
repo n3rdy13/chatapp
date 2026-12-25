@@ -61,6 +61,11 @@ The first session had no Swift toolchain; it verified the iOS code only through 
 - `characterLibrary.ts`: tags (each person's own; `tags`, `character_tags`), favourites (per person), folders (`characters.folder`), `/search` over characters and chat messages, version history (`character_versions`, before each change, last 30), bulk import preview (`/characters/import-check` then `/characters/import-save`), duplicates. Matching art is found in the web app (difference hash on a canvas), since the server can't decode pictures.
 - `alternate_greetings` become sibling branches of the first message when a chat starts.
 
+## Chat controls (Dec 25)
+- `steer.ts`: one reply's steering (length with a token cap, pace, tone, no repeats, your own note, prefill), added as a ((For this reply only…)) note; nothing is saved. Try again shows the model how earlier versions began (`vary`, on by default) so rerolls differ. Continue saves the longer reply as a sibling (swipe back to undo). Prefill is sent as a trailing assistant message and saved as part of the reply.
+- `chatTools.ts`: delete a message (and its subtree), impersonate (writes your next line, not saved), course correction (`chats.course_note`, followed by the AI; `course_every` runs it in the background after replies), quick replies (per person), chat export (Markdown, text, SillyTavern JSONL with swipes) and import.
+- `GET /chats` says `replying` per chat. The web app keeps recent chats as tabs (localStorage), with a dot for new replies and a notice when a background reply finishes; a chat opened mid-reply follows it via `/chats/:id/reply`.
+
 ## Remote device (Pulse Remote)
 - The device listens for Bluetooth advertisements (see ios/Stories/DeviceProtocol.swift). Only a native app in the foreground can send them; browsers can't advertise at all. That's why the iPhone app exists.
 - Always on (James's choice, Dec 17): every chat and story gets `deviceInstructions` in nonstop mode, and the web app always runs tags in nonstop mode when the device is available. The old per-chat columns `device_enabled`/`device_use` and PUT /chats/:id/device remain but are ignored. Originally: per-chat switch `chats.device_enabled`. When on, `prompt.ts` adds `deviceInstructions` and the AI writes tags: `[[device 1-7]]`, `[[device 5 20s]]`, `[[device stop]]`, `[[device pattern NAME]]`.

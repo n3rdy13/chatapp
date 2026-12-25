@@ -35,6 +35,8 @@ import { preview, registerPush, type PushSender } from './push.js';
 import { CHUB_SORTS, CardError, importFromUrl, searchChub } from './cardSearch.js';
 import { NEXT_CHAPTER, buildStoryPrompt, isButton, outlinePrompt, storyOf, storyOptionsSchema, storyPatchSchema } from './story.js';
 import { extractDeviceTags } from './device.js';
+import { applySteer, joinContinuation, openingOf, steerSchema, type Steer } from './steer.js';
+import { registerChatTools } from './chatTools.js';
 
 const characterBody = z.object({
   name: z.string().min(1),
@@ -221,6 +223,26 @@ export function buildApp(opts: {
   if (webDir && existsSync(resolve(webDir, 'index.html'))) {
     app.register(fastifyStatic, { root: resolve(webDir), index: ['index.html'], wildcard: false });
   }
+
+  const chatTools = registerChatTools(app, db, auth, {
+    chatFor,
+    promptFor: (chat, leafId, user) => promptFor(chat, leafId, user),
+    complete: async (chat, messages, maxTokens) => {
+      const result: FallbackResult = { usedBackup: false, failures: [] };
+      let text = '';
+      for await (const piece of completeWithFallback(
+        completer,
+        { models: await modelsFor(chat), messages, apiKey: (await settings.key('openrouter')).value, firstTokenMs, tuning: await settings.tuning(), maxTokens },
+        result,
+      )) {
+        text += piece;
+      }
+      return text;
+    },
+    adultReady,
+    noAdultModel: NO_ADULT_MODEL,
+    removePicture: (id) => pictures.comicKit.removePicture(id),
+  });
 
   // Who can see a chat: the person who started it, or both of you if you play it together.
   // Adult chats also need Adult mode on. A chat you can't see looks like it doesn't exist.
@@ -707,7 +729,7 @@ export function buildApp(opts: {
        WHERE ($1::boolean OR c.adult = false) AND (c.created_by = $2 OR c.together)
        ORDER BY c.updated_at DESC`,
       [isUnlocked(req), req.user!.id],
-    ),
+    ).then((rows: any[]) => rows.map((r) => ({ ...r, replying: replying.has(r.id) || writing.has(r.id) }))),
   );
 
   app.post('/chats', { preHandler: auth }, async (req, reply) => {
@@ -1043,7 +1065,15 @@ export function buildApp(opts: {
     onPiece?: (piece: string) => void,
     // Saved pattern names on the phone asking for this reply (for the remote device).
     devicePatterns: string[] = [],
+    // Steering for this reply only; earlier versions' openings to avoid; or a reply to continue.
+    extra: { steer?: Steer; avoid?: string[]; continueOf?: { content: string } } = {},
   ) {
+    const { messages, lore, dice, players, path, story } = await promptFor(chat, leafId, user, devicePatterns);
+    return finishReply(chat, leafId, sender, onPiece, extra, { messages, lore, dice, players, path, story });
+  }
+
+  // Everything the AI is sent for the next message after `leafId`, as it would be for a reply.
+  async function promptFor(chat: any, leafId: string, user: { id: string; name: string }, devicePatterns: string[] = []) {
     const ctx = await chatContext(chat);
     const players = await playersOf(chat);
     const memories = (
@@ -1098,14 +1128,42 @@ export function buildApp(opts: {
           },
           device: { patterns: devicePatterns, use: 'nonstop' },
         });
+    return { messages, lore, dice, players, path, story, ctx };
+  }
+
+  async function finishReply(
+    chat: any,
+    leafId: string,
+    sender: string | undefined,
+    onPiece: ((piece: string) => void) | undefined,
+    extra: Parameters<typeof writeReply>[6] & {},
+    p: Pick<Awaited<ReturnType<typeof promptFor>>, 'messages' | 'lore' | 'dice' | 'players' | 'path' | 'story'>,
+  ) {
+    const { messages, lore, dice, players, path, story } = p;
+    const steered = applySteer(messages, extra.steer, {
+      avoid: extra.avoid,
+      courseNote: chat.course_note ?? '',
+      continueFrom: extra.continueOf?.content,
+    });
     const result: FallbackResult = { usedBackup: false, failures: [] };
     const pieces = completeWithFallback(
       completer,
-      { models: await modelsFor(chat), messages, apiKey: (await settings.key('openrouter')).value, firstTokenMs, tuning: await settings.tuning() },
+      {
+        models: await modelsFor(chat),
+        messages: steered.messages,
+        apiKey: (await settings.key('openrouter')).value,
+        firstTokenMs,
+        tuning: await settings.tuning(),
+        maxTokens: steered.maxTokens,
+      },
       result,
     );
 
+    // A prefilled start is part of the reply; a continued reply keeps its words so far.
+    const prefill = extra.continueOf ? '' : (extra.steer?.prefill ?? '');
+    const before = extra.continueOf?.content ?? '';
     let text = '';
+    let started = false;
     // Everyone else looking at it sees the words being written, a few times a second.
     hub.emit(chat.id, { type: 'changed' }, sender);
     let lastShown = 0;
@@ -1116,10 +1174,19 @@ export function buildApp(opts: {
     };
     const finished = () => hub.emit(chat.id, { type: 'changed' }, sender);
     try {
-      for await (const piece of pieces) {
+      if (prefill.trim()) {
+        text = prefill;
+        onPiece?.(prefill);
+      }
+      for await (const raw of pieces) {
+        // The first words after a continued reply or a prefill get a space before them when they need one
+        // (the model's leading space is trimmed).
+        const joinTo = extra.continueOf ? before : prefill;
+        const piece = !started && joinTo ? joinContinuation(joinTo, raw).slice(joinTo.length) : raw;
+        started = true;
         text += piece;
         const job = replying.get(chat.id);
-        if (job) job.text = text;
+        if (job) job.text = before + text;
         onPiece?.(piece);
         showLive();
       }
@@ -1134,7 +1201,7 @@ export function buildApp(opts: {
       chatId: chat.id,
       parentId: leafId,
       role: 'assistant',
-      content: tagged.text || text,
+      content: before + (tagged.text || text),
       device: tagged.actions,
       model: result.model,
       provider: result.provider,
@@ -1146,6 +1213,11 @@ export function buildApp(opts: {
     // In a chat played together, whoever isn't looking hears that the story moved on.
     notifyPlayers(chat, players, null, chat.title, saved.content);
     finished();
+    // Course correction every few replies, if it's switched on (in the background).
+    if (!story && chat.course_every > 0) {
+      const replies = path.filter((m) => m.role === 'assistant').length + 1;
+      if (replies % chat.course_every === 0) void chatTools.checkCourse(chat).catch(() => {});
+    }
     return saved;
   }
 
@@ -1167,7 +1239,7 @@ export function buildApp(opts: {
   }
 
   // Generates the reply to `leafId` and either streams it (SSE) or returns JSON.
-  async function replyTo(req: any, reply: any, chat: any, leafId: string, stream: boolean) {
+  async function replyTo(req: any, reply: any, chat: any, leafId: string, stream: boolean, extra: Parameters<typeof writeReply>[6] = {}) {
     const user = { id: req.user.id, name: req.user.name };
     const sender = clientOf(req);
     const patterns = devicePatternsOf(req.body);
@@ -1177,7 +1249,7 @@ export function buildApp(opts: {
       // and the iPhone gives up on a connection that's quiet for about a minute.
       const stopBeat = keepAlive(reply.raw);
       try {
-        const saved = await generate(chat, leafId, user, sender, (piece) => reply.raw.write(`data: ${JSON.stringify({ delta: piece })}\n\n`), patterns);
+        const saved = await generate(chat, leafId, user, sender, (piece) => reply.raw.write(`data: ${JSON.stringify({ delta: piece })}\n\n`), patterns, extra);
         reply.raw.write(`data: ${JSON.stringify({ done: true, message: saved })}\n\n`);
       } catch (e: any) {
         reply.raw.write(`data: ${JSON.stringify({ error: e.message })}\n\n`);
@@ -1188,7 +1260,7 @@ export function buildApp(opts: {
       return reply;
     }
     try {
-      return reply.code(201).send(await generate(chat, leafId, user, sender, undefined, patterns));
+      return reply.code(201).send(await generate(chat, leafId, user, sender, undefined, patterns, extra));
     } catch (e: any) {
       return reply.code(502).send({ error: e.message });
     }
@@ -1409,6 +1481,7 @@ export function buildApp(opts: {
         stream: z.boolean().default(true),
         // false: just add your message (e.g. to let the other player add theirs first).
         reply: z.boolean().default(true),
+        steer: steerSchema.optional(),
       })
       .safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
@@ -1439,13 +1512,13 @@ export function buildApp(opts: {
       notifyPlayers(chat, await playersOf(chat), req.user!.id, `${req.user!.name} · ${chat.title}`, text);
     }
     if (!body.data.reply) return reply.code(201).send(userMsg);
-    return replyTo(req, reply, chat, userMsg.id, body.data.stream);
+    return replyTo(req, reply, chat, userMsg.id, body.data.stream, { steer: body.data.steer });
     });
   });
 
   // Get the AI's reply now, to the messages waiting at the end of the chat.
   app.post('/chats/:id/reply', { preHandler: auth }, async (req, reply) => {
-    const body = z.object({ stream: z.boolean().default(true) }).safeParse(req.body ?? {});
+    const body = z.object({ stream: z.boolean().default(true), steer: steerSchema.optional() }).safeParse(req.body ?? {});
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
     const found = await chatFor(req, reply, (req.params as any).id);
     if (!found) return;
@@ -1454,13 +1527,16 @@ export function buildApp(opts: {
       const chat = (await db.query<any>('SELECT * FROM chats WHERE id = $1', [found.id]))[0];
       const leaf = chat.active_leaf && (await db.query<any>('SELECT role FROM messages WHERE id = $1', [chat.active_leaf]))[0];
       if (!leaf || leaf.role !== 'user') return reply.code(409).send({ error: 'The AI has already replied.' });
-      return replyTo(req, reply, chat, chat.active_leaf, body.data.stream);
+      return replyTo(req, reply, chat, chat.active_leaf, body.data.stream, { steer: body.data.steer });
     });
   });
 
-  // Try again: a new assistant reply as a sibling of `messageId`.
+  // Try again: a new assistant reply as a sibling of `messageId`. Steering is optional; unless
+  // vary is false, the AI is shown how earlier versions began so the new one comes out different.
   app.post('/chats/:id/regenerate', { preHandler: auth }, async (req, reply) => {
-    const body = z.object({ messageId: z.string(), stream: z.boolean().default(true) }).safeParse(req.body);
+    const body = z
+      .object({ messageId: z.string(), stream: z.boolean().default(true), steer: steerSchema.optional(), vary: z.boolean().default(true) })
+      .safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
     const chat = await chatFor(req, reply, (req.params as any).id);
     if (!chat) return;
@@ -1469,7 +1545,26 @@ export function buildApp(opts: {
     if (!target || target.role !== 'assistant' || !target.parent_id) {
       return reply.code(400).send({ error: 'can only regenerate an assistant reply that follows a message' });
     }
-    return locks.run(chat.id, () => replyTo(req, reply, chat, target.parent_id, body.data.stream));
+    const avoid = body.data.vary
+      ? (await siblings(db, target.id)).filter((m) => m.role === 'assistant').slice(-5).map((m) => openingOf(m.content))
+      : [];
+    return locks.run(chat.id, () => replyTo(req, reply, chat, target.parent_id, body.data.stream, { steer: body.data.steer, avoid }));
+  });
+
+  // Continue: the AI carries on a reply from where it stopped. The longer reply is saved as a
+  // new version beside the old one (swipe back to undo).
+  app.post('/chats/:id/continue', { preHandler: auth }, async (req, reply) => {
+    const body = z
+      .object({ messageId: z.string(), stream: z.boolean().default(true), steer: steerSchema.optional() })
+      .safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    const chat = await chatFor(req, reply, (req.params as any).id);
+    if (!chat) return;
+    if (chat.adult && !(await adultReady())) return reply.code(409).send({ error: NO_ADULT_MODEL });
+    const target = (await db.query<any>('SELECT * FROM messages WHERE id = $1 AND chat_id = $2', [body.data.messageId, chat.id]))[0];
+    if (!target || target.role !== 'assistant') return reply.code(400).send({ error: 'Only a reply from the AI can be continued.' });
+    const { prefill: _p, ...steer } = body.data.steer ?? {};
+    return locks.run(chat.id, () => replyTo(req, reply, chat, target.parent_id, body.data.stream, { steer, continueOf: { content: target.content } }));
   });
 
   // ---- memory (editable facts per chat) ----

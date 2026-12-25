@@ -2505,3 +2505,91 @@ button.tag-chip {
 .version-detail .hint {
   word-break: break-word;
 }
+
+/* ---------- chat controls: open-chat tabs, quick replies ---------- */
+.chat-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 6px 12px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-bottom: 1px solid var(--line);
+}
+.chat-tabs::-webkit-scrollbar {
+  display: none;
+}
+.chat-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  max-width: 180px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+.chat-tab.current {
+  background: var(--accent-soft);
+  color: var(--ink);
+  border-color: transparent;
+}
+.chat-tab-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tab-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #e5484d;
+  flex-shrink: 0;
+}
+.tab-writing {
+  color: var(--accent);
+  letter-spacing: 1px;
+  animation: tab-pulse 1.2s ease-in-out infinite;
+}
+@keyframes tab-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+.chat-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+.quick-bar {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 0 0 6px;
+}
+.quick-bar::-webkit-scrollbar {
+  display: none;
+}
+.quick-bar .pill {
+  flex: 0 0 auto;
+}
+.quick-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.quick-edit input {
+  flex: 1;
+  min-width: 0;
+}
+.format-bar button.on {
+  background: var(--accent);
+  color: var(--accent-ink);
+}

@@ -333,4 +333,18 @@ CREATE TABLE IF NOT EXISTS character_versions (
   created_at   TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
 CREATE INDEX IF NOT EXISTS character_versions_char_idx ON character_versions(character_id);
+
+-- ---- Chat controls ----
+-- Course correction: a short note from a look back over the recent replies, which the AI
+-- follows from then on, and how often that look back runs by itself (0: only when asked).
+ALTER TABLE chats ADD COLUMN IF NOT EXISTS course_note TEXT NOT NULL DEFAULT '';
+ALTER TABLE chats ADD COLUMN IF NOT EXISTS course_every INTEGER NOT NULL DEFAULT 0;
+-- Saved messages that go in with one tap, each person's own.
+CREATE TABLE IF NOT EXISTS quick_replies (
+  id          TEXT PRIMARY KEY,
+  user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  label       TEXT NOT NULL,
+  text        TEXT NOT NULL,
+  position    INTEGER NOT NULL DEFAULT 0
+);
 `;

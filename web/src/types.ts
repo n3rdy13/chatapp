@@ -151,6 +151,27 @@ export interface Chat {
   updated_at?: string;
   // 'story': the AI writes a book with you (story writer mode).
   mode?: 'chat' | 'story';
+  // Course correction: the note the AI follows, and how often it's made by itself (0: never).
+  course_note?: string;
+  course_every?: number;
+  // A reply is being written right now (on the server, even with the chat closed).
+  replying?: boolean;
+}
+
+// Steering one reply (nothing is saved).
+export interface Steer {
+  length?: 'short' | 'medium' | 'long';
+  pace?: 'slower' | 'faster';
+  tone?: string;
+  fresh?: boolean;
+  instruction?: string;
+  prefill?: string;
+}
+
+export interface QuickReply {
+  id?: string;
+  label: string;
+  text: string;
 }
 
 // A story's settings.
