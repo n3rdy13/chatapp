@@ -36,7 +36,7 @@ The first session had no Swift toolchain; it verified the iOS code only through 
 ## State of things (as of 2026-12-02)
 - **Server: built and tested.** Two accounts only (setup needs `SETUP_KEY`), shared character library, PNG/JSON card import, chats stored as a message tree (regenerate, edit-an-earlier-message and branch switching never overwrite), streaming replies (SSE or JSON with `"stream": false`), editable per-chat memory facts, adult lock.
 - **iOS app: compiles in CI (`BUILD SUCCEEDED`), never run on a device or simulator.** Login (token in Keychain), characters (create, edit, delete, import cards), chats with streaming, try-again, edit-and-resend, version switcher, selectable text (UITextView wrapper), speaker button, auto-read, per-character voices, adult lock with Face ID.
-- **Not built:** hands-free voice mode, scenarios, lore books, rulebooks, Labs builder, shared live play, push notifications, images, comics, video, automatic memory extraction.
+- **Not built:** hands-free voice mode, scenarios, lore books, rulebooks, Labs builder, shared live play, push notifications, images, comics, video. (Automatic memory extraction: built Dec 26, see Long chats.)
 - **Not set up:** TestFlight signing/upload, hosting, https.
 
 ## Decisions already made (don't re-ask)
@@ -75,6 +75,12 @@ The first session had no Swift toolchain; it verified the iOS code only through 
 - Imports read SillyTavern World Info (with its numbered settings), card books, NovelAI `.lorebook`, Agnai memory books and RisuAI exports; exports write World Info, NovelAI and Agnai (`/lorebooks/:id/export-link`).
 - `world.ts`: lorebooks in all of someone's chats (`lorebook_global`, per person) and in one chat (`chat_lorebooks`); generators (`generators`, weighted items, shareable like the library) used in a chat every turn or by the AI (`chat_generators`); macro variables (`chat_variables`, `user_variables`).
 - `macros.ts`: `{{random}}`, `{{pick}}` (stable per chat), `{{roll}}`, `{{getvar}}`/`{{setvar}}`/`{{addvar}}`/`{{incvar}}`/`{{decvar}}` and the global ones, `{{if::a < b}}…{{else}}…{{/if}}`, `{{gen::Name}}`, dates. Filled in on the system prompt and lore every reply without saving variables; your own messages are filled in when sent and their variable changes are kept. The AI's reply only has `{{gen}}` and `{{roll}}` filled in, and only for generators the chat lets it roll. Rolls are saved in `messages.rolls.gens`.
+
+## Long chats (Dec 26)
+- Before Dec 26 chats and group chats sent the whole path every reply; stories capped at `MAX_STORY_CHARS`. Now `promptFor` (app.ts) fits history to a budget (`context.ts`): the smallest context length among the chat's models (OpenRouter catalogue via `modelContexts()`, never waits more than 4 s; unknown model = `FALLBACK_CONTEXT` 32k) less reply room, a margin and the rest of the prompt, capped by Settings › Replies › Chat history (`history_length`: short 12k, standard 32k, long 64k, max). Token counts are estimates (chars / 3.5).
+- `history.ts`: `chat_summaries` rows are keyed by `upto_message_id`; a summary is used only when that message is on the path being read, so swipes and branches stay correct. After each reply (background, `maintenance: true` in index.ts, off in tests unless passed), the summary is brought forward once raw history passes 85% of its room, down to 50% (`refreshTarget`), in chunks of 10k tokens. Editing a message deletes summaries that cover it. Late joiners in group chats get no summary.
+- Automatic memory facts: every 10 new messages on a branch (`chat_memory_runs` marks how far), the newest exchange left for next time. `memories.auto` + `source_message_id`: an auto fact is only sent on branches containing its source message. Editing an auto fact makes it a normal one. Per-chat switch `chats.auto_memory`. At most 50 auto facts per branch.
+- Background calls go through `completeAll` = `modelsFor(chat)`, so adult chats use the adult models; nothing runs for an adult chat with no adult model set. New routes (`GET/PUT /chats/:id/summary`, `PUT /chats/:id/auto-memory`) go through `chatFor`.
 
 ## Remote device (Pulse Remote)
 - The device listens for Bluetooth advertisements (see ios/Stories/DeviceProtocol.swift). Only a native app in the foreground can send them; browsers can't advertise at all. That's why the iPhone app exists.

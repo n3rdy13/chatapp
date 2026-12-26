@@ -156,6 +156,8 @@ export interface Chat {
   // Course correction: the note the AI follows, and how often it's made by itself (0: never).
   course_note?: string;
   course_every?: number;
+  // Memory facts are pulled out of the chat by the app (on unless switched off).
+  auto_memory?: boolean;
   // A reply is being written right now (on the server, even with the chat closed).
   replying?: boolean;
 }
@@ -412,9 +414,23 @@ export interface Memory {
   chat_id: string;
   fact: string;
   pinned: boolean;
+  // Added by the app from the chat; editing it makes it yours.
+  auto?: boolean;
+  // false: an automatic fact from another version of the chat, not used on this one.
+  on_branch?: boolean;
+}
+
+// Long chats: what happened in the older messages, sent in their place.
+export interface ChatSummary {
+  id: string;
+  content: string;
+  // How many of the first messages it covers.
+  covers: number;
 }
 
 export type Source = 'app' | 'server' | 'default' | null;
+// How much chat history goes with each reply (Settings › Replies).
+export type HistoryLength = '' | 'short' | 'long' | 'max';
 
 export interface AppSettings {
   keys: Record<string, { set: boolean; hint?: string; source: Source }>;
@@ -426,6 +442,7 @@ export interface AppSettings {
   options: {
     reply_creativity?: '' | 'steady' | 'lively';
     reply_hosts?: '' | 'any';
+    history_length?: HistoryLength;
     elevenlabs_model: string;
     image_model: string;
     image_model_adult?: string;
@@ -453,6 +470,7 @@ export interface SettingsUpdate {
   options?: {
     reply_creativity?: '' | 'steady' | 'lively' | null;
     reply_hosts?: '' | 'any' | null;
+    history_length?: HistoryLength | null;
     elevenlabs_model?: string | null;
     image_model?: string | null;
     image_model_adult?: string | null;

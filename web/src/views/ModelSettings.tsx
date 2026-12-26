@@ -214,6 +214,30 @@ function ReplySettings({ settings, save }: { settings: AppSettings; save: (updat
             ))}
           </div>
         </div>
+        <div className="card-row stack">
+          <span>Chat history sent with each reply</span>
+          <div className="segments in-sheet" role="radiogroup" aria-label="Chat history sent with each reply">
+            {(
+              [
+                ['short', 'Short'],
+                ['', 'Standard'],
+                ['long', 'Long'],
+                ['max', 'Most'],
+              ] as const
+            ).map(([v, label]) => (
+              <button
+                key={v}
+                type="button"
+                role="radio"
+                aria-checked={(settings.options.history_length ?? '') === v}
+                className={(settings.options.history_length ?? '') === v ? 'current' : ''}
+                onClick={() => void save({ options: { history_length: v || null } })}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
         <label className="card-row toggle-row">
           <span>Only use good-quality hosts</span>
           <input
@@ -239,6 +263,11 @@ function ReplySettings({ settings, save }: { settings: AppSettings; save: (updat
         cut-down copies that can write gibberish, so the app only uses good-quality ones (if a model has none, any host is used).
         When a reply is nonsense, tap 👎 under it: that host is skipped for that model from then on, and the reply is written
         again.{blocked.length ? ' Hosts you have skipped are listed above.' : ''}
+      </p>
+      <p className="footnote">
+        Chat history: long chats are too big to send whole. The newest messages go with each reply (Standard is about 24,000 words, or
+        less if the model takes less), and a summary of the older ones goes in their place. Shorter is faster and costs less; Most sends
+        as much as the model takes.
       </p>
     </section>
   );

@@ -928,6 +928,18 @@ button.row:hover:not(:disabled) {
 .memory-row .icon-btn.active {
   color: var(--accent);
 }
+.memory-row.off-branch {
+  opacity: 0.5;
+}
+.memory-auto {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 1px 7px;
+}
 
 @media (prefers-reduced-motion: reduce) {
   * {

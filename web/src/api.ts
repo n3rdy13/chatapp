@@ -1,5 +1,6 @@
 import { entryDefaults } from './types';
 import type {
+  ChatSummary,
   Backups,
   Framing,
   AssistantMessage,
@@ -580,6 +581,9 @@ class Api {
   updateMemory = (id: string, fact: string, pinned: boolean) =>
     this.json<Memory>('PUT', `/memories/${id}`, { fact, pinned });
   deleteMemory = (id: string) => this.json<void>('DELETE', `/memories/${id}`);
+  setAutoMemory = (chatId: string, on: boolean) => this.json<Chat>('PUT', `/chats/${chatId}/auto-memory`, { on });
+  chatSummary = (chatId: string) => this.json<{ summary: ChatSummary | null }>('GET', `/chats/${chatId}/summary`);
+  saveChatSummary = (chatId: string, content: string) => this.json<{ summary: { id: string; content: string } }>('PUT', `/chats/${chatId}/summary`, { content });
 
   // Streams the assistant's reply (server-sent events), calling onDelta with each piece.
   // Resolves with the saved reply. If the connection drops partway, throws DroppedError: the
