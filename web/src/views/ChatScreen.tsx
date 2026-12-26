@@ -4,7 +4,7 @@ import { WorldOptions } from './WorldParts';
 import { go } from '../router';
 import { useApp } from '../state';
 import { settings, speaker, speechSupported, useSpeakingId, useSpeechError } from '../speech';
-import type { Chat, ChatDetail, Comic, Framing, GroupMember, Memory, Message, Picture, PictureRef, PictureShape, Steer, Video } from '../types';
+import type { Chat, ChatDetail, ChatSummary, Comic, Framing, GroupMember, Memory, Message, Picture, PictureRef, PictureShape, Steer, Video } from '../types';
 import { GroupBar, GroupMembersSheet, PersonaChooser } from './GroupParts';
 import {
   ChatTabs,
@@ -1624,13 +1624,31 @@ export function MemorySheet({ chat, onChatChange, onClose }: { chat: Chat; onCha
     }
   };
 
+  const [summary, setSummary] = useState<ChatSummary | null>(null);
+  const [summaryText, setSummaryText] = useState('');
+  const [summarySaved, setSummarySaved] = useState(false);
   const load = useCallback(async () => {
     try {
-      setItems(await api.memories(chatId));
+      const [mems, s] = await Promise.all([api.memories(chatId), api.chatSummary(chatId)]);
+      setItems(mems);
+      setSummary(s.summary);
+      setSummaryText(s.summary?.content ?? '');
     } catch (e) {
       setError(errorText(e));
     }
   }, [chatId]);
+  const saveSummary = async () => {
+    const text = summaryText.trim();
+    if (!summary || !text || text === summary.content) return;
+    try {
+      await api.saveChatSummary(chatId, text);
+      setSummary({ ...summary, content: text });
+      setSummarySaved(true);
+      setTimeout(() => setSummarySaved(false), 1500);
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
   useEffect(() => {
     void load();
   }, [load]);
@@ -1654,6 +1672,7 @@ export function MemorySheet({ chat, onChatChange, onClose }: { chat: Chat; onCha
           className="text-btn strong"
           onClick={async () => {
             await saveInstructions();
+            await saveSummary();
             onClose();
           }}
         >
@@ -1674,6 +1693,23 @@ export function MemorySheet({ chat, onChatChange, onClose }: { chat: Chat; onCha
       </label>
       <h3 className="sheet-subhead">Memory</h3>
       <p className="hint">Facts the story should always remember. Pinned facts come first.</p>
+      <div className="card">
+        <label className="card-row toggle-row">
+          <span>Add facts from the chat automatically</span>
+          <input
+            type="checkbox"
+            className="switch"
+            checked={chat.auto_memory !== false}
+            onChange={async (e) => {
+              try {
+                onChatChange(await api.setAutoMemory(chatId, e.target.checked));
+              } catch (err) {
+                setError(errorText(err));
+              }
+            }}
+          />
+        </label>
+      </div>
       <form
         className="memory-add"
         onSubmit={(e) => {
@@ -1700,6 +1736,23 @@ export function MemorySheet({ chat, onChatChange, onClose }: { chat: Chat; onCha
           />
         ))}
       </ul>
+      {items?.some((m) => m.auto) && (
+        <p className="footnote">Auto: added by the app from the chat. Edit one and it's yours. Faded ones came from another version of the chat and aren't used here.</p>
+      )}
+      {summary && (
+        <>
+          <h3 className="sheet-subhead">
+            Story so far {summarySaved && <span className="saved-note">Saved</span>}
+          </h3>
+          <p className="hint">
+            The chat is too long to send whole, so this summary of the first {summary.covers} messages goes in their place. It's kept up to date by
+            itself; you can fix anything it got wrong.
+          </p>
+          <label className="field">
+            <textarea rows={8} value={summaryText} aria-label="Story so far" onChange={(e) => setSummaryText(e.target.value)} onBlur={() => void saveSummary()} />
+          </label>
+        </>
+      )}
     </Sheet>
   );
 }
@@ -1716,7 +1769,7 @@ function MemoryRow({
   const [fact, setFact] = useState(memory.fact);
   useEffect(() => setFact(memory.fact), [memory.fact]);
   return (
-    <li className="memory-row">
+    <li className={`memory-row${memory.on_branch === false ? ' off-branch' : ''}`}>
       <IconButton
         icon="pin"
         label={memory.pinned ? 'Unpin' : 'Pin'}
@@ -1730,6 +1783,11 @@ function MemoryRow({
         onBlur={() => fact.trim() && fact !== memory.fact && void onSave(fact.trim(), memory.pinned)}
         aria-label="Memory fact"
       />
+      {memory.auto && (
+        <span className="memory-auto" title={memory.on_branch === false ? 'From another version of the chat' : 'Added by the app'}>
+          Auto
+        </span>
+      )}
       <IconButton icon="trash" label="Delete" onClick={onDelete} size={18} />
     </li>
   );

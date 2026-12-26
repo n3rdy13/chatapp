@@ -43,6 +43,8 @@ export interface PromptOpts {
   aiDice?: { d20: number[]; d100: number } | null;
   memories: string[];
   path: Message[];
+  // What happened in the older messages that are no longer sent (long chats).
+  summary?: string | null;
   playerName: string;
   // Everyone writing in the chat. Two names when you play together.
   players?: string[];
@@ -106,6 +108,11 @@ function worldNotes(lore: { title: string; content: string }[]): string {
 
 function groupNote(players: string[]): string {
   return `## Playing together\n${players.join(' and ')} are playing this story together, each as their own character. Each of their messages starts with the writer's name. Reply to what everyone has just done, give each of them something to react to, and keep track of who did what.`;
+}
+
+// Long chats: the summary sent in place of the older messages.
+export function summaryBlock(summary: string): string {
+  return `## The story so far\nThe earliest part of this story is no longer shown to you. This is what happened in it; what follows carries on from there.\n\n${summary.trim()}`;
 }
 
 // "Skip my turn": saved as your message, so the AI carries the scene on by itself.
@@ -228,6 +235,8 @@ export function buildPrompt(opts: PromptOpts): ChatMsg[] {
   if (opts.device) parts.push(deviceInstructions(group ? null : playerName, opts.device.patterns, opts.device.use));
 
   if (instructions.chat?.trim()) parts.push(`## Instructions for this chat\n${instructions.chat.trim()}`);
+
+  if (opts.summary?.trim()) parts.push(summaryBlock(opts.summary));
 
   if (memories.length) parts.push(`## Things to remember\n${memories.map((m) => `- ${m}`).join('\n')}`);
 

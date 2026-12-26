@@ -42,6 +42,9 @@ export const OPTION_DEFAULTS = {
   reply_creativity: '',
   // '' only uses hosts that run models at good quality; 'any' lets OpenRouter use any host.
   reply_hosts: '',
+  // How much chat history goes with each reply: 'short', '' standard, 'long' or 'max' (as much
+  // as the model takes). Older messages are covered by a summary (context.ts).
+  history_length: '',
   // Video models, like the picture ones; empty means pick automatically.
   video_model: '',
   video_model_adult: '',
