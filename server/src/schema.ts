@@ -445,4 +445,27 @@ CREATE TABLE IF NOT EXISTS user_variables (
   value      TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (user_id, name)
 );
+
+-- Long chats (Dec 26). A summary of a chat up to one message: it's used only when that
+-- message is on the branch being read, so swipes and branches never mix summaries.
+CREATE TABLE IF NOT EXISTS chat_summaries (
+  id              TEXT PRIMARY KEY,
+  chat_id         TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  upto_message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  content         TEXT NOT NULL,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS chat_summaries_chat_idx ON chat_summaries(chat_id);
+-- Memory facts the app pulled out of a chat by itself, and the message they came from (they
+-- only apply on branches that have it). Editing one makes it yours.
+ALTER TABLE memories ADD COLUMN IF NOT EXISTS auto BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE memories ADD COLUMN IF NOT EXISTS source_message_id TEXT REFERENCES messages(id) ON DELETE CASCADE;
+ALTER TABLE chats ADD COLUMN IF NOT EXISTS auto_memory BOOLEAN NOT NULL DEFAULT true;
+-- How far each branch has been read for memory facts.
+CREATE TABLE IF NOT EXISTS chat_memory_runs (
+  chat_id         TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  upto_message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (chat_id, upto_message_id)
+);
 `;

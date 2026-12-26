@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { Message } from './tree.js';
 import { deviceInstructions, deviceReminder, deviceState, withDeviceTags, type DeviceUse } from './device.js';
-import { fillNames, type ChatMsg, type PromptCharacter, type PromptScenario } from './prompt.js';
+import { fillNames, summaryBlock, type ChatMsg, type PromptCharacter, type PromptScenario } from './prompt.js';
 
 // Story writer mode. A story is a chat with mode = 'story': the AI writes a book with you.
 // Your messages are directions ("she finds the letter"), or one of the buttons below; the
@@ -103,6 +103,10 @@ export interface StoryPromptOpts {
   authors: string[];
   authorNames?: Record<string, string>;
   instructions?: { own?: string; chat?: string };
+  // Long stories: leave out the passages before this one (counting only story and direction
+  // messages), with a summary of them in their place.
+  startAt?: number;
+  summary?: string | null;
   // The remote device is on for this story (see device.ts).
   device?: { patterns: string[]; use?: DeviceUse } | null;
 }
@@ -155,7 +159,9 @@ export function buildStoryPrompt(opts: StoryPromptOpts): ChatMsg[] {
   let total = 0;
   let start = all.length;
   while (start > 0 && total + all[start - 1].content.length <= MAX_STORY_CHARS) total += all[--start].content.length;
-  if (start > 0) parts.push('## Note\nThe beginning of the story is too long to include; what follows is the most recent part.');
+  start = Math.max(start, Math.min(opts.startAt ?? 0, all.length));
+  if (opts.summary?.trim()) parts.push(summaryBlock(opts.summary));
+  else if (start > 0) parts.push('## Note\nThe beginning of the story is too long to include; what follows is the most recent part.');
 
   const charName = cast.length === 1 ? cast[0].name : 'the narrator';
   const fill = (t: string) => fillNames(t, charName, authors[0]);

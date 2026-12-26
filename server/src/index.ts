@@ -20,6 +20,7 @@ const app = buildApp({
   },
   mediaDir: join(dataDir, 'media'),
   backupDir: join(dataDir, 'backups'),
+  maintenance: true,
   webDir: process.env.WEB_DIR ?? fileURLToPath(new URL('../../web/dist', import.meta.url)),
 });
 

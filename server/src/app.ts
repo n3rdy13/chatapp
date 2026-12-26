@@ -13,7 +13,7 @@ import { parseCard } from './cards.js';
 import { isPng } from './png.js';
 import { registerCharacterLibrary } from './characterLibrary.js';
 import { addMessage, editMessage, newestLeafUnder, pathTo, siblings, type Message } from './tree.js';
-import { buildPrompt, fillNames, isSkip } from './prompt.js';
+import { buildPrompt, fillNames, isSkip, type ChatMsg } from './prompt.js';
 import { DEFAULT_MODEL, completeWithFallback, lookUpProvider, type Completer, type FallbackResult } from './llm.js';
 import { ADULT_ONLY_OPTIONS, KEY_NAMES, OPTION_DEFAULTS, Settings, hint, type KeyName, type ModelKind, type OptionName } from './settings.js';
 import { defaultVoiceServices, parseVoice, type VoiceOption, type VoiceProvider, type VoiceService } from './voices.js';
@@ -42,6 +42,8 @@ import { registerWorld } from './world.js';
 import { AI_MACROS, runMacros } from './macros.js';
 import { insertAtDepth } from './lore.js';
 import { findKey } from './lore.js';
+import { HISTORY_CAPS, contextOf, estimateTokens, historyBudget } from './context.js';
+import { registerHistory } from './history.js';
 
 const characterBody = z.object({
   name: z.string().min(1),
@@ -97,6 +99,9 @@ export function buildApp(opts: {
   backupSchedule?: boolean;
   // Sends phone notifications (tests pass a fake).
   pushSender?: PushSender;
+  // Work done in the background after replies: long chats' summaries and automatic memory
+  // facts. On in the real server (index.ts); tests switch it on where they need it.
+  maintenance?: boolean;
 }) {
   const { db, completer, setupKey, webDir, firstTokenMs } = opts;
   const settings = new Settings(db, {
@@ -106,6 +111,33 @@ export function buildApp(opts: {
     adultModel: opts.adultModel,
   });
   const listModels = opts.listModels ?? fetchOpenRouterModels;
+  let modelCache: { at: number; list: ModelInfo[] } | null = null;
+  let modelsLoading: Promise<ModelInfo[]> | null = null;
+  let modelsFailedAt = 0;
+  const loadModels = () =>
+    (modelsLoading ??= (async () => (await settings.key('openrouter')).value)()
+      .then((key) => listModels(key))
+      .then((list) => {
+        modelCache = { at: Date.now(), list };
+        return list;
+      })
+      .catch((e) => {
+        modelsFailedAt = Date.now();
+        throw e;
+      })
+      .finally(() => (modelsLoading = null)));
+  // Each model's context length (tokens), for fitting long chats. Never holds a reply up for
+  // more than a few seconds: an unknown model counts as FALLBACK_CONTEXT.
+  async function modelContexts(): Promise<Map<string, number>> {
+    const stale = !modelCache || Date.now() - modelCache.at > 3_600_000;
+    // Without a key replies are only echoed, so the list isn't fetched (tests pass their own).
+    const canLoad = !!opts.listModels || !!(await settings.key('openrouter')).value;
+    if (stale && canLoad && Date.now() - modelsFailedAt > 600_000) {
+      const loading = loadModels().catch(() => null);
+      await Promise.race([loading, new Promise((r) => setTimeout(r, 4_000).unref?.())]);
+    }
+    return new Map((modelCache?.list ?? []).map((m) => [m.id, m.context]));
+  }
   const voiceServices = opts.voiceServices ?? defaultVoiceServices;
   const ttsCacheDir = opts.mediaDir ? join(opts.mediaDir, 'tts') : null;
   if (ttsCacheDir) mkdirSync(ttsCacheDir, { recursive: true });
@@ -230,24 +262,33 @@ export function buildApp(opts: {
   }
 
   registerPersonas(app, db, auth, { chatFor });
+  // One whole answer from the chat's models (the adult list for adult chats).
+  async function completeAll(chat: any, messages: ChatMsg[], maxTokens?: number) {
+    const result: FallbackResult = { usedBackup: false, failures: [] };
+    let text = '';
+    for await (const piece of completeWithFallback(
+      completer,
+      { models: await modelsFor(chat), messages, apiKey: (await settings.key('openrouter')).value, firstTokenMs, tuning: await settings.tuning(), maxTokens },
+      result,
+    )) {
+      text += piece;
+    }
+    return text;
+  }
   const chatTools = registerChatTools(app, db, auth, {
     chatFor,
     promptFor: (chat, leafId, user) => promptFor(chat, leafId, user),
-    complete: async (chat, messages, maxTokens) => {
-      const result: FallbackResult = { usedBackup: false, failures: [] };
-      let text = '';
-      for await (const piece of completeWithFallback(
-        completer,
-        { models: await modelsFor(chat), messages, apiKey: (await settings.key('openrouter')).value, firstTokenMs, tuning: await settings.tuning(), maxTokens },
-        result,
-      )) {
-        text += piece;
-      }
-      return text;
-    },
+    complete: completeAll,
     adultReady,
     noAdultModel: NO_ADULT_MODEL,
     removePicture: (id) => pictures.comicKit.removePicture(id),
+  });
+  const history = registerHistory(app, db, auth, {
+    chatFor,
+    complete: completeAll,
+    adultReady,
+    transcript: transcriptOf,
+    background: !!opts.maintenance,
   });
   const world = registerWorld(app, db, auth, {
     chatFor,
@@ -428,6 +469,7 @@ export function buildApp(opts: {
             video_model_adult: z.string().max(300).nullable().optional(),
             reply_creativity: z.enum(['', 'steady', 'lively']).nullable().optional(),
             reply_hosts: z.enum(['', 'any']).nullable().optional(),
+            history_length: z.enum(['', 'short', 'long', 'max']).nullable().optional(),
           })
           .optional(),
         // The whole list of blocked hosts, e.g. after unblocking one.
@@ -462,11 +504,10 @@ export function buildApp(opts: {
   });
 
   // The models you can pick from (OpenRouter's catalogue), cached for an hour.
-  let modelCache: { at: number; list: ModelInfo[] } | null = null;
   app.get('/models', { preHandler: auth }, async (_req, reply) => {
     if (!modelCache || Date.now() - modelCache.at > 3_600_000) {
       try {
-        modelCache = { at: Date.now(), list: await listModels((await settings.key('openrouter')).value) };
+        await loadModels();
       } catch (e: any) {
         if (!modelCache) return reply.code(502).send({ error: `could not load the model list: ${e.message}` });
       }
@@ -1041,6 +1082,12 @@ export function buildApp(opts: {
     const id = (req.params as any).id;
     const msg = (await db.query<any>('SELECT chat_id FROM messages WHERE id = $1', [id]))[0];
     if (!msg || (await chatIsHidden(req, msg.chat_id))) return reply.code(404).send({ error: 'not found' });
+    // Summaries that include this message are out of date: they're made again after the next reply.
+    await db.query(
+      `WITH RECURSIVE sub AS (SELECT id FROM messages WHERE id = $1 UNION ALL SELECT m.id FROM messages m JOIN sub s ON m.parent_id = s.id)
+       DELETE FROM chat_summaries WHERE upto_message_id IN (SELECT id FROM sub)`,
+      [id],
+    );
     return editMessage(db, id, body.data.content);
   });
 
@@ -1111,8 +1158,8 @@ export function buildApp(opts: {
     // Steering for this reply only; earlier versions' openings to avoid; or a reply to continue.
     extra: { steer?: Steer; avoid?: string[]; continueOf?: { content: string }; speakerId?: string } = {},
   ) {
-    const { messages, lore, dice, players, path, story, speaker, turnRolls, aiRoll } = await promptFor(chat, leafId, user, devicePatterns, extra.speakerId);
-    return finishReply(chat, leafId, sender, onPiece, extra, { messages, lore, dice, players, path, story, speaker, turnRolls, aiRoll });
+    const { messages, lore, dice, players, path, story, speaker, turnRolls, aiRoll, historyPlan } = await promptFor(chat, leafId, user, devicePatterns, extra.speakerId);
+    return finishReply(chat, leafId, sender, onPiece, extra, { messages, lore, dice, players, path, story, speaker, turnRolls, aiRoll, historyPlan });
   }
 
   // Everything the AI is sent for the next message after `leafId`, as it would be for a reply.
@@ -1137,20 +1184,22 @@ export function buildApp(opts: {
     const personas = await personasFor(db, chat, realPlayers.map((p) => p.id));
     const players = realPlayers.map((p) => ({ id: p.id, name: personas.get(p.id) ? aiNameOf(personas.get(p.id)!) : p.name }));
     const playerName = players.find((p) => p.id === user.id)?.name ?? user.name;
-    const memories = (
-      await db.query<{ fact: string }>('SELECT fact FROM memories WHERE chat_id = $1 ORDER BY pinned DESC, created_at', [chat.id])
-    ).map((r) => r.fact);
     let path = await pathTo(db, leafId);
+    // Your memory facts, plus the automatic ones from this branch.
+    const memories = await history.memoriesFor(chat.id, path);
     const story = chat.mode === 'story';
     // Personas', this chat's own and everyone's global lorebooks come along too.
     ctx.books = await booksFor(chat, ctx.books, [...personas.values()].map((p) => p.id), realPlayers.map((p) => p.id));
 
     // A group chat: who speaks next, and what they know (a late joiner only what came after).
     let group: { speaker: any; others: any[]; speakerOf: Record<string, string> } | null = null;
+    // A late joiner gets no summary: it would tell them about what came before they joined.
+    let lateJoiner = false;
     if (chat.mode === 'group') {
       const speaker = await pickSpeaker(chat, ctx.cast, path, speakerId);
       if (!speaker) throw new Error('This group has no characters in it yet.');
       if (!speaker.sees_all && speaker.joined_at) {
+        lateJoiner = true;
         const since = new Date(speaker.joined_at).getTime();
         path = path.filter((m, i) => i === 0 || new Date(m.created_at).getTime() >= since);
       }
@@ -1178,7 +1227,9 @@ export function buildApp(opts: {
       .join('\n\n');
     const authorNames = Object.fromEntries(players.map((p) => [p.id, p.name]));
 
-    const messages = story
+    const replaceBuiltIn = (await settings.option('system_prompt_replace')) === '1';
+    const build = (sent: Message[], summary: string | null, startAt: number) =>
+      story
       ? buildStoryPrompt({
           title: chat.title,
           options: storyOf(chat),
@@ -1186,7 +1237,9 @@ export function buildApp(opts: {
           scenario: ctx.scenario,
           lore: placedLore,
           memories,
-          path,
+          path: sent,
+          startAt,
+          summary,
           authors: players.map((p) => p.name),
           authorNames,
           // Your Settings instructions are added, never replace the story writer's own.
@@ -1201,19 +1254,32 @@ export function buildApp(opts: {
           rulebook: ctx.rulebook,
           aiDice: dice,
           memories,
-          path,
+          path: sent,
+          summary,
           playerName,
           players: players.map((p) => p.name),
           authorNames,
           instructions: {
             own,
-            replaceBuiltIn: (await settings.option('system_prompt_replace')) === '1',
+            replaceBuiltIn,
             chat: chat.system_prompt ?? '',
           },
           device: { patterns: devicePatterns, use: 'nonstop' },
           personas: players.map((p) => personas.get(p.id)).filter((p): p is NonNullable<typeof p> => !!p).map((p) => ({ ...p, name: aiNameOf(p) })),
           group,
         });
+    // Long chats: as much of the newest history as fits the model (and Settings › Replies ›
+    // Chat history), with a summary of the older part in its place (history.ts).
+    const depthLore = lore.filter((l) => l.entry.position === 'depth').reduce((n, l) => n + estimateTokens(l.entry.title + l.entry.content) + 10, 0);
+    const fixed = estimateTokens(build([], null, 0).map((m) => m.content).join('\n')) + depthLore + 400;
+    const models = await modelsFor(chat, group?.speaker?.member_model);
+    const cap = HISTORY_CAPS[await settings.option('history_length')] ?? HISTORY_CAPS[''];
+    const budget = historyBudget(contextOf(models, await modelContexts()), fixed, cap);
+    const plan = await history.plan(chat, path, budget, !lateJoiner);
+    const summary = plan.summary?.content ?? null;
+    const messages = story
+      ? build(path, summary, path.slice(0, plan.start).filter((m) => m.role !== 'system').length)
+      : build(path.slice(plan.start), summary, 0);
     // Macros ({{random}}, {{getvar}}, {{gen::…}}…) in the cards, lore and instructions. Trying them
     // here never changes variables: only your own messages do, when you send them.
     const charName = group?.speaker?.name ?? (ctx.cast.length === 1 ? ctx.cast[0].name : 'the narrator');
@@ -1260,8 +1326,38 @@ export function buildApp(opts: {
       ctx,
       speaker: group?.speaker ?? null,
       turnRolls,
+      historyPlan: plan,
       aiRoll: aiGens.length ? { ...macros, only: AI_MACROS, generators: new Map([...(macros.generators ?? new Map())].filter(([k]) => aiGens.some((g) => g.name.trim().toLowerCase() === k))) } : null,
     };
+  }
+
+  // A stretch of the chat as plain text with who wrote each message, for the summary and
+  // memory calls (history.ts). Players go by their persona's name; story buttons are left out.
+  async function transcriptOf(chat: any, msgs: Message[]): Promise<string> {
+    const ctx = await chatContext(chat);
+    const realPlayers = await playersOf(chat);
+    const personas = await personasFor(db, chat, realPlayers.map((p) => p.id));
+    const players = new Map<string, string>(realPlayers.map((p) => [p.id, personas.get(p.id) ? aiNameOf(personas.get(p.id)!) : p.name]));
+    const player = players.values().next().value ?? 'Player';
+    const chars = new Map<string, string>(ctx.cast.map((c: any) => [c.id, c.name]));
+    const unknown = [...new Set(msgs.map((m) => m.speaker_id).filter((x): x is string => !!x && !chars.has(x)))];
+    if (unknown.length) for (const r of await db.query<any>('SELECT id, name FROM characters WHERE id = ANY($1)', [unknown])) chars.set(r.id, r.name);
+    const story = chat.mode === 'story';
+    const ai = story ? 'Story' : ctx.cast.length === 1 ? ctx.cast[0].name : 'Narrator';
+    const lines: string[] = [];
+    for (const m of msgs) {
+      if (m.role === 'system') continue;
+      if (m.role === 'user') {
+        if (story && isButton(m.content)) continue;
+        const who = players.get(m.author_id ?? '') ?? player;
+        if (isSkip(m.content)) lines.push(`${who}: (skips this turn)`);
+        else lines.push(`${story ? `${who}'s direction` : who}: ${fillNames(m.content, ai, who)}`);
+      } else {
+        const who = (m.speaker_id && chars.get(m.speaker_id)) || ai;
+        lines.push(`${who}: ${fillNames(m.content, who, player)}`);
+      }
+    }
+    return lines.join('\n\n');
   }
 
   // Who speaks next in a group chat. A speaker you chose; else (unless the chat only takes
@@ -1311,9 +1407,9 @@ export function buildApp(opts: {
     onPiece: ((piece: string) => void) | undefined,
     extra: Parameters<typeof writeReply>[6] & {},
     p: Pick<Awaited<ReturnType<typeof promptFor>>, 'messages' | 'lore' | 'dice' | 'players' | 'path' | 'story' | 'speaker'> &
-      Partial<Pick<Awaited<ReturnType<typeof promptFor>>, 'turnRolls' | 'aiRoll'>>,
+      Partial<Pick<Awaited<ReturnType<typeof promptFor>>, 'turnRolls' | 'aiRoll' | 'historyPlan'>>,
   ) {
-    const { messages, lore, dice, players, path, story, speaker, turnRolls = [], aiRoll = null } = p;
+    const { messages, lore, dice, players, path, story, speaker, turnRolls = [], aiRoll = null, historyPlan } = p;
     const steered = applySteer(messages, extra.steer, {
       avoid: extra.avoid,
       courseNote: chat.course_note ?? '',
@@ -1403,6 +1499,8 @@ export function buildApp(opts: {
       const replies = path.filter((m) => m.role === 'assistant').length + 1;
       if (replies % chat.course_every === 0) void chatTools.checkCourse(chat).catch(() => {});
     }
+    // Long chats: the summary and memory facts are brought up to date in the background.
+    if (historyPlan) void history.afterReply(chat.id, saved.id, historyPlan.budget);
     return saved;
   }
 
@@ -1871,7 +1969,10 @@ export function buildApp(opts: {
   app.get('/chats/:id/memories', { preHandler: auth }, async (req, reply) => {
     const chat = await chatFor(req, reply, (req.params as any).id);
     if (!chat) return;
-    return db.query('SELECT * FROM memories WHERE chat_id = $1 ORDER BY pinned DESC, created_at', [chat.id]);
+    // Automatic facts from another version of the chat are listed, marked as not used here.
+    const onBranch = new Set((await pathTo(db, chat.active_leaf)).map((m) => m.id));
+    const rows = await db.query<any>('SELECT * FROM memories WHERE chat_id = $1 ORDER BY pinned DESC, created_at', [chat.id]);
+    return rows.map((m) => ({ ...m, on_branch: !m.auto || onBranch.has(m.source_message_id) }));
   });
   app.post('/chats/:id/memories', { preHandler: auth }, async (req, reply) => {
     const body = z.object({ fact: z.string().min(1), pinned: z.boolean().default(false) }).safeParse(req.body);
@@ -1886,7 +1987,14 @@ export function buildApp(opts: {
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
     const mem = (await db.query<any>('SELECT chat_id FROM memories WHERE id = $1', [(req.params as any).id]))[0];
     if (!mem || (await chatIsHidden(req, mem.chat_id))) return reply.code(404).send({ error: 'not found' });
-    const rows = await db.query('UPDATE memories SET fact=$2, pinned=$3 WHERE id=$1 RETURNING *', [(req.params as any).id, body.data.fact, body.data.pinned]);
+    // An automatic fact you edit becomes yours (used on every branch).
+    const rows = await db.query(
+      `UPDATE memories SET fact=$2, pinned=$3,
+         auto = CASE WHEN fact = $2 THEN auto ELSE false END,
+         source_message_id = CASE WHEN fact = $2 THEN source_message_id ELSE NULL END
+       WHERE id=$1 RETURNING *`,
+      [(req.params as any).id, body.data.fact, body.data.pinned],
+    );
     return rows[0];
   });
   app.delete('/memories/:id', { preHandler: auth }, async (req, reply) => {
