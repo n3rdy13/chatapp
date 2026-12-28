@@ -63,5 +63,6 @@ struct RootView: View {
                 .tabItem { Label("Settings", systemImage: "gearshape") }
         }
         .tint(.pink)
+        .preferredColorScheme(.dark) // the chat page is always dark
     }
 }

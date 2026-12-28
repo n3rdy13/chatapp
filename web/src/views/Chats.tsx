@@ -4,8 +4,8 @@ import { api, errorText, fileToBase64 } from '../api';
 import { go } from '../router';
 import { useApp } from '../state';
 import type { Chat, Scenario, StoryCharacter } from '../types';
-import { AdultBadge, Empty, ErrorBanner, Header, IconButton, Sheet } from '../ui';
-import { Avatar } from '../pictures';
+import { AdultBadge, Empty, ErrorBanner, Icon, Sheet } from '../ui';
+import { Avatar, coverFor, usePictureUrl } from '../pictures';
 import { NewStorySheet } from './StoryScreen';
 
 export function timeAgo(iso?: string) {
@@ -62,69 +62,46 @@ export function Chats() {
     return () => clearInterval(t);
   }, [writingSomewhere, load]);
 
+  const [latest, ...others] = chats ?? [];
+  const card = (chat: Chat, big: boolean) => {
+    const mine = !chat.created_by || chat.created_by === me?.id;
+    return (
+      <ChatCard
+        key={chat.id}
+        chat={chat}
+        big={big}
+        sharedBy={chat.together && !mine ? (chat.owner_name ?? null) : null}
+        action={editing ? (mine ? 'Delete' : 'Leave') : null}
+        onAction={() => void remove(chat)}
+      />
+    );
+  };
+
   return (
     <>
-      <Header
-        title="Chats"
-        left={
-          chats && chats.length > 0 ? (
-            <button type="button" className="text-btn" onClick={() => setEditing((v) => !v)}>
-              {editing ? 'Done' : 'Edit'}
-            </button>
-          ) : undefined
-        }
-        right={<IconButton icon="plus" label="New chat" onClick={() => setPicking(true)} />}
-      />
-      <main className="page">
+      <header className="home-bar">
+        <h1>Stories</h1>
+        {chats && chats.length > 0 && (
+          <button type="button" className="text-btn" onClick={() => setEditing((v) => !v)}>
+            {editing ? 'Done' : 'Edit'}
+          </button>
+        )}
+        <button type="button" className="home-new" aria-label="New chat" onClick={() => setPicking(true)}>
+          <Icon name="plus" />
+        </button>
+      </header>
+      <main className="page home">
         <ErrorBanner error={error} onClose={() => setError(null)} />
         {chats && chats.length === 0 && (
           <Empty title="No chats yet">Tap + to pick a character or scenario and start one, or to write a story with the AI.</Empty>
         )}
-        <ul className="list">
-          {chats?.map((chat) => (
-            <li key={chat.id} className={editing ? 'row-with-action' : undefined}>
-              <a className="row" href={chat.mode === 'story' ? `#/stories/${chat.id}` : `#/chats/${chat.id}`}>
-                <Avatar id={chat.portrait_id} name={chat.character_name ?? chat.scenario_name ?? chat.title} size={44} />
-                <div className="row-main">
-                  <div className="row-title">
-                    {chat.title} {chat.adult && <AdultBadge />} {chat.together && <span className="badge-together">Together</span>}
-                  </div>
-                  {(chat.character_name || chat.scenario_name || chat.together || chat.mode === 'story' || chat.mode === 'group') && (
-                    <div className="row-sub">
-                      {[
-                        chat.mode === 'story' ? '📖 Story' : chat.mode === 'group' ? '👥 Group' : null,
-                        chat.character_name ?? (chat.scenario_name ? `Scenario · ${chat.scenario_name}` : null),
-                        chat.together && chat.created_by !== me?.id ? `shared by ${chat.owner_name}` : null,
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')}
-                    </div>
-                  )}
-                </div>
-                {!editing && (
-                  <div className="row-meta chat-meta">
-                    {timeAgo(chat.updated_at)}
-                    {chat.replying ? (
-                      <span className="tab-writing" aria-label="Writing a reply">•••</span>
-                    ) : (
-                      isUnread(chat) && <span className="tab-dot" aria-label="New reply" />
-                    )}
-                  </div>
-                )}
-              </a>
-              {editing && (
-                <button
-                  type="button"
-                  className="row-action danger-text"
-                  onClick={() => void remove(chat)}
-                  aria-label={`${!chat.created_by || chat.created_by === me?.id ? 'Delete' : 'Leave'} ${chat.title}`}
-                >
-                  {!chat.created_by || chat.created_by === me?.id ? 'Delete' : 'Leave'}
-                </button>
-              )}
-            </li>
-          ))}
-        </ul>
+        {latest && card(latest, true)}
+        {others.length > 0 && (
+          <>
+            <h2 className="home-sub">Recent</h2>
+            <div className="card-grid">{others.map((c) => card(c, false))}</div>
+          </>
+        )}
       </main>
       {picking && (
         <CharacterPicker
@@ -137,6 +114,57 @@ export function Chats() {
       )}
       {newStory && <NewStorySheet onClose={() => setNewStory(false)} />}
     </>
+  );
+}
+
+// One chat as a picture card. Without a portrait it gets a cover made from the name.
+function ChatCard({
+  chat,
+  big,
+  sharedBy,
+  action,
+  onAction,
+}: {
+  chat: Chat;
+  big: boolean;
+  sharedBy: string | null;
+  action: 'Delete' | 'Leave' | null;
+  onAction: () => void;
+}) {
+  const name = chat.character_name ?? chat.scenario_name ?? chat.title;
+  const { url } = usePictureUrl(chat.portrait_id ?? null);
+  const kind = chat.mode === 'story' ? 'Story' : chat.mode === 'group' ? 'Group' : null;
+  const detail = [
+    kind,
+    sharedBy ? `from ${sharedBy}` : chat.together ? 'Together' : null,
+    chat.replying ? 'Writing…' : isUnread(chat) ? 'New reply' : timeAgo(chat.updated_at),
+  ]
+    .filter(Boolean)
+    .join(', ');
+  return (
+    <div className={`chat-card${big ? ' big' : ''}`}>
+      <a href={chat.mode === 'story' ? `#/stories/${chat.id}` : `#/chats/${chat.id}`}>
+        {url ? (
+          <img src={url} alt="" />
+        ) : (
+          <span className="chat-card-cover" style={{ background: coverFor(name) }} aria-hidden="true">
+            {name.trim().charAt(0).toUpperCase()}
+          </span>
+        )}
+        {isUnread(chat) && <span className="tab-dot" aria-hidden="true" />}
+        <span className="chat-card-text">
+          <strong>
+            {chat.title} {chat.adult && <AdultBadge />}
+          </strong>
+          <small>{detail}</small>
+        </span>
+      </a>
+      {action && (
+        <button type="button" className="chat-card-action" onClick={onAction} aria-label={`${action} ${chat.title}`}>
+          {action}
+        </button>
+      )}
+    </div>
   );
 }
 

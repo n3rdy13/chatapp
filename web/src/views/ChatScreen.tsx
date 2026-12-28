@@ -21,6 +21,7 @@ import {
 import { VideoCard, VideoSheet } from '../videos';
 import { ComicCard, ComicSheet, useComicUpdates } from '../comics';
 import { Avatar, CameraPicker, PictureImg, PictureViewer, rememberedFraming } from '../pictures';
+import { useAccent } from '../accent';
 import { AdultBadge, ErrorBanner, Header, Icon, IconButton, Sheet, StoryText } from '../ui';
 import { blockNonsenseHost } from '../nonsense';
 import { followReply } from '../catchUp';
@@ -759,6 +760,9 @@ export function ChatScreen({ id }: { id: string }) {
     rulebook?.player_dice && last?.role === 'assistant' && last.id !== STREAMING ? diceIn(last.content) : [];
   const pendingRoll = /^\/r(?:oll)?\s+(\S+)/i.exec(input)?.[1];
 
+  const lead = face ?? cast[0];
+  const accent = useAccent(lead?.portrait_id, lead?.name ?? chat?.title ?? '');
+
   if (missing) {
     return (
       <>
@@ -774,7 +778,12 @@ export function ChatScreen({ id }: { id: string }) {
   }
 
   return (
-    <div className="chat-screen">
+    <div className={`chat-screen glow${isGroup ? ' group' : ''}`} style={accent.style}>
+      {accent.url && (
+        <div className="backdrop" aria-hidden="true">
+          <img src={accent.url} alt="" />
+        </div>
+      )}
       <Header
         title={
           <span className="chat-head">

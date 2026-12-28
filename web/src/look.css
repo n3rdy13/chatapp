@@ -1,0 +1,70 @@
+/* The glassy look: home cards, floating tab bar, and chats lit by the character's portrait. */
+
+h1, .topbar-title, .brand, .empty h2 { font-family: var(--display-font); letter-spacing: -0.3px; }
+
+.icon-btn { border-radius: 15px; }
+.primary, .secondary, .danger { border-radius: 18px; }
+.primary { box-shadow: 0 10px 30px color-mix(in srgb, var(--accent) 35%, transparent); }
+
+/* ---------- home ---------- */
+.home-bar { display: flex; align-items: center; gap: 10px; width: 100%; max-width: 760px; margin: 0 auto; padding: calc(var(--safe-top) + 14px) 18px 8px; }
+.home-bar h1 { flex: 1; margin: 0; font-size: 36px; font-weight: 750; letter-spacing: -1px; }
+.home-new { display: grid; place-items: center; width: 44px; height: 44px; border: 0; border-radius: 16px; background: var(--accent); color: var(--accent-ink); box-shadow: 0 6px 28px rgba(255, 170, 95, 0.45); }
+.home-sub { margin: 22px 2px 12px; font-family: var(--display-font); font-size: 20px; }
+.card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+.chat-card { position: relative; height: 200px; border-radius: 26px; overflow: hidden; isolation: isolate; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5), 0 0 0 1px var(--line); }
+.chat-card.big { height: 340px; border-radius: 34px; }
+.chat-card a { display: block; width: 100%; height: 100%; color: #fff; text-decoration: none; }
+.chat-card img, .chat-card-cover { width: 100%; height: 100%; object-fit: cover; object-position: 50% 20%; display: block; }
+.chat-card-cover { display: grid; place-items: center; font-family: var(--display-font); font-size: 64px; font-weight: 700; }
+.chat-card a::after { content: ''; position: absolute; inset: 0; background: linear-gradient(180deg, transparent 45%, rgba(3, 8, 18, 0.92) 92%); }
+.chat-card-text { position: absolute; z-index: 1; left: 14px; right: 14px; bottom: 13px; display: flex; flex-direction: column; }
+.chat-card-text strong { font-size: 16px; line-height: 1.3; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.chat-card.big .chat-card-text { left: 22px; right: 22px; bottom: 20px; }
+.chat-card.big strong { font-family: var(--display-font); font-size: 30px; line-height: 1.15; }
+.chat-card-text small { font-size: 13px; color: rgba(255, 255, 255, 0.75); }
+.chat-card .tab-dot { position: absolute; top: 14px; left: 14px; width: 11px; height: 11px; z-index: 1; }
+.chat-card-action { position: absolute; z-index: 2; top: 10px; right: 10px; min-height: 40px; padding: 0 16px; border: 0; border-radius: 14px; background: #c93a30; color: #fff; font-weight: 700; }
+
+/* ---------- tab bar ---------- */
+.tabbar { margin: 0 12px calc(var(--safe-bottom) + 10px); padding: 8px; border: 1px solid var(--line); border-radius: 28px; background: rgba(18, 28, 46, 0.85); }
+.tabbar a { border-radius: 19px; padding: 6px 0; }
+.tabbar a.current { background: var(--accent); color: var(--accent-ink); }
+
+/* ---------- chat ---------- */
+.chat-screen.glow { position: relative; isolation: isolate; background: var(--bg); }
+.glow .backdrop { position: absolute; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
+.glow .backdrop img { width: 140%; height: 120%; margin: -10% -20%; object-fit: cover; filter: blur(46px) saturate(1.4); opacity: 0.6; }
+.glow .backdrop::after { content: ''; position: absolute; inset: 0; background: linear-gradient(180deg, color-mix(in srgb, var(--bg) 55%, transparent), color-mix(in srgb, var(--bg) 90%, transparent)); }
+.glow .topbar { background: transparent; border-bottom: 0; }
+.glow .topbar .icon-btn { background: rgba(255, 255, 255, 0.09); color: var(--ink); margin-right: 3px; }
+.glow .topbar .icon-btn.active { background: var(--accent-soft); color: var(--accent); }
+.glow .topbar-title { font-size: 20px; text-align: left; }
+.glow .chat-head .avatar { border-radius: 14px; box-shadow: 0 0 0 2px var(--accent), 0 0 20px color-mix(in srgb, var(--accent) 60%, transparent); }
+.glow .chat-head { gap: 12px; padding-left: 2px; }
+.glow .chat-tabs { border-bottom: 0; }
+.glow .device-bar { margin: 0 12px 4px; border-radius: 18px; background: rgba(0, 0, 0, 0.35); border: 1px solid var(--line); }
+.glow .together-bar { background: rgba(0, 0, 0, 0.3); }
+
+.glow .msg.assistant .bubble { background: none; border: 0; padding: 2px 4px; border-radius: 0; font-family: var(--ui-font); font-size: 17px; line-height: 1.55; }
+.glow .msg.assistant .bubble .speech { font-weight: 600; }
+.glow .msg.user .bubble { border-radius: 24px 24px 6px 24px; font-weight: 500; box-shadow: 0 10px 30px color-mix(in srgb, var(--accent) 30%, transparent); }
+.glow .msg.user.other .bubble { box-shadow: none; }
+/* One character: their picture is in the header, so replies use the full width. */
+.glow:not(.group) .msg.assistant.has-face { padding-left: 0; }
+.glow:not(.group) .msg.assistant.has-face > .avatar { display: none; }
+.glow .msg-picture { border-radius: 26px; box-shadow: 0 18px 50px color-mix(in srgb, var(--accent) 28%, transparent); }
+
+.glow .composer { border-top: 0; background: linear-gradient(180deg, transparent, color-mix(in srgb, var(--bg) 92%, transparent) 30%); }
+.glow .format-bar button, .glow .quick-bar .pill { background: rgba(255, 255, 255, 0.09); border: 1px solid var(--line); border-radius: 14px; color: var(--ink); }
+.glow .format-bar button.on { background: var(--accent); color: var(--accent-ink); }
+.glow .composer textarea { background: rgba(255, 255, 255, 0.1); border-radius: 22px; padding: 11px 16px; }
+.glow .send { width: 46px; height: 46px; border-radius: 17px; }
+
+.glow .topbar-title { font-size: 18px; }
+.glow .topbar .icon-btn { width: 38px; height: 38px; }
+.glow .chat-head .avatar { flex-shrink: 0; }
+.format-bar button { font-family: var(--ui-font); }
+textarea, input:not([type='checkbox']):not([type='radio']):not([type='range']), select { background-color: var(--surface); color: var(--ink); border-color: var(--line); }
+.glow .composer textarea { background-color: rgba(255, 255, 255, 0.1); }
+.search input, .memory-row input { background-color: transparent; }
