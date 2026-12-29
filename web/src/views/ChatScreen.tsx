@@ -21,6 +21,9 @@ import {
 import { VideoCard, VideoSheet } from '../videos';
 import { ComicCard, ComicSheet, useComicUpdates } from '../comics';
 import { Avatar, CameraPicker, PictureImg, PictureViewer, rememberedFraming } from '../pictures';
+import { LookPicker } from '../lookPicker';
+import type { PictureLook } from '../types';
+import { parseEdits } from '../edits';
 import { useAccent } from '../accent';
 import { AdultBadge, ErrorBanner, Header, Icon, IconButton, Sheet, StoryText } from '../ui';
 import { blockNonsenseHost } from '../nonsense';
@@ -1133,6 +1136,13 @@ export function ChatScreen({ id }: { id: string }) {
           prompt={viewing.prompt}
           onClose={() => setViewing(null)}
           onDelete={() => void deletePicture(viewing)}
+          edits={parseEdits(viewing.edits)}
+          onSaveEdits={async (next) => {
+            await api.savePictureEdits(viewing.id, next);
+            const edits = next ? JSON.stringify(next) : null;
+            setPictures((ps) => ps.map((p) => (p.id === viewing.id ? { ...p, edits } : p)));
+            setViewing((v) => v && { ...v, edits });
+          }}
           onAnimate={() => {
             setVideoFor({ pictureId: viewing.id });
             setViewing(null);
@@ -1260,7 +1270,7 @@ function MessageBubble({
       {(pictures.length > 0 || painting > 0) && (
         <div className="msg-pictures">
           {pictures.map((p) => (
-            <PictureImg key={p.id} id={p.id} alt="Story picture" className="msg-picture" onClick={() => onOpenPicture(p)} />
+            <PictureImg key={p.id} id={p.id} edits={parseEdits(p.edits)} alt="Story picture" className="msg-picture" onClick={() => onOpenPicture(p)} />
           ))}
           {Array.from({ length: painting }, (_, i) => (
             <div key={`p${i}`} className="painting" role="status">
@@ -1909,19 +1919,33 @@ export function PictureSheet({
   });
   const [error, setError] = useState<string | null>(null);
   const [framing, setFraming] = useState<Framing>(rememberedFraming);
+  const [look, setLook] = useState<PictureLook>({});
+  // Only the newest request counts, and quick taps are gathered into one.
+  const writeCount = useRef(0);
+  const firstWrite = useRef(true);
 
   const write = useCallback(async () => {
+    const mine = ++writeCount.current;
     setWriting(true);
     setError(null);
     try {
-      setPrompt((await api.picturePrompt(chatId, message.id, framing)).prompt);
+      const { prompt: written } = await api.picturePrompt(chatId, message.id, framing, look);
+      if (mine !== writeCount.current) return;
+      setPrompt(written);
     } catch (e) {
+      if (mine !== writeCount.current) return;
       setError(errorText(e));
     }
     setWriting(false);
-  }, [chatId, message.id, framing]);
+  }, [chatId, message.id, framing, look]);
   useEffect(() => {
-    void write();
+    const delay = firstWrite.current ? 0 : 900;
+    firstWrite.current = false;
+    // Anything already being written is out of date.
+    writeCount.current++;
+    setWriting(true);
+    const timer = setTimeout(() => void write(), delay);
+    return () => clearTimeout(timer);
   }, [write]);
 
   const pickShape = (s: PictureShape) => {
@@ -1958,7 +1982,8 @@ export function PictureSheet({
         <button type="button" className="secondary" disabled={writing} onClick={() => void write()}>
           Write a new description
         </button>
-        <CameraPicker value={framing} disabled={writing} onChange={setFraming} />
+        <LookPicker value={look} onChange={setLook} />
+        <CameraPicker value={framing} onChange={setFraming} />
         <div className="segments in-sheet" role="radiogroup" aria-label="Shape">
           {(['portrait', 'square', 'landscape'] as PictureShape[]).map((s) => (
             <button

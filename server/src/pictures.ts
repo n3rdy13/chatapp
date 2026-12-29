@@ -50,6 +50,44 @@ export const FRAMINGS = {
 export type Framing = keyof typeof FRAMINGS;
 const framingSchema = z.enum(['auto', 'side', 'behind', 'pov', 'wide', 'close']).default('auto');
 
+// The one-tap choices on the "Make a picture" screen. The writer works them into the description.
+const LIGHTS = {
+  golden: 'warm golden-hour sunlight, low and from one side, long soft shadows',
+  moonlit: 'cool blue moonlight at night, deep shadows, silver highlights',
+  lamplit: 'warm lamp or candle light close by, the rest of the room falling into darkness',
+  neon: 'coloured neon light in magenta and cyan, glossy reflections, night',
+} as const;
+const MOODS = {
+  tense: 'tense: hard shadows, held stillness, watchful eyes',
+  tender: 'tender: soft light, closeness, relaxed hands and faces',
+  dreamy: 'dreamy: hazy glow, soft focus at the edges, floating particles',
+  playful: 'playful: bright, lively poses, open smiles',
+  lonely: 'lonely: lots of empty space around a small figure, muted colour',
+} as const;
+const STYLES = {
+  cinematic: 'cinematic photo, shallow depth of field, film grain',
+  oil: 'oil painting with visible brushwork',
+  anime: 'anime illustration with clean line art and cel shading',
+  comic: 'comic book art with bold inks and flat colour',
+  pencil: 'detailed pencil drawing in black and white',
+} as const;
+const keysOf = <T extends object>(o: T) => Object.keys(o) as [keyof T & string, ...(keyof T & string)[]];
+const lookSchema = z
+  .object({ light: z.enum(keysOf(LIGHTS)).optional(), mood: z.enum(keysOf(MOODS)).optional(), style: z.enum(keysOf(STYLES)).optional() })
+  .default({});
+type Look = z.infer<typeof lookSchema>;
+
+const slider = z.number().int().min(-100).max(100);
+const editsSchema = z.object({
+  b: slider,
+  c: slider,
+  s: slider,
+  w: slider,
+  crop: z.enum(['full', 'tall', 'square', 'wide']),
+  // Where a crop sits, top (0) to bottom (100).
+  y: z.number().int().min(0).max(100),
+});
+
 const clip = (s: string, n: number) => {
   const t = (s ?? '').replace(/\s+/g, ' ').trim();
   return t.length > n ? `${t.slice(0, n - 1)}…` : t;
@@ -427,6 +465,7 @@ export function registerPictures(
     kind: PromptKind = 'picture',
     framing: Framing = 'auto',
     target?: string,
+    look: Look = {},
   ) {
     const { story, players, parts, storyPart } = await storyMaterial(req, chat, messageId);
     parts.push(storyPart);
@@ -442,13 +481,20 @@ export function registerPictures(
             kind === 'picture' ? 'Show the single moment at the very end of the last message as one picture.' : 'Show the moment at the very end of the last message as one short video shot.'
           }`,
     );
+    const task = [
+      kind === 'picture' ? 'You turn a moment from an interactive story into a picture.' : 'You turn a moment from an interactive story into a short video clip.',
+      look.light ? `The person chose this lighting, so use it even if the story suggests another: ${LIGHTS[look.light]}.` : '',
+      look.mood ? `The person chose this mood; show it through things that can be seen: ${MOODS[look.mood]}.` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
     return writePrompt(
       chat.adult,
-      kind === 'picture' ? 'You turn a moment from an interactive story into a picture.' : 'You turn a moment from an interactive story into a short video clip.',
+      task,
       parts.join('\n\n'),
       kind,
       framing,
-      undefined,
+      look.style ? STYLES[look.style] : undefined,
       target,
     );
   }
@@ -611,12 +657,12 @@ export function registerPictures(
   });
 
   app.post('/chats/:id/picture-prompt', { preHandler: auth }, async (req, reply) => {
-    const body = z.object({ messageId: z.string().optional(), framing: framingSchema }).safeParse(req.body ?? {});
+    const body = z.object({ messageId: z.string().optional(), framing: framingSchema, look: lookSchema }).safeParse(req.body ?? {});
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
     const chat = await deps.chatFor(req, reply, (req.params as any).id);
     if (!chat) return reply;
     try {
-      return { prompt: await promptForChat(req, chat, body.data.messageId ?? null, 'picture', body.data.framing) };
+      return { prompt: await promptForChat(req, chat, body.data.messageId ?? null, 'picture', body.data.framing, undefined, body.data.look) };
     } catch (e) {
       return send(reply, e);
     }
@@ -706,6 +752,16 @@ export function registerPictures(
       .header('Content-Type', p.mime)
       .header('Cache-Control', 'private, max-age=31536000, immutable')
       .send(readFileSync(fileOf(p)));
+  });
+
+  // Sliders and crop for a chat's picture. null puts it back to how it was made.
+  app.put('/pictures/:id/edits', { preHandler: auth }, async (req, reply) => {
+    const body = z.object({ edits: editsSchema.nullable() }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    const p = await removablePicture(req, (req.params as any).id);
+    if (!p || !p.chat_id) return reply.code(404).send({ error: 'not found' });
+    await db.query('UPDATE pictures SET edits = $2 WHERE id = $1', [p.id, body.data.edits ? JSON.stringify(body.data.edits) : null]);
+    return { edits: body.data.edits };
   });
 
   app.delete('/pictures/:id', { preHandler: auth }, async (req, reply) => {
@@ -956,6 +1012,6 @@ export function registerPictures(
     },
     // Chat pictures for GET /chats/:id.
     picturesOf: (chatId: string) =>
-      db.query('SELECT id, message_id, prompt, model, created_at FROM pictures WHERE chat_id = $1 AND comic_id IS NULL ORDER BY created_at', [chatId]),
+      db.query('SELECT id, message_id, prompt, model, edits, created_at FROM pictures WHERE chat_id = $1 AND comic_id IS NULL ORDER BY created_at', [chatId]),
   };
 }

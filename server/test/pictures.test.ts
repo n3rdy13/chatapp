@@ -404,3 +404,30 @@ test('autoPickRef: adult uses only uncensored models', () => {
   assert.equal(autoPickRef(true, list.slice(0, 1)), null);
   assert.equal(autoPickRef(false, list.slice(0, 1)), 'flux-3-1-image-edit');
 });
+
+test('light, mood and style choices reach the description writer', async () => {
+  const r = await call('POST', `/chats/${chatId}/picture-prompt`, LOCKED, { look: { light: 'moonlit', mood: 'tense', style: 'oil' } });
+  assert.equal(r.statusCode, 200, r.body);
+  const sys = lastWriter!.messages[0].content;
+  assert.match(sys, /cool blue moonlight/);
+  assert.match(sys, /watchful eyes/);
+  assert.match(sys, /End with the visual style: oil painting/);
+  assert.equal((await call('POST', `/chats/${chatId}/picture-prompt`, LOCKED, { look: { light: 'strobe' } })).statusCode, 400);
+});
+
+test('picture adjustments are saved, listed, reset, and hidden for adult pictures while locked', async () => {
+  const edits = { b: 10, c: -5, s: 0, w: 40, crop: 'square', y: 30 };
+  const pic = (await call('POST', `/chats/${chatId}/pictures`, LOCKED, { prompt: 'A gate' })).json().id;
+  assert.equal((await call('PUT', `/pictures/${pic}/edits`, LOCKED, { edits })).statusCode, 200);
+  const listed = async () => (await call('GET', `/chats/${chatId}`)).json().pictures.find((p: any) => p.id === pic);
+  assert.deepEqual(JSON.parse((await listed()).edits), edits);
+  assert.equal((await call('PUT', `/pictures/${pic}/edits`, LOCKED, { edits: { ...edits, b: 500 } })).statusCode, 400);
+  await call('PUT', `/pictures/${pic}/edits`, LOCKED, { edits: null });
+  assert.equal((await listed()).edits, null);
+
+  const vesper = (await call('POST', '/characters', UNLOCKED, { name: 'Nyx', adult: true })).json().id;
+  const chat = (await call('POST', '/chats', UNLOCKED, { characterId: vesper })).json().id;
+  const hidden = (await call('POST', `/chats/${chat}/pictures`, UNLOCKED, { prompt: 'x' })).json().id;
+  assert.equal((await call('PUT', `/pictures/${hidden}/edits`, LOCKED, { edits })).statusCode, 404);
+  assert.equal((await call('PUT', `/pictures/${hidden}/edits`, UNLOCKED, { edits })).statusCode, 200);
+});

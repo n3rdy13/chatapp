@@ -5,6 +5,7 @@ import { useApp } from '../state';
 import { settings, speaker, speechSupported, useSpeakingId, useSpeechError } from '../speech';
 import type { Chat, ChatDetail, Message, Picture, PictureRef, PictureShape, Scenario, StoryCharacter, StoryOptions } from '../types';
 import { Avatar, PictureImg, PictureViewer } from '../pictures';
+import { parseEdits } from '../edits';
 import { AdultBadge, ErrorBanner, Header, Icon, IconButton, Sheet, StoryText } from '../ui';
 import { DeviceBar, EditBox, MemorySheet, PictureSheet, RemoteOptions, SelectionBar } from './ChatScreen';
 import { DeviceReader, deviceAvailable, devicePatterns, deviceQueue } from '../device';
@@ -669,7 +670,7 @@ export function StoryScreen({ id }: { id: string }) {
                 {(pics.length > 0 || (painting[m.id] ?? 0) > 0) && (
                   <div className="msg-pictures book-pictures">
                     {pics.map((p) => (
-                      <PictureImg key={p.id} id={p.id} alt="Story picture" className="msg-picture" onClick={() => setViewing(p)} />
+                      <PictureImg key={p.id} id={p.id} edits={parseEdits(p.edits)} alt="Story picture" className="msg-picture" onClick={() => setViewing(p)} />
                     ))}
                     {Array.from({ length: painting[m.id] ?? 0 }, (_, i) => (
                       <div key={`p${i}`} className="painting" role="status">
@@ -846,7 +847,15 @@ export function StoryScreen({ id }: { id: string }) {
         />
       )}
       {viewing && (
-        <PictureViewer id={viewing.id} prompt={viewing.prompt} onClose={() => setViewing(null)} onDelete={() => void deletePicture(viewing)} />
+        <PictureViewer id={viewing.id} prompt={viewing.prompt} onClose={() => setViewing(null)} onDelete={() => void deletePicture(viewing)}
+          edits={parseEdits(viewing.edits)}
+          onSaveEdits={async (next) => {
+            await api.savePictureEdits(viewing.id, next);
+            const edits = next ? JSON.stringify(next) : null;
+            setPictures((ps) => ps.map((p) => (p.id === viewing.id ? { ...p, edits } : p)));
+            setViewing((v) => v && { ...v, edits });
+          }}
+        />
       )}
     </div>
   );

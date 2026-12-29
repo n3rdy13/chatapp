@@ -68,3 +68,33 @@ h1, .topbar-title, .brand, .empty h2 { font-family: var(--display-font); letter-
 textarea, input:not([type='checkbox']):not([type='radio']):not([type='range']), select { background-color: var(--surface); color: var(--ink); border-color: var(--line); }
 .glow .composer textarea { background-color: rgba(255, 255, 255, 0.1); }
 .search input, .memory-row input { background-color: transparent; }
+
+/* ---------- making and adjusting pictures ---------- */
+.light-tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.light-tiles button { display: flex; flex-direction: column; align-items: center; gap: 6px; border: 0; background: none; padding: 0; font-size: 13px; color: var(--muted); }
+.light-tiles i { display: block; width: 100%; height: 64px; border-radius: 18px; border: 2px solid transparent; }
+.light-tiles button.on { color: var(--ink); font-weight: 700; }
+.light-tiles button.on i { border-color: var(--accent); box-shadow: 0 0 18px color-mix(in srgb, var(--accent) 50%, transparent); }
+
+.adjusted { position: relative; display: block; isolation: isolate; overflow: hidden; }
+.adjusted img { display: block; width: 100%; }
+.adjusted-tint { position: absolute; inset: 0; mix-blend-mode: soft-light; pointer-events: none; }
+/* The wrapper keeps the rounded corners and shadow of the picture it stands in for. */
+.adjusted.msg-picture { box-shadow: var(--shadow); }
+/* Full screen: the wrapper is exactly the picture's size, so the tint covers only the picture. */
+.viewer-body .adjusted { max-width: 100%; max-height: 100%; }
+.viewer-body .adjusted img { width: auto; max-width: 100%; max-height: var(--viewer-max, 78vh); }
+.viewer:has(.adjust-panel) { --viewer-max: 42vh; }
+.viewer:has(.adjust-panel) .viewer-body img { max-height: 42vh; }
+
+.adjust-panel { flex-shrink: 0; width: 100%; max-width: 640px; margin: 0 auto; padding: 8px 16px calc(var(--safe-bottom) + 12px); display: flex; flex-direction: column; gap: 8px; color: var(--ink); }
+.preset-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
+.preset { display: flex; flex-direction: column; gap: 4px; border: 0; background: none; padding: 0; font-size: 12px; color: var(--muted); text-align: center; }
+.preset .adjusted { border-radius: 14px; border: 2px solid transparent; }
+.preset.on { color: var(--ink); font-weight: 700; }
+.preset.on .adjusted { border-color: var(--accent); }
+.adjust-slider { display: grid; grid-template-columns: 90px 1fr 36px; align-items: center; gap: 8px; font-size: 14px; }
+.adjust-slider input { width: 100%; accent-color: var(--accent); height: 30px; }
+.adjust-slider output { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+.viewer { background: #04070f; }
+.viewer-bar .text-btn { white-space: nowrap; padding-left: 8px; padding-right: 8px; }

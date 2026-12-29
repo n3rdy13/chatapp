@@ -1,3 +1,4 @@
+import type { Edits } from './edits';
 import { entryDefaults } from './types';
 import type {
   Backups,
@@ -15,6 +16,7 @@ import type {
   ImageModels,
   Picture,
   PictureShape,
+  PictureLook,
   Video,
   Comic,
   ComicLine,
@@ -520,8 +522,9 @@ class Api {
 
   // ---- pictures ----
   imageModels = () => this.json<ImageModels>('GET', '/image-models');
-  picturePrompt = (chatId: string, messageId?: string, framing: Framing = 'auto') =>
-    this.json<{ prompt: string }>('POST', `/chats/${chatId}/picture-prompt`, { messageId, framing });
+  picturePrompt = (chatId: string, messageId?: string, framing: Framing = 'auto', look: PictureLook = {}) =>
+    this.json<{ prompt: string }>('POST', `/chats/${chatId}/picture-prompt`, { messageId, framing, look });
+  savePictureEdits = (pictureId: string, edits: Edits | null) => this.json<unknown>('PUT', `/pictures/${pictureId}/edits`, { edits });
   makePicture = (chatId: string, body: { messageId?: string; prompt?: string; shape?: PictureShape; refs?: PictureRef[] }) =>
     this.json<Picture>('POST', `/chats/${chatId}/pictures`, body);
   setAutoPicture = (chatId: string, on: boolean) => this.json<Chat>('PUT', `/chats/${chatId}/auto-picture`, { on });

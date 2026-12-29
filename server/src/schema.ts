@@ -195,6 +195,8 @@ CREATE TABLE IF NOT EXISTS pictures (
 );
 CREATE INDEX IF NOT EXISTS pictures_chat_idx ON pictures(chat_id);
 
+-- How you've adjusted a picture (sliders and crop). The file itself is never changed.
+ALTER TABLE pictures ADD COLUMN IF NOT EXISTS edits TEXT;
 ALTER TABLE characters ADD COLUMN IF NOT EXISTS appearance TEXT NOT NULL DEFAULT '';
 ALTER TABLE characters ADD COLUMN IF NOT EXISTS portrait_id TEXT;
 ALTER TABLE chats ADD COLUMN IF NOT EXISTS auto_picture BOOLEAN NOT NULL DEFAULT false;

@@ -523,11 +523,16 @@ export interface Picture {
   message_id: string | null;
   prompt: string;
   model?: string | null;
+  // Your slider and crop adjustments (see edits.ts), as saved.
+  edits?: string | null;
   created_at?: string;
   // Only right after making it: whose portraits kept the faces the same, or why that didn't work.
   faces?: string[];
   faces_note?: string;
 }
+
+// The one-tap choices when making a picture.
+export type PictureLook = { light?: string; mood?: string; style?: string };
 
 export type PictureShape = 'portrait' | 'square' | 'landscape';
 // Where the camera is when a picture or video description is written.

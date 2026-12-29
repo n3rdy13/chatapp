@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, errorText } from './api';
 import { Icon, IconButton } from './ui';
 import type { Framing } from './types';
+import { bake, cssFilter, isUnchanged, NO_EDITS, PRESETS, RATIOS, tint, type Crop, type Edits } from './edits';
 
 // Pictures are fetched with your login (so links can't be shared), then kept in memory as
 // object URLs. Turning Adult mode off throws them all away.
@@ -46,17 +47,102 @@ export function usePictureUrl(id: string | null | undefined): { url: string | nu
   return state.id === id ? state : { url: null, error: null };
 }
 
-export function PictureImg({ id, alt, className, onClick }: { id: string; alt: string; className?: string; onClick?: () => void }) {
+// A picture drawn with your adjustments.
+function Adjusted({ url, alt, className, edits }: { url: string; alt: string; className?: string; edits: Edits }) {
+  const t = tint(edits);
+  const crop = edits.crop === 'full' ? null : RATIOS[edits.crop];
+  return (
+    <span className={`adjusted ${className ?? ''}`}>
+      <img
+        src={url}
+        alt={alt}
+        style={{ filter: cssFilter(edits), ...(crop ? { aspectRatio: String(crop), objectFit: 'cover', objectPosition: `50% ${edits.y}%` } : {}) }}
+      />
+      {t.alpha > 0 && <span className="adjusted-tint" style={{ background: `rgb(${t.rgb.join(' ')})`, opacity: t.alpha }} />}
+    </span>
+  );
+}
+
+export function PictureImg({ id, alt, className, edits, onClick }: { id: string; alt: string; className?: string; edits?: Edits | null; onClick?: () => void }) {
   const { url, error } = usePictureUrl(id);
   if (error) return <div className={`picture-missing ${className ?? ''}`}>Picture unavailable</div>;
   if (!url) return <div className={`picture-loading ${className ?? ''}`} aria-label="Loading picture" />;
-  const img = <img src={url} alt={alt} className={className} />;
+  const img = edits ? <Adjusted url={url} alt={alt} className={className} edits={edits} /> : <img src={url} alt={alt} className={className} />;
   return onClick ? (
     <button type="button" className="picture-button" onClick={onClick} aria-label={`Open ${alt}`}>
       {img}
     </button>
   ) : (
     img
+  );
+}
+
+const SLIDERS = [
+  ['b', 'Brightness'],
+  ['c', 'Contrast'],
+  ['s', 'Colour'],
+  ['w', 'Warmth'],
+] as const;
+const CROPS: [Crop, string][] = [
+  ['full', 'Full'],
+  ['tall', 'Tall'],
+  ['square', 'Square'],
+  ['wide', 'Wide'],
+];
+
+// Looks, sliders and crop, under the picture in the full-screen view.
+function AdjustPanel({ url, value, onChange }: { url: string; value: Edits; onChange: (e: Edits) => void }) {
+  const [tab, setTab] = useState<'adjust' | 'crop'>('adjust');
+  return (
+    <div className="adjust-panel">
+      <div className="segments in-sheet">
+        {(['adjust', 'crop'] as const).map((t) => (
+          <button key={t} type="button" className={tab === t ? 'current' : ''} onClick={() => setTab(t)}>
+            {t === 'adjust' ? 'Adjust' : 'Crop'}
+          </button>
+        ))}
+      </div>
+      {tab === 'adjust' ? (
+        <>
+          <div className="preset-row">
+            {PRESETS.map((p) => {
+              const on = value.b === p.b && value.c === p.c && value.s === p.s && value.w === p.w;
+              const next = { ...value, b: p.b, c: p.c, s: p.s, w: p.w };
+              return (
+                <button key={p.name} type="button" className={`preset${on ? ' on' : ''}`} aria-pressed={on} onClick={() => onChange(next)}>
+                  <Adjusted url={url} alt="" edits={{ ...next, crop: 'square' }} />
+                  <span>{p.name}</span>
+                </button>
+              );
+            })}
+          </div>
+          {SLIDERS.map(([key, label]) => (
+            <label key={key} className="adjust-slider">
+              <span>{label}</span>
+              <input type="range" min={-100} max={100} value={value[key]} onChange={(e) => onChange({ ...value, [key]: Number(e.target.value) })} />
+              <output>{value[key]}</output>
+            </label>
+          ))}
+        </>
+      ) : (
+        <>
+          <div className="segments in-sheet" role="radiogroup" aria-label="Crop">
+            {CROPS.map(([id, label]) => (
+              <button key={id} type="button" role="radio" aria-checked={value.crop === id} className={value.crop === id ? 'current' : ''} onClick={() => onChange({ ...value, crop: id })}>
+                {label}
+              </button>
+            ))}
+          </div>
+          {value.crop !== 'full' && (
+            <label className="adjust-slider">
+              <span>Up / down</span>
+              <input type="range" min={0} max={100} value={value.y} onChange={(e) => onChange({ ...value, y: Number(e.target.value) })} />
+              <output />
+            </label>
+          )}
+        </>
+      )}
+    </div>
   );
 }
 
@@ -86,14 +172,54 @@ export function PictureViewer({
   onClose,
   onDelete,
   onAnimate,
+  edits,
+  onSaveEdits,
 }: {
   id: string;
   prompt?: string;
   onClose: () => void;
   onDelete?: () => void;
   onAnimate?: () => void;
+  // Your saved adjustments; with onSaveEdits, the picture can be adjusted here.
+  edits?: Edits | null;
+  onSaveEdits?: (edits: Edits | null) => Promise<void>;
 }) {
   const { url } = usePictureUrl(id);
+  // What the sliders show while adjusting; null when not adjusting.
+  const [draft, setDraft] = useState<Edits | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // The file to save to the phone: the original, or the adjusted copy.
+  const [baked, setBaked] = useState<string | null>(null);
+  const b = edits?.b, c = edits?.c, sat = edits?.s, w = edits?.w, crop = edits?.crop, y = edits?.y;
+  useEffect(() => {
+    setBaked(null);
+    if (!url || !edits) return;
+    let live = true;
+    let made: string | null = null;
+    bake(url, edits).then(
+      (blob) => live && setBaked((made = URL.createObjectURL(blob))),
+      () => {},
+    );
+    return () => {
+      live = false;
+      if (made) URL.revokeObjectURL(made);
+    };
+  }, [url, b, c, sat, w, crop, y]);
+  const download = edits ? baked : url;
+  const shown = draft ?? edits;
+  const save = async () => {
+    if (!draft || !onSaveEdits) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await onSaveEdits(isUnchanged(draft) ? null : draft);
+      setDraft(null);
+    } catch (e) {
+      setError(errorText(e));
+    }
+    setSaving(false);
+  };
   const [showPrompt, setShowPrompt] = useState(false);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
@@ -102,29 +228,51 @@ export function PictureViewer({
   }, [onClose]);
   return (
     <div className="viewer" role="dialog" aria-modal="true" aria-label="Picture" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="viewer-bar">
-        <IconButton icon="close" label="Close picture" onClick={onClose} />
-        <div className="grow" />
-        {prompt && (
-          <button type="button" className="text-btn viewer-text" onClick={() => setShowPrompt((v) => !v)}>
-            {showPrompt ? 'Hide description' : 'Description'}
+      {draft ? (
+        <div className="viewer-bar">
+          <button type="button" className="text-btn viewer-text" onClick={() => setDraft(null)}>
+            Cancel
           </button>
-        )}
-        {onAnimate && (
-          <button type="button" className="text-btn viewer-text" onClick={onAnimate}>
-            🎬 Animate
+          <div className="grow" />
+          <button type="button" className="text-btn viewer-text" onClick={() => setDraft(NO_EDITS)}>
+            Reset
           </button>
-        )}
-        {url && (
-          <a className="icon-btn viewer-icon" href={url} download={`story-picture-${id}`} aria-label="Save picture" title="Save picture">
-            <Icon name="download" />
-          </a>
-        )}
-        {onDelete && <IconButton icon="trash" label="Delete picture" onClick={onDelete} />}
+          <button type="button" className="text-btn viewer-text strong" disabled={saving} onClick={() => void save()}>
+            Save
+          </button>
+        </div>
+      ) : (
+        <div className="viewer-bar">
+          <IconButton icon="close" label="Close picture" onClick={onClose} />
+          <div className="grow" />
+          {prompt && (
+            <button type="button" className="text-btn viewer-text" onClick={() => setShowPrompt((v) => !v)}>
+              {showPrompt ? 'Hide description' : 'Description'}
+            </button>
+          )}
+          {onSaveEdits && url && (
+            <button type="button" className="text-btn viewer-text" onClick={() => setDraft(edits ?? NO_EDITS)}>
+              Adjust
+            </button>
+          )}
+          {onAnimate && (
+            <button type="button" className="text-btn viewer-text" onClick={onAnimate}>
+              🎬 Animate
+            </button>
+          )}
+          {download && (
+            <a className="icon-btn viewer-icon" href={download} download={`story-picture-${id}${edits ? '.png' : ''}`} aria-label="Save picture" title="Save picture">
+              <Icon name="download" />
+            </a>
+          )}
+          {onDelete && <IconButton icon="trash" label="Delete picture" onClick={onDelete} />}
+        </div>
+      )}
+      <div className="viewer-body" onClick={(e) => e.target === e.currentTarget && !draft && onClose()}>
+        {!url ? <div className="picture-loading big" /> : shown ? <Adjusted url={url} alt={prompt || 'Picture'} edits={shown} /> : <img src={url} alt={prompt || 'Picture'} />}
       </div>
-      <div className="viewer-body" onClick={(e) => e.target === e.currentTarget && onClose()}>
-        {url ? <img src={url} alt={prompt || 'Picture'} /> : <div className="picture-loading big" />}
-      </div>
+      {error && <p className="form-error">{error}</p>}
+      {draft && url && <AdjustPanel url={url} value={draft} onChange={setDraft} />}
       {showPrompt && prompt && <p className="viewer-prompt">{prompt}</p>}
     </div>
   );
