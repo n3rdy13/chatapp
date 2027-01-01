@@ -238,15 +238,19 @@ export function registerPictures(
   // Which pictures could go with this description, most important first: the pictures you
   // added for it, then each person's look (a character's portrait, a player's photo of
   // themselves), then the characters' extra pictures.
+  // CHANGED: allCast (the Create tab): every chosen character lends their portrait, whether
+  // or not the description names them.
   async function refSources(opts: {
     prompt: string;
     cast?: any[];
     players?: { name: string; photo_id?: string | null }[];
     uploads?: { data: Buffer; mime: string; label: string }[];
+    allCast?: boolean;
   }): Promise<RefSource[]> {
     const main: RefSource[] = (opts.uploads ?? []).map((u) => ({ what: u.label.trim() || undefined, upload: u }));
     const extras: RefSource[] = [];
-    for (const c of opts.cast?.length ? castInPrompt(opts.cast, opts.prompt) : []) {
+    const chosen = opts.allCast ? (opts.cast ?? []) : opts.cast?.length ? castInPrompt(opts.cast, opts.prompt) : [];
+    for (const c of chosen) {
       let more = c.id ? await extraRefsOf(c.id) : [];
       if (c.portrait_id) {
         main.push({ person: c.name, pictureId: c.portrait_id });
@@ -504,16 +508,32 @@ export function registerPictures(
   ];
 
   // The Create tab: the same writer, working from the person's own idea instead of a story.
-  function promptForIdea(adult: boolean, idea: string, kind: 'picture' | 'video', framing: Framing, target?: string, look: Look = {}) {
+  // CHANGED: cast — the characters the person chose to draw into the picture.
+  function promptForIdea(
+    adult: boolean,
+    idea: string,
+    kind: 'picture' | 'video',
+    framing: Framing,
+    target?: string,
+    look: Look = {},
+    cast: any[] = [],
+  ) {
+    const material = [
+      cast.length ? `## Characters\n${cast.map((c: any) => `### ${c.name}\n${appearanceOf(c)}`).join('\n\n')}` : '',
+      `## The idea (the last message)\n${idea}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
     return writePrompt(
       adult,
       [
         `You turn a person's idea into a ${kind === 'picture' ? 'picture' : 'short video clip'}. There is no story: the idea is the last message. Keep everything they asked for, and add only the detail a ${kind} needs.`,
+        cast.length ? 'The characters named above are in the picture: use their names and appearance notes exactly.' : '',
         ...lookLines(look),
       ]
         .filter(Boolean)
         .join('\n'),
-      `## The idea (the last message)\n${idea}`,
+      material,
       kind,
       framing,
       look.style ? STYLES[look.style] : undefined,
@@ -533,6 +553,8 @@ export function registerPictures(
   }
 
   // ---------- making and saving ----------
+  // CHANGED: allCast — studio only: use every chosen character's portrait regardless of
+  // whether the prompt names them.
   async function make(opts: {
     req: FastifyRequest;
     adult: boolean;
@@ -551,6 +573,8 @@ export function registerPictures(
     comicId?: string | null;
     // Made on the Create tab, outside any chat.
     studio?: boolean;
+    // Studio: use every chosen character's portrait regardless of prompt naming.
+    allCast?: boolean;
   }) {
     if (!dir) throw new PictureError('Pictures need a media folder on the server.', 503);
     const quality = (await settings.option('picture_quality')) === 'high' ? 'high' : 'standard';
@@ -647,6 +671,17 @@ export function registerPictures(
     return users.filter((u: any) => (chat.together ? true : u.id === (chat.created_by ?? req.user!.id)));
   }
 
+  // CHANGED: the chosen characters, in the order the app sent them; ones this person can't
+  // see, or adult ones while Adult mode is off, are quietly dropped.
+  async function castById(req: FastifyRequest, ids?: string[]): Promise<any[]> {
+    if (!ids?.length) return [];
+    const rows = await db.query<any>('SELECT * FROM characters WHERE id = ANY($1)', [ids]);
+    const byId = new Map(rows.map((c: any) => [c.id, c]));
+    return ids
+      .map((id) => byId.get(id))
+      .filter((c: any) => c && canSee(c, req) && (!c.adult || isUnlocked(req)));
+  }
+
   // A picture sent from the app (base64), checked: what kind it is and how big.
   const MAX_UPLOAD = 10 * 1024 * 1024;
   function readUpload(fileBase64: string): { data: Buffer; mime: string } {
@@ -726,27 +761,49 @@ export function registerPictures(
   });
 
   // ---- the Create tab: pictures outside any chat, from a description only ----
+  // CHANGED: characterIds — the characters to draw into the picture (their names go to the writer).
   app.post('/studio/picture-prompt', { preHandler: auth }, async (req, reply) => {
     const body = z
-      .object({ idea: z.string().trim().min(1).max(6000), adult: z.boolean().default(false), framing: framingSchema, look: lookSchema })
+      .object({
+        idea: z.string().trim().min(1).max(6000),
+        adult: z.boolean().default(false),
+        framing: framingSchema,
+        look: lookSchema,
+        characterIds: z.array(z.string()).max(6).optional(),
+      })
       .safeParse(req.body ?? {});
     if (!body.success) return reply.code(400).send({ error: 'Say what the picture should show first.' });
-    const { idea, adult, framing, look } = body.data;
+    const { idea, adult, framing, look, characterIds } = body.data;
     if (adult && !isUnlocked(req)) return reply.code(403).send({ error: 'Turn on Adult mode first.' });
     try {
-      return { prompt: await promptForIdea(adult, idea, 'picture', framing, undefined, look) };
+      const cast = await castById(req, characterIds);
+      return { prompt: await promptForIdea(adult, idea, 'picture', framing, undefined, look, cast) };
     } catch (e) {
       return send(reply, e);
     }
   });
 
+  // CHANGED: characterIds + refs — chosen characters' portraits and your own reference pictures
+  // are passed to make(), so faces stay the same in the Create tab too.
   app.post('/studio/pictures', { preHandler: auth }, async (req, reply) => {
-    const body = z.object({ prompt: z.string().trim().min(1).max(6000), adult: z.boolean().default(false), shape: shapeSchema }).safeParse(req.body ?? {});
+    const body = z
+      .object({
+        prompt: z.string().trim().min(1).max(6000),
+        adult: z.boolean().default(false),
+        shape: shapeSchema,
+        // Your own pictures for this one: what each shows ("her dress", "the house").
+        refs: z.array(z.object({ fileBase64: z.string().min(1), label: z.string().max(200).default('') })).max(4).optional(),
+        // Characters whose portraits to use, so their faces stay the same.
+        characterIds: z.array(z.string()).max(6).optional(),
+      })
+      .safeParse(req.body ?? {});
     if (!body.success) return reply.code(400).send({ error: 'A picture needs a description.' });
-    const { prompt, adult, shape } = body.data;
+    const { prompt, adult, shape, characterIds } = body.data;
     if (adult && !isUnlocked(req)) return reply.code(403).send({ error: 'Turn on Adult mode first.' });
     try {
-      return reply.code(201).send(await make({ req, adult, prompt, shape, studio: true }));
+      const uploads = (body.data.refs ?? []).map((r) => ({ ...readUpload(r.fileBase64), label: r.label }));
+      const cast = await castById(req, characterIds);
+      return reply.code(201).send(await make({ req, adult, prompt, shape, studio: true, cast, uploads, allCast: cast.length > 0 }));
     } catch (e) {
       return send(reply, e);
     }
