@@ -6,7 +6,8 @@ import type { Db } from './db.js';
 import { newId } from './db.js';
 import type { KeyName, Settings } from './settings.js';
 import { tryKeys, type NamedKey } from './keys.js';
-import { isUnlocked } from './library.js';
+import { canSee, isUnlocked } from './library.js';
+import { sniffImage } from './images.js';
 import { checkSigned, sendFile, signedPath } from './media.js';
 import {
   VIDEO_PROVIDERS,
@@ -47,7 +48,7 @@ export interface PictureHelpers {
     framing?: 'auto' | 'side' | 'behind' | 'pov' | 'wide' | 'close',
     target?: string,
   ) => Promise<string>;
-  writeVideoIdea: (adult: boolean, idea: string, framing?: 'auto' | 'side' | 'behind' | 'pov' | 'wide' | 'close', target?: string) => Promise<string>;
+  writeVideoIdea: (adult: boolean, idea: string, framing?: 'auto' | 'side' | 'behind' | 'pov' | 'wide' | 'close', target?: string, cast?: any[]) => Promise<string>;
   writeMotionPrompt: (req: FastifyRequest, chat: any, picture: { prompt: string; message_id: string | null }, target?: string) => Promise<string>;
   pictureFile: (req: FastifyRequest, id: string) => Promise<{ row: any; data: Buffer } | null>;
   videoRefs: (
@@ -55,7 +56,15 @@ export interface PictureHelpers {
     chat: any,
     prompt: string,
     max: number,
+    selection?: { cast?: any[]; uploads?: { data: Buffer; mime: string; label: string }[]; allCast?: boolean },
   ) => Promise<{ images: { data: Buffer; mime: string }[]; prompt: string; people: string[] } | null>;
+}
+
+// Extra reference pictures for the Create tab's videos (there is no chat to take them from).
+interface VideoRefSelection {
+  cast?: any[];
+  uploads?: { data: Buffer; mime: string; label: string }[];
+  allCast?: boolean;
 }
 
 export function registerVideos(
@@ -156,14 +165,14 @@ export function registerVideos(
     }
   }
 
-  async function referenceFor(req: FastifyRequest, chat: any, prompt: string) {
+  async function referenceFor(req: FastifyRequest, chat: any, prompt: string, selection?: VideoRefSelection) {
     const venice = (await listFor('venice')).models;
     const chosen = parseVideoModel(await settings.option(chat.adult ? 'video_model_adult' : 'video_model'));
     const model = pickRefVideo(!!chat.adult, { venice }, chosen?.provider === 'venice' ? chosen.model : undefined);
     if (!model) return null;
     const keys = await settings.keys('venice');
     if (!keys.length) return null;
-    const refs = await pictures.videoRefs(req, chat, prompt, model.refs ?? 3);
+    const refs = await pictures.videoRefs(req, chat, prompt, model.refs ?? 3, selection);
     return refs ? { model, keys, refs } : null;
   }
 
@@ -171,6 +180,26 @@ export function registerVideos(
     if (e instanceof VideoError) return reply.code(e.status).send({ error: e.message });
     throw e;
   };
+
+  // The chosen characters for a Create-tab video; same visibility and 18+ rules as pictures.
+  async function castById(req: FastifyRequest, ids: string[] | undefined, adult: boolean): Promise<any[]> {
+    if (!ids?.length) return [];
+    const rows = await db.query<any>('SELECT * FROM characters WHERE id = ANY($1)', [ids]);
+    const byId = new Map(rows.map((c: any) => [c.id, c]));
+    return ids
+      .map((id) => byId.get(id))
+      .filter((c: any) => c && canSee(c, req) && (!c.adult || (adult && isUnlocked(req))));
+  }
+
+  // Reference pictures uploaded from the Create tab (base64), checked like picture uploads.
+  const MAX_REF_UPLOAD = 10 * 1024 * 1024;
+  function readRefUpload(fileBase64: string): { data: Buffer; mime: string } {
+    const data = Buffer.from(fileBase64, 'base64');
+    const mime = sniffImage(data);
+    if (!mime) throw new VideoError("That file isn't a PNG, JPEG, WebP or GIF picture.", 422);
+    if (data.length > MAX_REF_UPLOAD) throw new VideoError('That picture is too big (10 MB at most).', 413);
+    return { data, mime };
+  }
 
   // The Create tab has no chat. Its videos go through the same steps with this in its place.
   const studioChat = (adult: boolean) => ({ id: null, adult, active_leaf: null });
@@ -244,10 +273,16 @@ export function registerVideos(
     shape: shapeSchema,
     audio: z.boolean().default(true),
   });
+  // Create tab: characters whose portraits keep faces the same, and your own reference pictures.
+  const refSelectionShape = {
+    characterIds: z.array(z.string()).max(6).optional(),
+    refs: z.array(z.object({ fileBase64: z.string().min(1), label: z.string().max(200).default('') })).max(4).optional(),
+  };
 
   // Which model will be used, what lengths it can make, and the price, before you commit.
-  async function quoteVideo(req: FastifyRequest, chat: any, data: z.infer<typeof quoteSchema>) {
-    const ref = chat.id && !data.pictureId && data.prompt?.trim() ? await referenceFor(req, chat, data.prompt) : null;
+  async function quoteVideo(req: FastifyRequest, chat: any, data: z.infer<typeof quoteSchema>, selection?: VideoRefSelection) {
+    const usesRefs = !data.pictureId && !!data.prompt?.trim() && (!!chat.id || !!selection?.cast?.length || !!selection?.uploads?.length);
+    const ref = usesRefs ? await referenceFor(req, chat, data.prompt!, selection) : null;
     const m = ref ? { provider: 'venice' as const, model: ref.model, keys: ref.keys } : await modelFor(chat.adult, !!data.pictureId);
     const duration = pickDuration(data.duration, m.model.durations);
     const audio = data.audio && m.model.audio;
@@ -286,7 +321,7 @@ export function registerVideos(
   });
 
   // Start making a video. It shows up straight away as "making…".
-  async function startVideo(req: FastifyRequest, chat: any, data: z.infer<typeof startSchema>) {
+  async function startVideo(req: FastifyRequest, chat: any, data: z.infer<typeof startSchema>, selection?: VideoRefSelection) {
     if (!dir) throw new VideoError('Videos need a media folder on the server.', 503);
     const pic = await pictureFor(req, chat, data.pictureId);
     const messageId = (await messageIn(chat, data.messageId ?? pic?.row.message_id ?? chat.active_leaf)) ?? null;
@@ -297,7 +332,7 @@ export function registerVideos(
     let started: { jobId: string; keyName: string } | null = null;
     let faces: string[] = [];
     let facesNote: string | undefined;
-    const ref = pic || !chat.id ? null : await referenceFor(req, chat, data.prompt);
+    const ref = pic || (!chat.id && !selection?.cast?.length && !selection?.uploads?.length) ? null : await referenceFor(req, chat, data.prompt, selection);
     if (ref) {
       duration = pickDuration(data.duration, ref.model.durations);
       try {
@@ -376,6 +411,7 @@ export function registerVideos(
         idea: z.string().trim().max(4000).default(''),
         pictureId: z.string().optional(),
         framing: z.enum(['auto', 'side', 'behind', 'pov', 'wide', 'close']).default('auto'),
+        characterIds: z.array(z.string()).max(6).optional(),
         ...studioOnly,
       })
       .safeParse(req.body ?? {});
@@ -384,7 +420,8 @@ export function registerVideos(
       const { chat, pic } = await studioFor(req, body.data.adult, body.data.pictureId);
       const target = await videoModelName(chat.adult, !!pic);
       if (pic) return { prompt: await pictures.writeMotionPrompt(req, chat, pic.row, target) };
-      return { prompt: await pictures.writeVideoIdea(chat.adult, body.data.idea, body.data.framing, target) };
+      const cast = await castById(req, body.data.characterIds, chat.adult);
+      return { prompt: await pictures.writeVideoIdea(chat.adult, body.data.idea, body.data.framing, target, cast) };
     } catch (e: any) {
       if (e instanceof VideoError) return send(reply, e);
       return reply.code(e?.status ?? 502).send({ error: e?.message ?? 'Could not write the description.' });
@@ -392,22 +429,28 @@ export function registerVideos(
   });
 
   app.post('/studio/video-quote', { preHandler: auth }, async (req, reply) => {
-    const body = quoteSchema.extend(studioOnly).safeParse(req.body ?? {});
+    const body = quoteSchema.extend(studioOnly).extend(refSelectionShape).safeParse(req.body ?? {});
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
     try {
       const { chat } = await studioFor(req, body.data.adult, body.data.pictureId);
-      return await quoteVideo(req, chat, body.data);
+      const cast = await castById(req, body.data.characterIds, chat.adult);
+      const uploads = (body.data.refs ?? []).map((r) => ({ ...readRefUpload(r.fileBase64), label: r.label }));
+      return await quoteVideo(req, chat, body.data, { cast, uploads, allCast: cast.length > 0 });
     } catch (e) {
       return send(reply, e);
     }
   });
 
   app.post('/studio/videos', { preHandler: auth }, async (req, reply) => {
-    const body = startSchema.extend(studioOnly).safeParse(req.body ?? {});
+    const body = startSchema.extend(studioOnly).extend(refSelectionShape).safeParse(req.body ?? {});
     if (!body.success) return reply.code(400).send({ error: 'A video needs a description.' });
     try {
       const { chat } = await studioFor(req, body.data.adult, body.data.pictureId);
-      return reply.code(202).send(await startVideo(req, chat, { ...body.data, messageId: undefined }));
+      const cast = await castById(req, body.data.characterIds, chat.adult);
+      const uploads = (body.data.refs ?? []).map((r) => ({ ...readRefUpload(r.fileBase64), label: r.label }));
+      return reply.code(202).send(
+        await startVideo(req, chat, { ...body.data, messageId: undefined }, { cast, uploads, allCast: cast.length > 0 }),
+      );
     } catch (e) {
       return send(reply, e);
     }

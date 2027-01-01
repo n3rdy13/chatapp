@@ -790,7 +790,7 @@ function PictureSettings({
         one moment, who is where, the camera, the light. Pick the camera when you make a picture. Common faults (extra fingers,
         merged bodies, blur, text) are always avoided; add your own above, separated by commas. Some models ignore the list.
         {models?.refs?.configured &&
-          " Keep faces the same: when a picture's description names characters who have a portrait, their portraits are sent along so they look like themselves every time (Venice, up to a few people per picture). Give your characters portraits first; a clear, front-on face works best. If it can't be done, the picture is made the usual way."}
+          " Keep faces the same: when a character with a portrait is in the picture (named in a chat picture, or picked on the Create tab), their portrait is sent along so they look like themselves every time (Venice, up to a few people per picture). Give your characters portraits first; a clear, front-on face works best. If it can't be done, the picture is made the usual way."}
       </p>
       {models?.refs?.error && <p className="form-error">Keeping faces (Venice): {models.refs.error}</p>}
       {errors.map(([p, v]) => (

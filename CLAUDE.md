@@ -78,7 +78,7 @@ The first session had no Swift toolchain; it verified the iOS code only through 
 
 ## Create tab (Dec 31)
 - `#/create` (`web/src/views/Create.tsx`, `web/src/studio.ts`): pictures and videos outside any chat. Rows in `pictures`/`videos` with `studio = true` and no `chat_id`; private to whoever made them. Routes are `/studio/...` in `pictures.ts` and `videos.ts`, and use the same writer (`writePrompt`), models, keys and `make`/`startVideo` as chats.
-- Description only, on purpose: no uploaded photos, portraits or your photo are ever sent from here, and only pictures made here can be animated. Venice runs with `safe_mode: false`, so keep real people's photos out of this tab.
+- Pictures and text-to-video from the Create tab use the same reference-picture pipeline as chats: the app may send up to 6 `characterIds` (their portraits keep faces the same) and up to 4 uploaded `refs` pictures. The prompt routes also receive `characterIds` so chosen characters and appearance notes reach the description writer, and `/studio/video-quote` receives the selection so the price shows the right reference-to-video model and faces. Adult characters are only included when the creation itself is 18+; if `picture_refs` is `off`, character portraits are not used (uploads still force a reference model). Only pictures made on the Create tab can be animated there, and animating uses the picture itself. Venice runs with `safe_mode: false`: only upload reference pictures you have the right to use.
 - 18+ needs Adult mode on every route; animating follows the picture's own `adult` flag. See `server/test/studio.test.ts`.
 
 ## Remote device (Pulse Remote)

@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { api, ApiError, errorText } from './api';
-import type { Picture, PictureShape } from './types';
+import type { Picture, PictureRef, PictureShape } from './types';
 
 // The Create tab's memory while you move around the app.
 
@@ -33,7 +33,13 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // Makes a picture. If the phone drops the connection (or gives up waiting) while the server is
 // still drawing, this looks for the finished picture for a few minutes before calling it failed.
-export async function paintStudio(body: { prompt: string; adult: boolean; shape: PictureShape }): Promise<Picture> {
+export async function paintStudio(body: {
+  prompt: string;
+  adult: boolean;
+  shape: PictureShape;
+  characterIds?: string[];
+  refs?: PictureRef[];
+}): Promise<Picture> {
   const key = next++;
   const began = Date.now();
   change([{ key, shape: body.shape }, ...making]);

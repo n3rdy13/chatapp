@@ -530,6 +530,8 @@ export interface Picture {
   // Only right after making it: whose portraits kept the faces the same, or why that didn't work.
   faces?: string[];
   faces_note?: string;
+  // How many reference pictures (portraits, character pictures or your own) were sent.
+  refs_used?: number;
 }
 
 // The one-tap choices when making a picture.

@@ -35,7 +35,7 @@ const images: ImageService = {
     made.push({ model, prompt, shape, adult });
     return { data: PNG, mime: 'image/png' };
   },
-  listRef: async () => [{ id: 'flux-edit', name: 'F', maxImages: 4 }],
+  listRef: async () => [{ id: 'seedream-v5-5-edit', name: 'F', maxImages: 4, uncensored: true }],
   makeWithRefs: async () => {
     refCalls++;
     return { data: PNG, mime: 'image/png' };
@@ -164,14 +164,105 @@ test('animating works for pictures made here, never for uploaded photos or portr
     assert.equal((await call('james', 'POST', '/studio/video-prompt', { pictureId })).statusCode, 404);
   }
   assert.equal(started.length, before);
-  // Naming yourself or a character doesn't send their photo either, and sent files are ignored.
-  await call('james', 'POST', '/studio/pictures', { prompt: 'Mira and james at a gate', refs: [{ fileBase64: PNG.toString('base64') }] });
-  assert.equal(refCalls, 0);
   const plain = await call('james', 'POST', '/studio/videos', { prompt: 'Mira and james wave' });
   assert.equal(started.at(-1)!.input.refs, undefined);
   await finished('james', plain.json().id);
   // Your photo of yourself isn't listed on the Create tab.
   assert.ok(!(await call('james', 'GET', '/studio/pictures')).json().some((p: any) => p.id === photo));
+});
+
+test('Create tab pictures: chosen character portraits and your own reference pictures keep faces the same', async () => {
+  const c = (await call('james', 'POST', '/characters', { name: 'Nova', appearance: 'a tall woman with green eyes' })).json().id;
+  await call('james', 'POST', `/characters/${c}/portrait/upload`, { fileBase64: PNG.toString('base64') });
+
+  const before = refCalls;
+  // Choosing the character sends their portrait to the reference model, even though the
+  // description doesn't name them (the Create tab's cast picker is explicit).
+  const withCast = await call('james', 'POST', '/studio/pictures', { prompt: 'At a rainy bus stop', characterIds: [c] });
+  assert.equal(withCast.statusCode, 201, withCast.body);
+  assert.equal(refCalls, before + 1);
+  assert.equal(withCast.json().model, 'venice:seedream-v5-5-edit');
+  assert.deepEqual(withCast.json().faces, ['Nova']);
+  assert.equal(withCast.json().refs_used, 1);
+
+  // The writer is told who is in the picture, so their name and looks reach the prompt.
+  await call('james', 'POST', '/studio/picture-prompt', { idea: 'At a rainy bus stop', characterIds: [c] });
+  assert.match(writer!.material, /## Characters/);
+  assert.match(writer!.material, /Nova/);
+  assert.match(writer!.material, /green eyes/);
+
+  // Your own reference picture works too.
+  const withRefs = await call('james', 'POST', '/studio/pictures', {
+    prompt: 'The same coat, on a chair',
+    refs: [{ fileBase64: PNG.toString('base64'), label: 'the coat' }],
+  });
+  assert.equal(withRefs.statusCode, 201, withRefs.body);
+  assert.equal(refCalls, before + 2);
+  assert.equal(withRefs.json().model, 'venice:seedream-v5-5-edit');
+  assert.equal(withRefs.json().refs_used, 1);
+
+  // No cast and no refs: the usual model, no reference pictures.
+  const madeBefore = made.length;
+  const plain = await call('james', 'POST', '/studio/pictures', { prompt: 'A quiet lake' });
+  assert.equal(plain.statusCode, 201, plain.body);
+  assert.equal(refCalls, before + 2);
+  assert.equal(made.length, madeBefore + 1);
+
+  // An adult character is only sent when this picture is 18+ too.
+  const adult = (await call('james', 'POST', '/characters', { name: 'Vesper', appearance: 'a pale woman with red eyes', adult: true }, OPEN)).json().id;
+  await call('james', 'POST', `/characters/${adult}/portrait/upload`, { fileBase64: PNG.toString('base64') }, OPEN);
+  const beforeAdult = refCalls;
+  const plainAdult = await call('james', 'POST', '/studio/pictures', { prompt: 'At night', characterIds: [adult] });
+  assert.equal(plainAdult.statusCode, 201, plainAdult.body);
+  assert.equal(refCalls, beforeAdult);
+  assert.equal(made.at(-1)!.model, 'plain');
+  const adultPic = await call('james', 'POST', '/studio/pictures', { prompt: 'At night', characterIds: [adult], adult: true }, OPEN);
+  assert.equal(adultPic.statusCode, 201, adultPic.body);
+  assert.equal(refCalls, beforeAdult + 1);
+  assert.equal(adultPic.json().model, 'venice:seedream-v5-5-edit');
+  assert.deepEqual(adultPic.json().faces, ['Vesper']);
+});
+
+test('Create tab videos: chosen character portraits and your own reference pictures keep faces the same', async () => {
+  const c = (await call('james', 'POST', '/characters', { name: 'Vega', appearance: 'a short woman with silver hair' })).json().id;
+  await call('james', 'POST', `/characters/${c}/portrait/upload`, { fileBase64: PNG.toString('base64') });
+
+  const q = await call('james', 'POST', '/studio/video-quote', { prompt: 'Vega waits at a rainy bus stop', duration: 5, characterIds: [c] });
+  assert.equal(q.statusCode, 200, q.body);
+  assert.equal(q.json().model, 'venice:seedance-2-0-reference-to-video-basic');
+  assert.deepEqual(q.json().faces, ['Vega']);
+
+  await call('james', 'POST', '/studio/video-prompt', { idea: 'Vega waits at a rainy bus stop', characterIds: [c] });
+  assert.match(writer!.material, /## Characters/);
+  assert.match(writer!.material, /Vega/);
+  assert.match(writer!.material, /silver hair/);
+
+  const r = await call('james', 'POST', '/studio/videos', { prompt: 'Vega waits at a rainy bus stop', duration: 5, characterIds: [c] });
+  assert.equal(r.statusCode, 202, r.body);
+  assert.equal(started.at(-1)!.model, 'seedance-2-0-reference-to-video-basic');
+  assert.equal(started.at(-1)!.input.refs?.length, 1);
+  assert.match(started.at(-1)!.input.prompt, /Reference pictures:/);
+  assert.deepEqual(r.json().faces, ['Vega']);
+  await finished('james', r.json().id);
+
+  // Your own reference picture works for a Create-tab video too.
+  const own = await call('james', 'POST', '/studio/video-quote', {
+    prompt: 'A coat on a chair',
+    duration: 5,
+    refs: [{ fileBase64: PNG.toString('base64'), label: 'the coat' }],
+  });
+  assert.equal(own.statusCode, 200, own.body);
+  assert.equal(own.json().model, 'venice:seedance-2-0-reference-to-video-basic');
+  const ownVideo = await call('james', 'POST', '/studio/videos', {
+    prompt: 'A coat on a chair',
+    duration: 5,
+    refs: [{ fileBase64: PNG.toString('base64'), label: 'the coat' }],
+  });
+  assert.equal(ownVideo.statusCode, 202, ownVideo.body);
+  assert.equal(started.at(-1)!.model, 'seedance-2-0-reference-to-video-basic');
+  assert.equal(started.at(-1)!.input.refs?.length, 1);
+  assert.match(started.at(-1)!.input.prompt, /the coat/);
+  await finished('james', ownVideo.json().id);
 });
 
 test('18+ needs Adult mode, and is hidden without it', async () => {

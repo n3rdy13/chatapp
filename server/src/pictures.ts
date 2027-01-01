@@ -528,7 +528,7 @@ export function registerPictures(
       adult,
       [
         `You turn a person's idea into a ${kind === 'picture' ? 'picture' : 'short video clip'}. There is no story: the idea is the last message. Keep everything they asked for, and add only the detail a ${kind} needs.`,
-        cast.length ? 'The characters named above are in the picture: use their names and appearance notes exactly.' : '',
+        cast.length ? `The characters named above are in the ${kind === 'picture' ? 'picture' : 'video'}: use their names and appearance notes exactly.` : '',
         ...lookLines(look),
       ]
         .filter(Boolean)
@@ -673,13 +673,13 @@ export function registerPictures(
 
   // CHANGED: the chosen characters, in the order the app sent them; ones this person can't
   // see, or adult ones while Adult mode is off, are quietly dropped.
-  async function castById(req: FastifyRequest, ids?: string[]): Promise<any[]> {
+  async function castById(req: FastifyRequest, ids: string[] | undefined, adult: boolean): Promise<any[]> {
     if (!ids?.length) return [];
     const rows = await db.query<any>('SELECT * FROM characters WHERE id = ANY($1)', [ids]);
     const byId = new Map(rows.map((c: any) => [c.id, c]));
     return ids
       .map((id) => byId.get(id))
-      .filter((c: any) => c && canSee(c, req) && (!c.adult || isUnlocked(req)));
+      .filter((c: any) => c && canSee(c, req) && (!c.adult || (adult && isUnlocked(req))));
   }
 
   // A picture sent from the app (base64), checked: what kind it is and how big.
@@ -776,7 +776,7 @@ export function registerPictures(
     const { idea, adult, framing, look, characterIds } = body.data;
     if (adult && !isUnlocked(req)) return reply.code(403).send({ error: 'Turn on Adult mode first.' });
     try {
-      const cast = await castById(req, characterIds);
+      const cast = await castById(req, characterIds, adult);
       return { prompt: await promptForIdea(adult, idea, 'picture', framing, undefined, look, cast) };
     } catch (e) {
       return send(reply, e);
@@ -802,7 +802,7 @@ export function registerPictures(
     if (adult && !isUnlocked(req)) return reply.code(403).send({ error: 'Turn on Adult mode first.' });
     try {
       const uploads = (body.data.refs ?? []).map((r) => ({ ...readUpload(r.fileBase64), label: r.label }));
-      const cast = await castById(req, characterIds);
+      const cast = await castById(req, characterIds, adult);
       return reply.code(201).send(await make({ req, adult, prompt, shape, studio: true, cast, uploads, allCast: cast.length > 0 }));
     } catch (e) {
       return send(reply, e);
@@ -1059,7 +1059,8 @@ export function registerPictures(
     // target: the video model that will make it, so the writer is told.
     writeVideoPrompt: (req: FastifyRequest, chat: any, messageId: string | null, framing: Framing = 'auto', target?: string) =>
       promptForChat(req, chat, messageId, 'video', framing, target),
-    writeVideoIdea: (adult: boolean, idea: string, framing: Framing = 'auto', target?: string) => promptForIdea(adult, idea, 'video', framing, target),
+    writeVideoIdea: (adult: boolean, idea: string, framing: Framing = 'auto', target?: string, cast: any[] = []) =>
+      promptForIdea(adult, idea, 'video', framing, target, {}, cast),
     async writeMotionPrompt(req: FastifyRequest, chat: any, picture: { prompt: string; message_id: string | null }, target?: string) {
       // On the Create tab there's no chat, so no cast either.
       const ctx = chat.id ? await deps.chatContext(chat) : { cast: [] as any[] };
@@ -1101,10 +1102,20 @@ export function registerPictures(
     // Reference pictures for a video of this description (the portraits of the people it
     // names, like pictures), and the description with the reference block in front.
     // Null when there are none, or "Keep faces the same" is off.
-    async videoRefs(req: FastifyRequest, chat: any, prompt: string, max: number) {
-      if ((await settings.option('picture_refs')) === 'off') return null;
-      const { cast } = await deps.chatContext(chat);
-      const sources = await refSources({ prompt, cast, players: await playersFor(req, chat) });
+    // The Create tab has no chat: it passes the chosen characters and its own uploads in.
+    async videoRefs(
+      req: FastifyRequest,
+      chat: any,
+      prompt: string,
+      max: number,
+      selection?: { cast?: any[]; uploads?: { data: Buffer; mime: string; label: string }[]; allCast?: boolean },
+    ) {
+      const uploads = selection?.uploads ?? [];
+      // Your own pictures were added for this one, so they're used even with the switch off.
+      if ((await settings.option('picture_refs')) === 'off' && !uploads.length) return null;
+      const cast = selection?.cast ?? (chat.id ? (await deps.chatContext(chat)).cast : []);
+      const players = chat.id ? await playersFor(req, chat) : [];
+      const sources = await refSources({ prompt, cast, players, uploads, allCast: selection?.allCast });
       if (!sources.length) return null;
       // Videos are sent in one request that Venice caps at 25 MB.
       const refs = await loadRefs(sources, max, 18 * 1024 * 1024);

@@ -532,9 +532,10 @@ class Api {
     this.json<Picture>('POST', `/chats/${chatId}/pictures`, body);
   // ---- the Create tab: pictures outside any chat ----
   studioPictures = () => this.json<Picture[]>('GET', '/studio/pictures');
-  studioPicturePrompt = (body: { idea: string; adult: boolean; framing: Framing; look: PictureLook }) =>
+  studioPicturePrompt = (body: { idea: string; adult: boolean; framing: Framing; look: PictureLook; characterIds?: string[] }) =>
     this.json<{ prompt: string }>('POST', '/studio/picture-prompt', body);
-  makeStudioPicture = (body: { prompt: string; adult: boolean; shape: PictureShape }) => this.json<Picture>('POST', '/studio/pictures', body);
+  makeStudioPicture = (body: { prompt: string; adult: boolean; shape: PictureShape; characterIds?: string[]; refs?: PictureRef[] }) =>
+    this.json<Picture>('POST', '/studio/pictures', body);
   setAutoPicture = (chatId: string, on: boolean) => this.json<Chat>('PUT', `/chats/${chatId}/auto-picture`, { on });
   // Let the AI use the remote device (Pulse Remote) in this chat.
   setDevice = (chatId: string, on: boolean) => this.json<Chat>('PUT', `/chats/${chatId}/device`, { on });
@@ -556,15 +557,25 @@ class Api {
   // ---- videos ----
   videoModels = () => this.json<VideoModels>('GET', '/video-models');
   // Without a chat (null), these are for the Create tab: the description is written from `idea`.
-  videoPrompt = (chatId: string | null, body: { messageId?: string; pictureId?: string; framing?: Framing; idea?: string; adult?: boolean }) =>
+  videoPrompt = (chatId: string | null, body: { messageId?: string; pictureId?: string; framing?: Framing; idea?: string; adult?: boolean; characterIds?: string[] }) =>
     this.json<{ prompt: string }>('POST', `${madeIn(chatId)}/video-prompt`, body);
   videoQuote = (
     chatId: string | null,
-    body: { pictureId?: string; prompt?: string; duration: number; shape: PictureShape; audio: boolean; adult?: boolean },
+    body: { pictureId?: string; prompt?: string; duration: number; shape: PictureShape; audio: boolean; adult?: boolean; characterIds?: string[]; refs?: PictureRef[] },
   ) => this.json<VideoQuote>('POST', `${madeIn(chatId)}/video-quote`, body);
   makeVideo = (
     chatId: string | null,
-    body: { messageId?: string; pictureId?: string; prompt: string; duration: number; shape: PictureShape; audio: boolean; adult?: boolean },
+    body: {
+      messageId?: string;
+      pictureId?: string;
+      prompt: string;
+      duration: number;
+      shape: PictureShape;
+      audio: boolean;
+      adult?: boolean;
+      characterIds?: string[];
+      refs?: PictureRef[];
+    },
   ) => this.json<Video>('POST', `${madeIn(chatId)}/videos`, body);
   studioVideos = () => this.json<Video[]>('GET', '/studio/videos');
   video = (id: string) => this.json<Video>('GET', `/videos/${id}`);

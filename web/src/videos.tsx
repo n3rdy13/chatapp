@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
-import { api, errorText } from './api';
-import type { Framing, PictureShape, Video, VideoQuote } from './types';
-import { CameraPicker, rememberedFraming } from './pictures';
-import { AdultOption, Icon, IconButton, Sheet } from './ui';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api, errorText, pictureToBase64 } from './api';
+import type { Framing, PictureRef, PictureShape, StoryCharacter, Video, VideoQuote } from './types';
+import { Avatar, CameraPicker, rememberedFraming } from './pictures';
+import { AdultBadge, AdultOption, Icon, IconButton, Sheet } from './ui';
 import { ideaDraft } from './studio';
 
 // Videos play straight from the server through a short-lived signed address, so the player can
@@ -105,6 +105,8 @@ export function VideoCard({ video, onDelete }: { video: Video; onDelete: () => v
 }
 
 const LENGTHS = [5, 10];
+const MAX_VIDEO_REFS = 4;
+const MAX_VIDEO_CAST = 6;
 
 // Choose what the video shows, its shape and length, see the price, then make it.
 // Without a chat (the Create tab), you say what it shows, and the app can fill in the details.
@@ -128,9 +130,14 @@ export function VideoSheet({
   const fromIdea = !chatId && !pictureId;
   const [prompt, setPrompt] = useState(() => (fromIdea ? ideaDraft.get(canAdult).text : ''));
   const [adult, setAdult] = useState(() => fromIdea && ideaDraft.get(canAdult).adult);
+  const [characters, setCharacters] = useState<StoryCharacter[] | null>(fromIdea ? null : []);
+  const [cast, setCast] = useState<string[]>([]);
+  const [refs, setRefs] = useState<(PictureRef & { preview: string })[]>([]);
+  const refInput = useRef<HTMLInputElement>(null);
+  const [faces, setFaces] = useState<{ ok: boolean; text: string } | null>(null);
   const [writing, setWriting] = useState(!fromIdea);
   // The camera choice the description was last written for.
-  const [workedIn, setWorkedIn] = useState<Framing>('auto');
+  const [workedIn, setWorkedIn] = useState('auto|');
   const [shape, setShape] = useState<PictureShape>(() => {
     try {
       return (localStorage.getItem('videoShape') as PictureShape) || 'portrait';
@@ -145,9 +152,56 @@ export function VideoSheet({
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [framing, setFraming] = useState<Framing>(() => (fromIdea ? 'auto' : rememberedFraming()));
+  const castKey = cast.join(',');
+  const choicesKey = `${framing}|${castKey}`;
+  const refsKey = refs.map((r) => r.preview).join('|');
   useEffect(() => {
     if (fromIdea) ideaDraft.set(prompt, adult);
   }, [fromIdea, prompt, adult]);
+  useEffect(() => {
+    if (!fromIdea) return;
+    let live = true;
+    api.characters().then(
+      (cs) => live && setCharacters(cs),
+      (e) => {
+        if (!live) return;
+        setCharacters([]);
+        setError(errorText(e));
+      },
+    );
+    return () => void (live = false);
+  }, [fromIdea]);
+  // An adult character needs this video to be 18+ too.
+  useEffect(() => {
+    if (!fromIdea || adult || !characters) return;
+    setCast((ids) => ids.filter((id) => !characters.find((c) => c.id === id)?.adult));
+  }, [adult, characters, fromIdea]);
+  useEffect(() => {
+    if (!fromIdea) return;
+    let live = true;
+    Promise.all([api.videoModels(), api.settings()]).then(
+      ([models, current]) => {
+        if (!live) return;
+        const venice = models.providers.venice;
+        if (!venice.configured) {
+          setFaces({ ok: false, text: 'To keep faces the same, add a Venice key in Settings › Venice.' });
+          return;
+        }
+        if (current.options.picture_refs === 'off') {
+          setFaces({ ok: false, text: '“Keep faces the same” is off in Settings › Pictures.' });
+          return;
+        }
+        const usable = venice.models.filter((m) => m.refs && (!adult || m.uncensored));
+        if (!usable.length) {
+          setFaces({ ok: false, text: 'No reference-to-video model is available. See Settings › Videos.' });
+          return;
+        }
+        setFaces({ ok: true, text: 'Faces are kept with a Venice reference-to-video model.' });
+      },
+      () => live && setFaces(null),
+    );
+    return () => void (live = false);
+  }, [adult, fromIdea]);
 
   const write = useCallback(async () => {
     setWriting(true);
@@ -168,15 +222,30 @@ export function VideoSheet({
     setWriting(true);
     setError(null);
     try {
-      const { prompt: written } = await api.videoPrompt(null, { idea: prompt.trim(), framing, adult });
+      const { prompt: written } = await api.videoPrompt(null, {
+        idea: prompt.trim(),
+        framing,
+        adult,
+        characterIds: cast.length ? cast : undefined,
+      });
       setPrompt(written);
-      setWorkedIn(framing);
+      setWorkedIn(choicesKey);
       return written;
     } catch (e) {
       setError(errorText(e));
       return null;
     } finally {
       setWriting(false);
+    }
+  };
+  const addRefs = async (files: FileList | null) => {
+    for (const f of Array.from(files ?? []).slice(0, MAX_VIDEO_REFS - refs.length)) {
+      try {
+        const fileBase64 = await pictureToBase64(f);
+        setRefs((rs) => (rs.length >= MAX_VIDEO_REFS ? rs : [...rs, { fileBase64, label: '', preview: URL.createObjectURL(f) }]));
+      } catch (e) {
+        setError(errorText(e));
+      }
     }
   };
 
@@ -192,23 +261,33 @@ export function VideoSheet({
   useEffect(() => {
     let live = true;
     setQuoting(true);
-    api.videoQuote(chatId, { pictureId, prompt: quotePrompt || undefined, duration, shape, audio, ...(fromIdea ? { adult } : {}) }).then(
-      (q) => {
-        if (!live) return;
-        setQuote(q);
-        setQuoting(false);
-      },
-      (e) => {
-        if (!live) return;
-        setQuote(null);
-        setError(errorText(e));
-        setQuoting(false);
-      },
-    );
+    const quotedRefs = fromIdea && refs.length ? refs.map(({ fileBase64, label }) => ({ fileBase64, label: label.trim() })) : undefined;
+    api
+      .videoQuote(chatId, {
+        pictureId,
+        prompt: quotePrompt || undefined,
+        duration,
+        shape,
+        audio,
+        ...(fromIdea ? { adult, characterIds: cast.length ? cast : undefined, refs: quotedRefs } : {}),
+      })
+      .then(
+        (q) => {
+          if (!live) return;
+          setQuote(q);
+          setQuoting(false);
+        },
+        (e) => {
+          if (!live) return;
+          setQuote(null);
+          setError(errorText(e));
+          setQuoting(false);
+        },
+      );
     return () => {
       live = false;
     };
-  }, [chatId, pictureId, quotePrompt, duration, shape, audio, fromIdea, adult]);
+  }, [chatId, pictureId, quotePrompt, duration, shape, audio, fromIdea, adult, castKey, refsKey]);
 
   const pickShape = (s: PictureShape) => {
     setShape(s);
@@ -232,10 +311,20 @@ export function VideoSheet({
     setStarting(true);
     setError(null);
     try {
-      // A camera choice that isn't in the description yet is worked in first.
-      const text = fromIdea && framing !== 'auto' && framing !== workedIn ? await fillIn() : prompt;
+      // A camera or character choice that isn't in the description yet is worked in first.
+      const needsWriting = fromIdea && choicesKey !== workedIn && (framing !== 'auto' || cast.length > 0);
+      const text = needsWriting ? await fillIn() : prompt;
       if (text === null) return setStarting(false);
-      const video = await api.makeVideo(chatId, { messageId, pictureId, prompt: text.trim(), duration: shown, shape, audio, ...(fromIdea ? { adult } : {}) });
+      const ownRefs = fromIdea && refs.length ? refs.map(({ fileBase64, label }) => ({ fileBase64, label: label.trim() })) : undefined;
+      const video = await api.makeVideo(chatId, {
+        messageId,
+        pictureId,
+        prompt: text.trim(),
+        duration: shown,
+        shape,
+        audio,
+        ...(fromIdea ? { adult, characterIds: cast.length ? cast : undefined, refs: ownRefs } : {}),
+      });
       if (fromIdea) ideaDraft.set('', adult);
       onStarted(video);
     } catch (e) {
@@ -275,6 +364,115 @@ export function VideoSheet({
           </button>
         )}
         {fromIdea && canAdult && <AdultOption checked={adult} onChange={setAdult} />}
+        {fromIdea && (
+          <>
+            <div className="field">
+              <span>Characters in the video (optional)</span>
+              {characters === null ? (
+                <p className="hint">Loading characters…</p>
+              ) : characters.length === 0 ? (
+                <p className="hint">
+                  No characters yet. Add one in <a href="#/library/characters">Library › Characters</a>, then choose them here to keep their face the same.
+                </p>
+              ) : (
+                <ul className="cast-pick">
+                  {characters.map((c) => {
+                    const on = cast.includes(c.id);
+                    const full = !on && cast.length >= MAX_VIDEO_CAST;
+                    return (
+                      <li key={c.id}>
+                        <label
+                          className={`${on ? 'on' : ''}${full ? ' disabled' : ''}`}
+                          title={
+                            full
+                              ? `Up to ${MAX_VIDEO_CAST} characters at a time.`
+                              : !c.portrait_id
+                                ? 'No portrait yet: only their description is used. Add a portrait in Library › Characters to keep their face the same.'
+                                : c.adult && !adult
+                                  ? 'Selecting this character turns on 18+ for this video.'
+                                  : undefined
+                          }
+                        >
+                          <input
+                            type="checkbox"
+                            checked={on}
+                            disabled={full || writing}
+                            onChange={(e) => {
+                              if (!e.target.checked) {
+                                setCast((ids) => ids.filter((id) => id !== c.id));
+                                return;
+                              }
+                              if (cast.length >= MAX_VIDEO_CAST) return;
+                              setCast((ids) => (ids.includes(c.id) ? ids : [...ids, c.id]));
+                              if (c.adult) setAdult(true);
+                            }}
+                          />
+                          <Avatar id={c.portrait_id} name={c.name} size={32} />
+                          <span>
+                            {c.name} {c.adult && <AdultBadge />}
+                            {!c.portrait_id && <small className="hint"> no portrait</small>}
+                          </span>
+                        </label>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              {faces && (cast.length > 0 || !faces.ok) && <p className={`hint${faces.ok ? '' : ' warn'}`}>{faces.text}</p>}
+              {cast.length > 0 && characters?.some((c) => cast.includes(c.id) && !c.portrait_id) && (
+                <p className="hint">Characters without a portrait only guide the description. Add a portrait in Library › Characters to keep their face the same.</p>
+              )}
+              <p className="hint">Pick up to {MAX_VIDEO_CAST}. Their portraits are sent with the description so they look like themselves each time.</p>
+            </div>
+            <div className="field">
+              <span>Your own pictures (optional)</span>
+              {refs.length > 0 && (
+                <ul className="ref-list">
+                  {refs.map((r, i) => (
+                    <li key={r.preview} className="ref-item">
+                      <img src={r.preview} alt="" />
+                      <input
+                        value={r.label}
+                        maxLength={200}
+                        disabled={writing}
+                        placeholder="What it shows, e.g. her dress"
+                        aria-label={`What picture ${i + 1} shows`}
+                        onChange={(e) => setRefs((rs) => rs.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)))}
+                      />
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        disabled={writing}
+                        aria-label={`Remove picture ${i + 1}`}
+                        onClick={() => setRefs((rs) => rs.filter((_, j) => j !== i))}
+                      >
+                        <Icon name="close" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {refs.length < MAX_VIDEO_REFS && (
+                <button type="button" className="secondary" disabled={writing} onClick={() => refInput.current?.click()}>
+                  ＋ Add a picture to copy from
+                </button>
+              )}
+              <input
+                ref={refInput}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                multiple
+                hidden
+                disabled={writing}
+                onChange={(e) => {
+                  void addRefs(e.target.files);
+                  e.target.value = '';
+                }}
+              />
+              <p className="hint">Clothes, a place, an object or a person to copy into this video. Say what each one shows. Uses Venice.</p>
+            </div>
+          </>
+        )}
         {!pictureId && <CameraPicker value={framing} disabled={writing} remember={!fromIdea} onChange={setFraming} />}
         {!pictureId && (
           <div className="segments in-sheet" role="radiogroup" aria-label="Shape">

@@ -456,6 +456,9 @@ button.row:hover:not(:disabled) {
   text-align: center;
   padding: 16px 0;
 }
+.hint.warn {
+  color: var(--danger);
+}
 .form-error {
   color: var(--danger);
   font-size: 14px;
@@ -1964,6 +1967,10 @@ button.row:hover:not(:disabled) {
   position: absolute;
   opacity: 0;
   pointer-events: none;
+}
+.cast-pick label.disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 .cast-row {
   display: flex;

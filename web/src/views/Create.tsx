@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, ApiError, errorText } from '../api';
+import { api, ApiError, errorText, pictureToBase64 } from '../api';
 import { parseEdits } from '../edits';
 import { LookPicker } from '../lookPicker';
-import { CameraPicker, PictureImg, PictureViewer } from '../pictures';
+import { Avatar, CameraPicker, PictureImg, PictureViewer } from '../pictures';
 import { useApp } from '../state';
 import { ideaDraft, paintStudio, useMaking } from '../studio';
-import type { Framing, Picture, PictureLook, PictureShape, Video } from '../types';
+import type { Framing, Picture, PictureLook, PictureRef, PictureShape, StoryCharacter, Video } from '../types';
 import { AdultBadge, AdultOption, Empty, ErrorBanner, Icon, IconButton, Sheet } from '../ui';
 import { useVideoUrl, VideoCard, VideoSheet } from '../videos';
 
@@ -13,12 +13,15 @@ import { useVideoUrl, VideoCard, VideoSheet } from '../videos';
 // same way as in chats (same models, keys and settings) and kept here, for you only.
 
 const PAGE = 24;
+const MAX_PICTURE_REFS = 4;
+const MAX_CREATE_CAST = 6;
 
 export function Create() {
   const { adultUnlocked } = useApp();
   const [pictures, setPictures] = useState<Picture[] | null>(null);
   const [videos, setVideos] = useState<Video[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [sheet, setSheet] = useState<'picture' | 'video' | { animate: string } | null>(null);
   const [viewing, setViewing] = useState<string | null>(null);
   const [watching, setWatching] = useState<string | null>(null);
@@ -57,11 +60,14 @@ export function Create() {
     return () => clearInterval(timer);
   }, [working]);
 
-  const paint = async (prompt: string, shape: PictureShape, adult: boolean) => {
+  const paint = async (prompt: string, shape: PictureShape, adult: boolean, characterIds: string[], refs: PictureRef[]) => {
     setSheet(null);
     setError(null);
+    setNotice(null);
     try {
-      await paintStudio({ prompt, shape, adult });
+      const created = await paintStudio({ prompt, shape, adult, characterIds, refs });
+      if (created.faces?.length) setNotice(`Faces kept from ${created.faces.join(', ')}.`);
+      else if (created.faces_note) setNotice(created.faces_note);
     } catch (e) {
       // Put the words back, so nothing has to be typed again.
       if (!ideaDraft.get(true).text) ideaDraft.set(prompt, adult);
@@ -102,6 +108,11 @@ export function Create() {
       </header>
       <main className="page home">
         <ErrorBanner error={error} onClose={() => setError(null)} />
+        {notice && (
+          <p className="hint" role="status">
+            {notice}
+          </p>
+        )}
         <div className="make-row">
           <button type="button" onClick={() => setSheet('picture')}>
             <Icon name="image" size={26} />
@@ -150,6 +161,8 @@ export function Create() {
           onStarted={(v) => {
             setVideos((vs) => [v, ...vs]);
             setSheet(null);
+            if (v.faces?.length) setNotice(`Video faces kept from ${v.faces.join(', ')}.`);
+            else if (v.faces_note) setNotice(v.faces_note);
           }}
           onClose={() => setSheet(null)}
         />
@@ -231,11 +244,15 @@ function IdeaSheet({
   onClose,
 }: {
   canAdult: boolean;
-  onCreate: (prompt: string, shape: PictureShape, adult: boolean) => void;
+  onCreate: (prompt: string, shape: PictureShape, adult: boolean, characterIds: string[], refs: PictureRef[]) => void;
   onClose: () => void;
 }) {
   const [text, setText] = useState(() => ideaDraft.get(canAdult).text);
   const [adult, setAdult] = useState(() => ideaDraft.get(canAdult).adult);
+  const [characters, setCharacters] = useState<StoryCharacter[] | null>(null);
+  const [cast, setCast] = useState<string[]>([]);
+  const [refs, setRefs] = useState<(PictureRef & { preview: string })[]>([]);
+  const refInput = useRef<HTMLInputElement>(null);
   const [look, setLook] = useState<PictureLook>({});
   const [framing, setFraming] = useState<Framing>('auto');
   const [shape, setShape] = useState<PictureShape>(() => {
@@ -247,22 +264,72 @@ function IdeaSheet({
   });
   const [writing, setWriting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Whether choosing characters can actually keep their faces, and why not when it can't.
+  const [faces, setFaces] = useState<{ ok: boolean; text: string } | null>(null);
   // The choices the description was last written with. Anything else still has to be worked in.
-  const choices = [look.light, look.mood, look.style, framing === 'auto' ? undefined : framing].map((c) => c ?? '').join('|');
-  const [workedIn, setWorkedIn] = useState('|||');
-  const pending = choices !== workedIn && choices !== '|||';
+  const choices = [look.light, look.mood, look.style, framing === 'auto' ? undefined : framing, cast.join(',')].map((c) => c ?? '').join('|');
+  const [workedIn, setWorkedIn] = useState('||||');
+  const pending = choices !== workedIn && choices !== '||||';
   const live = useRef(true);
   useEffect(() => {
     live.current = true;
     return () => void (live.current = false);
   }, []);
   useEffect(() => ideaDraft.set(text, adult), [text, adult]);
+  useEffect(() => {
+    let live = true;
+    api.characters().then(
+      (cs) => live && setCharacters(cs),
+      (e) => {
+        if (!live) return;
+        setCharacters([]);
+        setError(errorText(e));
+      },
+    );
+    return () => void (live = false);
+  }, []);
+  // A character who is adult needs this picture to be 18+ too.
+  useEffect(() => {
+    if (adult || !characters) return;
+    setCast((ids) => ids.filter((id) => !characters.find((c) => c.id === id)?.adult));
+  }, [adult, characters]);
+  useEffect(() => {
+    let live = true;
+    Promise.all([api.imageModels(), api.settings()]).then(
+      ([models, current]) => {
+        if (!live) return;
+        const refInfo = models.refs;
+        if (!refInfo?.configured) {
+          setFaces({ ok: false, text: 'To keep faces the same, add a Venice key in Settings › Venice.' });
+          return;
+        }
+        if (current.options.picture_refs === 'off') {
+          setFaces({ ok: false, text: '“Keep faces the same” is off in Settings › Pictures.' });
+          return;
+        }
+        const model = current.options.image_ref_model || (adult ? refInfo.auto.adult : refInfo.auto.normal);
+        if (!model) {
+          setFaces({ ok: false, text: 'No face-matching model is available. Pick one in Settings › Pictures.' });
+          return;
+        }
+        setFaces({ ok: true, text: `Faces are kept with Venice using ${refInfo.models.find((m) => m.id === model)?.name ?? model}.` });
+      },
+      () => live && setFaces(null),
+    );
+    return () => void (live = false);
+  }, [adult]);
 
   const fillIn = async (): Promise<string | null> => {
     setWriting(true);
     setError(null);
     try {
-      const { prompt } = await api.studioPicturePrompt({ idea: text.trim(), adult, framing, look });
+      const { prompt } = await api.studioPicturePrompt({
+        idea: text.trim(),
+        adult,
+        framing,
+        look,
+        characterIds: cast.length ? cast : undefined,
+      });
       setText(prompt);
       setWorkedIn(choices);
       return prompt;
@@ -278,7 +345,17 @@ function IdeaSheet({
     // Closed while the description was being written: don't spend money on it.
     if (!prompt || !live.current) return;
     ideaDraft.set('', adult);
-    onCreate(prompt, shape, adult);
+    onCreate(prompt, shape, adult, cast, refs.map(({ fileBase64, label }) => ({ fileBase64, label: label.trim() })));
+  };
+  const addRefs = async (files: FileList | null) => {
+    for (const f of Array.from(files ?? []).slice(0, MAX_PICTURE_REFS - refs.length)) {
+      try {
+        const fileBase64 = await pictureToBase64(f);
+        setRefs((rs) => (rs.length >= MAX_PICTURE_REFS ? rs : [...rs, { fileBase64, label: '', preview: URL.createObjectURL(f) }]));
+      } catch (e) {
+        setError(errorText(e));
+      }
+    }
   };
   const ready = !!text.trim() && !writing;
 
@@ -309,6 +386,111 @@ function IdeaSheet({
           Fill in the details for me
         </button>
         {canAdult && <AdultOption checked={adult} onChange={setAdult} />}
+        <div className="field">
+          <span>Characters in the picture (optional)</span>
+          {characters === null ? (
+            <p className="hint">Loading characters…</p>
+          ) : characters.length === 0 ? (
+            <p className="hint">
+              No characters yet. Add one in <a href="#/library/characters">Library › Characters</a>, then choose them here to keep their face the same.
+            </p>
+          ) : (
+            <ul className="cast-pick">
+              {characters.map((c) => {
+                const on = cast.includes(c.id);
+                const full = !on && cast.length >= MAX_CREATE_CAST;
+                return (
+                  <li key={c.id}>
+                    <label
+                      className={`${on ? 'on' : ''}${full ? ' disabled' : ''}`}
+                      title={
+                        full
+                          ? `Up to ${MAX_CREATE_CAST} characters at a time.`
+                          : !c.portrait_id
+                            ? 'No portrait yet: only their description is used. Add a portrait in Library › Characters to keep their face the same.'
+                            : c.adult && !adult
+                              ? 'Selecting this character turns on 18+ for this picture.'
+                              : undefined
+                      }
+                    >
+                      <input
+                        type="checkbox"
+                        checked={on}
+                        disabled={full || writing}
+                        onChange={(e) => {
+                          if (!e.target.checked) {
+                            setCast((ids) => ids.filter((id) => id !== c.id));
+                            return;
+                          }
+                          if (cast.length >= MAX_CREATE_CAST) return;
+                          setCast((ids) => (ids.includes(c.id) ? ids : [...ids, c.id]));
+                          if (c.adult) setAdult(true);
+                        }}
+                      />
+                      <Avatar id={c.portrait_id} name={c.name} size={32} />
+                      <span>
+                        {c.name} {c.adult && <AdultBadge />}
+                        {!c.portrait_id && <small className="hint"> no portrait</small>}
+                      </span>
+                    </label>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {faces && (cast.length > 0 || !faces.ok) && <p className={`hint${faces.ok ? '' : ' warn'}`}>{faces.text}</p>}
+          {cast.length > 0 && characters?.some((c) => cast.includes(c.id) && !c.portrait_id) && (
+            <p className="hint">Characters without a portrait only guide the description. Add a portrait in Library › Characters to keep their face the same.</p>
+          )}
+          <p className="hint">Pick up to {MAX_CREATE_CAST}. Their portraits are sent with the description so they look like themselves each time.</p>
+        </div>
+        <div className="field">
+          <span>Your own pictures (optional)</span>
+          {refs.length > 0 && (
+            <ul className="ref-list">
+              {refs.map((r, i) => (
+                <li key={r.preview} className="ref-item">
+                  <img src={r.preview} alt="" />
+                  <input
+                    value={r.label}
+                    maxLength={200}
+                    disabled={writing}
+                    placeholder="What it shows, e.g. her dress"
+                    aria-label={`What picture ${i + 1} shows`}
+                    onChange={(e) => setRefs((rs) => rs.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)))}
+                  />
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    disabled={writing}
+                    aria-label={`Remove picture ${i + 1}`}
+                    onClick={() => setRefs((rs) => rs.filter((_, j) => j !== i))}
+                  >
+                    <Icon name="close" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {refs.length < MAX_PICTURE_REFS && (
+            <button type="button" className="secondary" disabled={writing} onClick={() => refInput.current?.click()}>
+              ＋ Add a picture to copy from
+            </button>
+          )}
+          <input
+            ref={refInput}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            multiple
+            hidden
+            disabled={writing}
+            onChange={(e) => {
+              void addRefs(e.target.files);
+              e.target.value = '';
+            }}
+          />
+          <p className="hint">Clothes, a place, an object or a person to copy into this picture. Say what each one shows. Uses Venice.</p>
+        </div>
         <LookPicker value={look} onChange={setLook} />
         <CameraPicker value={framing} disabled={writing} remember={false} onChange={setFraming} />
         <div className="segments in-sheet" role="radiogroup" aria-label="Shape">
