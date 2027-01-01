@@ -138,13 +138,13 @@ export function buildApp(opts: {
     chatIsHidden,
     onChange: (chatId) => hub.emit(chatId, { type: 'changed' }),
     onFinished: (v) => {
-      if (hub.present(v.chat_id).has(v.created_by)) return;
+      if (v.chat_id && hub.present(v.chat_id).has(v.created_by)) return;
       void (async () => {
-        const chat = (await db.query<any>('SELECT title FROM chats WHERE id = $1', [v.chat_id]))[0];
+        const chat = v.chat_id ? (await db.query<any>('SELECT title FROM chats WHERE id = $1', [v.chat_id]))[0] : null;
         await push.notify([v.created_by], 'videos', {
           title: v.status === 'done' ? 'Your video is ready' : "Your video couldn't be made",
           body: v.adult ? 'Open the app to see it.' : (chat?.title ?? ''),
-          url: `#/chats/${v.chat_id}`,
+          url: v.chat_id ? `#/chats/${v.chat_id}` : '#/create',
           tag: `video-${v.id}`,
         });
       })();

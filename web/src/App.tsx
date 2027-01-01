@@ -8,11 +8,13 @@ import { ChatScreen } from './views/ChatScreen';
 import { StoryScreen } from './views/StoryScreen';
 import { Library } from './views/Library';
 import { AssistantList, AssistantThreadScreen } from './views/Assistant';
+import { Create } from './views/Create';
 import { Settings } from './views/Settings';
 
-const tabs: { route: Route['name']; href: string; label: string; icon: 'chats' | 'people' | 'gear' | 'sparkle' }[] = [
+const tabs: { route: Route['name']; href: string; label: string; icon: 'chats' | 'people' | 'gear' | 'sparkle' | 'image' }[] = [
   { route: 'chats', href: '#/chats', label: 'Chats', icon: 'chats' },
   { route: 'library', href: '#/library', label: 'Library', icon: 'people' },
+  { route: 'create', href: '#/create', label: 'Create', icon: 'image' },
   { route: 'assistant', href: '#/assistant', label: 'Assistant', icon: 'sparkle' },
   { route: 'settings', href: '#/settings', label: 'Settings', icon: 'gear' },
 ];
@@ -34,6 +36,7 @@ export function App() {
           {route.name === 'chat' && <ChatScreen id={route.id} />}
           {route.name === 'story' && <StoryScreen id={route.id} />}
           {route.name === 'library' && <Library section={route.section} />}
+          {route.name === 'create' && <Create />}
           {route.name === 'settings' && <Settings />}
           {route.name === 'assistant' && <AssistantList />}
           {route.name === 'assistantThread' && <AssistantThreadScreen id={route.id} />}

@@ -228,6 +228,9 @@ CREATE TABLE IF NOT EXISTS videos (
 CREATE INDEX IF NOT EXISTS videos_chat_idx ON videos(chat_id);
 ALTER TABLE videos ADD COLUMN IF NOT EXISTS key_name TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS appearance TEXT NOT NULL DEFAULT '';
+-- Made on the Create tab, outside any chat: only the person who made it sees it.
+ALTER TABLE pictures ADD COLUMN IF NOT EXISTS studio BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS studio BOOLEAN NOT NULL DEFAULT false;
 
 -- Phones (or browsers) that get notifications, and which kinds.
 CREATE TABLE IF NOT EXISTS push_subscriptions (

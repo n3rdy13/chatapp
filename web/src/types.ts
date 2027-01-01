@@ -525,6 +525,7 @@ export interface Picture {
   model?: string | null;
   // Your slider and crop adjustments (see edits.ts), as saved.
   edits?: string | null;
+  adult?: boolean;
   created_at?: string;
   // Only right after making it: whose portraits kept the faces the same, or why that didn't work.
   faces?: string[];
@@ -551,7 +552,9 @@ export interface Video {
   // Just after starting: whose faces are kept the same from their pictures, or why they weren't.
   faces?: string[];
   faces_note?: string;
-  chat_id: string;
+  // null: made on the Create tab.
+  chat_id: string | null;
+  adult?: boolean;
   message_id: string | null;
   picture_id: string | null;
   prompt: string;

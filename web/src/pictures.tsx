@@ -297,7 +297,18 @@ export function rememberedFraming(): Framing {
   }
 }
 
-export function CameraPicker({ value, disabled, onChange }: { value: Framing; disabled?: boolean; onChange: (f: Framing) => void }) {
+export function CameraPicker({
+  value,
+  disabled,
+  remember = true,
+  onChange,
+}: {
+  value: Framing;
+  disabled?: boolean;
+  // Start from this choice next time (chats do; the Create tab starts fresh).
+  remember?: boolean;
+  onChange: (f: Framing) => void;
+}) {
   return (
     <div className="field">
       <span>Camera</span>
@@ -312,7 +323,7 @@ export function CameraPicker({ value, disabled, onChange }: { value: Framing; di
             disabled={disabled}
             onClick={() => {
               try {
-                localStorage.setItem('pictureFraming', f.id);
+                if (remember) localStorage.setItem('pictureFraming', f.id);
               } catch {
                 // private mode
               }

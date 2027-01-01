@@ -203,6 +203,19 @@ export function IconButton({
 
 export const AdultBadge = () => <span className="badge-adult">18+</span>;
 
+// Create tab: use the 18+ models (only offered while Adult mode is on).
+export function AdultOption({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <label className="toggle">
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      <span>
+        18+
+        <span className="small muted"> · uses your adult models and is hidden when Adult mode is off</span>
+      </span>
+    </label>
+  );
+}
+
 export function Header({ title, left, right }: { title: ReactNode; left?: ReactNode; right?: ReactNode }) {
   return (
     <header className="topbar">

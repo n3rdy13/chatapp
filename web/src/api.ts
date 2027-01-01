@@ -67,6 +67,9 @@ import type {
 // forever, and only closing the app brought them back.
 const TIMEOUT_MS = { read: 15_000, write: 45_000 };
 
+// Where a video is made: in a chat, or on the Create tab.
+const madeIn = (chatId: string | null) => (chatId ? `/chats/${chatId}` : '/studio');
+
 // fetch() with a time limit. `signal` (if any) still cancels it from outside.
 async function fetchWithin(input: string, init: RequestInit, ms: number): Promise<Response> {
   const ctrl = new AbortController();
@@ -527,6 +530,11 @@ class Api {
   savePictureEdits = (pictureId: string, edits: Edits | null) => this.json<unknown>('PUT', `/pictures/${pictureId}/edits`, { edits });
   makePicture = (chatId: string, body: { messageId?: string; prompt?: string; shape?: PictureShape; refs?: PictureRef[] }) =>
     this.json<Picture>('POST', `/chats/${chatId}/pictures`, body);
+  // ---- the Create tab: pictures outside any chat ----
+  studioPictures = () => this.json<Picture[]>('GET', '/studio/pictures');
+  studioPicturePrompt = (body: { idea: string; adult: boolean; framing: Framing; look: PictureLook }) =>
+    this.json<{ prompt: string }>('POST', '/studio/picture-prompt', body);
+  makeStudioPicture = (body: { prompt: string; adult: boolean; shape: PictureShape }) => this.json<Picture>('POST', '/studio/pictures', body);
   setAutoPicture = (chatId: string, on: boolean) => this.json<Chat>('PUT', `/chats/${chatId}/auto-picture`, { on });
   // Let the AI use the remote device (Pulse Remote) in this chat.
   setDevice = (chatId: string, on: boolean) => this.json<Chat>('PUT', `/chats/${chatId}/device`, { on });
@@ -547,14 +555,18 @@ class Api {
   deleteComic = (id: string) => this.json<void>('DELETE', `/comics/${id}`);
   // ---- videos ----
   videoModels = () => this.json<VideoModels>('GET', '/video-models');
-  videoPrompt = (chatId: string, body: { messageId?: string; pictureId?: string; framing?: Framing }) =>
-    this.json<{ prompt: string }>('POST', `/chats/${chatId}/video-prompt`, body);
-  videoQuote = (chatId: string, body: { pictureId?: string; prompt?: string; duration: number; shape: PictureShape; audio: boolean }) =>
-    this.json<VideoQuote>('POST', `/chats/${chatId}/video-quote`, body);
+  // Without a chat (null), these are for the Create tab: the description is written from `idea`.
+  videoPrompt = (chatId: string | null, body: { messageId?: string; pictureId?: string; framing?: Framing; idea?: string; adult?: boolean }) =>
+    this.json<{ prompt: string }>('POST', `${madeIn(chatId)}/video-prompt`, body);
+  videoQuote = (
+    chatId: string | null,
+    body: { pictureId?: string; prompt?: string; duration: number; shape: PictureShape; audio: boolean; adult?: boolean },
+  ) => this.json<VideoQuote>('POST', `${madeIn(chatId)}/video-quote`, body);
   makeVideo = (
-    chatId: string,
-    body: { messageId?: string; pictureId?: string; prompt: string; duration: number; shape: PictureShape; audio: boolean },
-  ) => this.json<Video>('POST', `/chats/${chatId}/videos`, body);
+    chatId: string | null,
+    body: { messageId?: string; pictureId?: string; prompt: string; duration: number; shape: PictureShape; audio: boolean; adult?: boolean },
+  ) => this.json<Video>('POST', `${madeIn(chatId)}/videos`, body);
+  studioVideos = () => this.json<Video[]>('GET', '/studio/videos');
   video = (id: string) => this.json<Video>('GET', `/videos/${id}`);
   deleteVideo = (id: string) => this.json<void>('DELETE', `/videos/${id}`);
   // A short-lived signed address the video player can load and seek by itself.

@@ -9,6 +9,7 @@ export type Route =
   | { name: 'chat'; id: string }
   | { name: 'story'; id: string }
   | { name: 'library'; section: LibrarySection }
+  | { name: 'create' }
   | { name: 'settings' }
   | { name: 'assistant' }
   | { name: 'assistantThread'; id: string };
@@ -23,6 +24,7 @@ function parse(hash: string): Route {
     const section = sections.find((s) => s === parts[1]) ?? 'characters';
     return { name: 'library', section };
   }
+  if (parts[0] === 'create') return { name: 'create' };
   if (parts[0] === 'settings') return { name: 'settings' };
   if (parts[0] === 'assistant' && parts[1]) return { name: 'assistantThread', id: decodeURIComponent(parts[1]) };
   if (parts[0] === 'assistant') return { name: 'assistant' };

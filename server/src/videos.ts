@@ -47,6 +47,7 @@ export interface PictureHelpers {
     framing?: 'auto' | 'side' | 'behind' | 'pov' | 'wide' | 'close',
     target?: string,
   ) => Promise<string>;
+  writeVideoIdea: (adult: boolean, idea: string, framing?: 'auto' | 'side' | 'behind' | 'pov' | 'wide' | 'close', target?: string) => Promise<string>;
   writeMotionPrompt: (req: FastifyRequest, chat: any, picture: { prompt: string; message_id: string | null }, target?: string) => Promise<string>;
   pictureFile: (req: FastifyRequest, id: string) => Promise<{ row: any; data: Buffer } | null>;
   videoRefs: (
@@ -72,7 +73,7 @@ export function registerVideos(
     // Tells the chat's screens that a video finished.
     onChange?: (chatId: string) => void;
     // A video finished (or failed): tells the person who asked for it.
-    onFinished?: (video: { id: string; chat_id: string; created_by: string; status: string; adult: boolean }) => void;
+    onFinished?: (video: { id: string; chat_id: string | null; created_by: string; status: string; adult: boolean }) => void;
   },
 ) {
   const { settings, videoServices, pictures } = deps;
@@ -171,9 +172,14 @@ export function registerVideos(
     throw e;
   };
 
+  // The Create tab has no chat. Its videos go through the same steps with this in its place.
+  const studioChat = (adult: boolean) => ({ id: null, adult, active_leaf: null });
+
   async function pictureFor(req: FastifyRequest, chat: any, pictureId: string | undefined) {
     if (!pictureId) return null;
     const pic = await pictures.pictureFile(req, pictureId);
+    // The Create tab only animates pictures made there (never an uploaded photo or portrait).
+    if (!chat.id && (!pic?.row.studio || pic.row.created_by !== req.user!.id)) throw new VideoError('picture not found', 404);
     if (!pic || (pic.row.chat_id && pic.row.chat_id !== chat.id)) throw new VideoError('picture not found', 404);
     return pic;
   }
@@ -222,141 +228,210 @@ export function registerVideos(
     }
   });
 
+  const quoteSchema = z.object({
+    pictureId: z.string().optional(),
+    // The description, if written yet: when its people have portraits, a model that keeps faces is used.
+    prompt: z.string().max(4000).optional(),
+    duration: z.number().int().min(1).max(60).default(5),
+    shape: shapeSchema,
+    audio: z.boolean().default(true),
+  });
+  const startSchema = z.object({
+    messageId: z.string().optional(),
+    pictureId: z.string().optional(),
+    prompt: z.string().trim().min(1).max(4000),
+    duration: z.number().int().min(1).max(60).default(5),
+    shape: shapeSchema,
+    audio: z.boolean().default(true),
+  });
+
   // Which model will be used, what lengths it can make, and the price, before you commit.
+  async function quoteVideo(req: FastifyRequest, chat: any, data: z.infer<typeof quoteSchema>) {
+    const ref = chat.id && !data.pictureId && data.prompt?.trim() ? await referenceFor(req, chat, data.prompt) : null;
+    const m = ref ? { provider: 'venice' as const, model: ref.model, keys: ref.keys } : await modelFor(chat.adult, !!data.pictureId);
+    const duration = pickDuration(data.duration, m.model.durations);
+    const audio = data.audio && m.model.audio;
+    let price: { usd: number | null; estimated: boolean } = { usd: null, estimated: true };
+    let priceError: string | undefined;
+    try {
+      price = await tryKeys(m.keys, (k) => videoServices[m.provider].quote(k, m.model, { duration, shape: data.shape, audio, image: null }));
+    } catch (e: any) {
+      priceError = e.message;
+    }
+    return {
+      model: `${m.provider}:${m.model.id}`,
+      name: m.model.name,
+      durations: m.model.durations,
+      duration,
+      audio: m.model.audio,
+      audioOptional: !!m.model.audioOptional,
+      usd: price.usd,
+      estimated: price.estimated,
+      priceError,
+      // Whose faces are kept the same from their pictures.
+      faces: ref?.refs.people ?? [],
+    };
+  }
+
   app.post('/chats/:id/video-quote', { preHandler: auth }, async (req, reply) => {
-    const body = z
-      .object({
-        pictureId: z.string().optional(),
-        // The description, if written yet: when its people have portraits, a model that keeps faces is used.
-        prompt: z.string().max(4000).optional(),
-        duration: z.number().int().min(1).max(60).default(5),
-        shape: shapeSchema,
-        audio: z.boolean().default(true),
-      })
-      .safeParse(req.body ?? {});
+    const body = quoteSchema.safeParse(req.body ?? {});
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
     const chat = await deps.chatFor(req, reply, (req.params as any).id);
     if (!chat) return reply;
     try {
-      const ref = !body.data.pictureId && body.data.prompt?.trim() ? await referenceFor(req, chat, body.data.prompt) : null;
-      const m = ref ? { provider: 'venice' as const, model: ref.model, keys: ref.keys } : await modelFor(chat.adult, !!body.data.pictureId);
-      const duration = pickDuration(body.data.duration, m.model.durations);
-      const audio = body.data.audio && m.model.audio;
-      let price: { usd: number | null; estimated: boolean } = { usd: null, estimated: true };
-      let priceError: string | undefined;
-      try {
-        price = await tryKeys(m.keys, (k) => videoServices[m.provider].quote(k, m.model, { duration, shape: body.data.shape, audio, image: null }));
-      } catch (e: any) {
-        priceError = e.message;
-      }
-      return {
-        model: `${m.provider}:${m.model.id}`,
-        name: m.model.name,
-        durations: m.model.durations,
-        duration,
-        audio: m.model.audio,
-        audioOptional: !!m.model.audioOptional,
-        usd: price.usd,
-        estimated: price.estimated,
-        priceError,
-        // Whose faces are kept the same from their pictures.
-        faces: ref?.refs.people ?? [],
-      };
+      return await quoteVideo(req, chat, body.data);
     } catch (e) {
       return send(reply, e);
     }
   });
 
-  // Start making a video. It shows up in the chat straight away as "making…".
+  // Start making a video. It shows up straight away as "making…".
+  async function startVideo(req: FastifyRequest, chat: any, data: z.infer<typeof startSchema>) {
+    if (!dir) throw new VideoError('Videos need a media folder on the server.', 503);
+    const pic = await pictureFor(req, chat, data.pictureId);
+    const messageId = (await messageIn(chat, data.messageId ?? pic?.row.message_id ?? chat.active_leaf)) ?? null;
+    // First with the people's reference pictures, if they have any and there's a model that
+    // takes them; if that's not possible or doesn't work, the usual way.
+    let m: { provider: VideoProvider; model: VideoModel } | null = null;
+    let duration = data.duration;
+    let started: { jobId: string; keyName: string } | null = null;
+    let faces: string[] = [];
+    let facesNote: string | undefined;
+    const ref = pic || !chat.id ? null : await referenceFor(req, chat, data.prompt);
+    if (ref) {
+      duration = pickDuration(data.duration, ref.model.durations);
+      try {
+        started = await tryKeys(ref.keys, async (k, keyName) => ({
+          keyName,
+          jobId: await videoServices.venice.start(k, ref.model, {
+            prompt: ref.refs.prompt,
+            duration,
+            shape: data.shape,
+            audio: data.audio && ref.model.audio,
+            image: null,
+            refs: ref.refs.images,
+          }),
+        }));
+        m = { provider: 'venice', model: ref.model };
+        faces = ref.refs.people;
+      } catch (e: any) {
+        console.warn(`Video with reference pictures failed (${ref.model.id}): ${e.message}`);
+        facesNote = `Couldn't use the reference pictures (${String(e.message).replace(/\.$/, '')}), so this video is made without them.`;
+      }
+    }
+    if (!started || !m) {
+      const plain = await modelFor(chat.adult, !!pic);
+      m = plain;
+      duration = pickDuration(data.duration, plain.model.durations);
+      try {
+        started = await tryKeys(plain.keys, async (k, keyName) => ({
+          keyName,
+          jobId: await videoServices[plain.provider].start(k, plain.model, {
+            prompt: data.prompt,
+            duration,
+            shape: data.shape,
+            audio: data.audio && plain.model.audio,
+            image: pic ? { data: pic.data, mime: pic.row.mime } : null,
+          }),
+        }));
+      } catch (e: any) {
+        throw new VideoError(e.message, 502);
+      }
+    }
+    // The job is checked with the same key that started it.
+    const rows = await db.query(
+      `INSERT INTO videos (id, created_by, chat_id, message_id, picture_id, prompt, provider, model, job_id, status, duration, adult, key_name, studio)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'working',$10,$11,$12,$13) RETURNING ${VIEW}`,
+      [newId(), req.user!.id, chat.id, messageId, pic?.row.id ?? null, data.prompt, m.provider, m.model.id, started.jobId, duration, chat.adult, started.keyName, !chat.id],
+    );
+    kick();
+    return { ...rows[0], faces, ...(facesNote ? { faces_note: facesNote } : {}) };
+  }
+
   app.post('/chats/:id/videos', { preHandler: auth }, async (req, reply) => {
-    const body = z
-      .object({
-        messageId: z.string().optional(),
-        pictureId: z.string().optional(),
-        prompt: z.string().trim().min(1).max(4000),
-        duration: z.number().int().min(1).max(60).default(5),
-        shape: shapeSchema,
-        audio: z.boolean().default(true),
-      })
-      .safeParse(req.body ?? {});
+    const body = startSchema.safeParse(req.body ?? {});
     if (!body.success) return reply.code(400).send({ error: 'A video needs a description.' });
     const chat = await deps.chatFor(req, reply, (req.params as any).id);
     if (!chat) return reply;
-    if (!dir) return reply.code(503).send({ error: 'Videos need a media folder on the server.' });
     try {
-      const pic = await pictureFor(req, chat, body.data.pictureId);
-      const messageId = (await messageIn(chat, body.data.messageId ?? pic?.row.message_id ?? chat.active_leaf)) ?? null;
-      // First with the people's reference pictures, if they have any and there's a model that
-      // takes them; if that's not possible or doesn't work, the usual way.
-      let m: { provider: VideoProvider; model: VideoModel } | null = null;
-      let duration = body.data.duration;
-      let started: { jobId: string; keyName: string } | null = null;
-      let faces: string[] = [];
-      let facesNote: string | undefined;
-      const ref = pic ? null : await referenceFor(req, chat, body.data.prompt);
-      if (ref) {
-        duration = pickDuration(body.data.duration, ref.model.durations);
-        try {
-          started = await tryKeys(ref.keys, async (k, keyName) => ({
-            keyName,
-            jobId: await videoServices.venice.start(k, ref.model, {
-              prompt: ref.refs.prompt,
-              duration,
-              shape: body.data.shape,
-              audio: body.data.audio && ref.model.audio,
-              image: null,
-              refs: ref.refs.images,
-            }),
-          }));
-          m = { provider: 'venice', model: ref.model };
-          faces = ref.refs.people;
-        } catch (e: any) {
-          console.warn(`Video with reference pictures failed (${ref.model.id}): ${e.message}`);
-          facesNote = `Couldn't use the reference pictures (${String(e.message).replace(/\.$/, '')}), so this video is made without them.`;
-        }
-      }
-      if (!started || !m) {
-        const plain = await modelFor(chat.adult, !!pic);
-        m = plain;
-        duration = pickDuration(body.data.duration, plain.model.durations);
-        try {
-          started = await tryKeys(plain.keys, async (k, keyName) => ({
-            keyName,
-            jobId: await videoServices[plain.provider].start(k, plain.model, {
-              prompt: body.data.prompt,
-              duration,
-              shape: body.data.shape,
-              audio: body.data.audio && plain.model.audio,
-              image: pic ? { data: pic.data, mime: pic.row.mime } : null,
-            }),
-          }));
-        } catch (e: any) {
-          throw new VideoError(e.message, 502);
-        }
-      }
-      // The job is checked with the same key that started it.
-      const rows = await db.query(
-        `INSERT INTO videos (id, created_by, chat_id, message_id, picture_id, prompt, provider, model, job_id, status, duration, adult, key_name)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'working',$10,$11,$12) RETURNING ${VIEW}`,
-        [newId(), req.user!.id, chat.id, messageId, pic?.row.id ?? null, body.data.prompt, m.provider, m.model.id, started.jobId, duration, chat.adult, started.keyName],
-      );
-      kick();
-      return reply.code(202).send({ ...rows[0], faces, ...(facesNote ? { faces_note: facesNote } : {}) });
+      return reply.code(202).send(await startVideo(req, chat, body.data));
     } catch (e) {
       return send(reply, e);
     }
   });
 
+  // ---- the Create tab: videos outside any chat, from a description or a picture made there ----
+  const studioOnly = { adult: z.boolean().default(false) };
+  // Animating a picture follows the picture: an adult one is made with the adult model.
+  async function studioFor(req: FastifyRequest, adult: boolean, pictureId?: string) {
+    const pic = pictureId ? await pictureFor(req, studioChat(adult), pictureId) : null;
+    const isAdult = pic ? !!pic.row.adult : adult;
+    if (isAdult && !isUnlocked(req)) throw new VideoError('Turn on Adult mode first.', 403);
+    return { chat: studioChat(isAdult), pic };
+  }
+
+  app.post('/studio/video-prompt', { preHandler: auth }, async (req, reply) => {
+    const body = z
+      .object({
+        idea: z.string().trim().max(4000).default(''),
+        pictureId: z.string().optional(),
+        framing: z.enum(['auto', 'side', 'behind', 'pov', 'wide', 'close']).default('auto'),
+        ...studioOnly,
+      })
+      .safeParse(req.body ?? {});
+    if (!body.success || (!body.data.idea && !body.data.pictureId)) return reply.code(400).send({ error: 'Say what the video should show first.' });
+    try {
+      const { chat, pic } = await studioFor(req, body.data.adult, body.data.pictureId);
+      const target = await videoModelName(chat.adult, !!pic);
+      if (pic) return { prompt: await pictures.writeMotionPrompt(req, chat, pic.row, target) };
+      return { prompt: await pictures.writeVideoIdea(chat.adult, body.data.idea, body.data.framing, target) };
+    } catch (e: any) {
+      if (e instanceof VideoError) return send(reply, e);
+      return reply.code(e?.status ?? 502).send({ error: e?.message ?? 'Could not write the description.' });
+    }
+  });
+
+  app.post('/studio/video-quote', { preHandler: auth }, async (req, reply) => {
+    const body = quoteSchema.extend(studioOnly).safeParse(req.body ?? {});
+    if (!body.success) return reply.code(400).send({ error: 'invalid body' });
+    try {
+      const { chat } = await studioFor(req, body.data.adult, body.data.pictureId);
+      return await quoteVideo(req, chat, body.data);
+    } catch (e) {
+      return send(reply, e);
+    }
+  });
+
+  app.post('/studio/videos', { preHandler: auth }, async (req, reply) => {
+    const body = startSchema.extend(studioOnly).safeParse(req.body ?? {});
+    if (!body.success) return reply.code(400).send({ error: 'A video needs a description.' });
+    try {
+      const { chat } = await studioFor(req, body.data.adult, body.data.pictureId);
+      return reply.code(202).send(await startVideo(req, chat, { ...body.data, messageId: undefined }));
+    } catch (e) {
+      return send(reply, e);
+    }
+  });
+
+  app.get('/studio/videos', { preHandler: auth }, (req) =>
+    db.query(`SELECT ${VIEW} FROM videos WHERE studio AND created_by = $1 AND ($2::boolean OR adult = false) ORDER BY created_at DESC, id`, [
+      req.user!.id,
+      isUnlocked(req),
+    ]),
+  );
+
   async function visibleVideo(req: FastifyRequest, id: string) {
     const v = (await db.query<any>('SELECT * FROM videos WHERE id = $1', [id]))[0];
-    if (!v || (v.adult && !isUnlocked(req)) || (await deps.chatIsHidden(req, v.chat_id))) return null;
+    if (!v || (v.adult && !isUnlocked(req))) return null;
+    // One made on the Create tab is its maker's alone; a chat's belongs to whoever can see the chat.
+    if (v.studio ? v.created_by !== req.user!.id : await deps.chatIsHidden(req, v.chat_id)) return null;
     return v;
   }
 
   app.get('/videos/:id', { preHandler: auth }, async (req, reply) => {
     const v = await visibleVideo(req, (req.params as any).id);
     if (!v) return reply.code(404).send({ error: 'not found' });
-    const { job_id: _job, provider: _p, mime: _m, created_by: _c, finished_at: _f, ...view } = v;
+    const { job_id: _job, provider: _p, mime: _m, created_by: _c, finished_at: _f, studio: _s, ...view } = v;
     return view;
   });
 
@@ -449,10 +524,8 @@ export function registerVideos(
       [id, f.status, f.error ?? null, f.mime ?? null, f.cost ?? null],
     );
     const row = (await db.query<any>('SELECT id, chat_id, created_by, status, adult FROM videos WHERE id = $1', [id]))[0];
-    if (row?.chat_id) {
-      deps.onChange?.(row.chat_id);
-      deps.onFinished?.(row);
-    }
+    if (row?.chat_id) deps.onChange?.(row.chat_id);
+    if (row) deps.onFinished?.(row);
   }
 
   const every = deps.pollMs ?? 8000;

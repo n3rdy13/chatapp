@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, errorText } from './api';
 import type { Framing, PictureShape, Video, VideoQuote } from './types';
 import { CameraPicker, rememberedFraming } from './pictures';
-import { Icon, IconButton, Sheet } from './ui';
+import { AdultOption, Icon, IconButton, Sheet } from './ui';
+import { ideaDraft } from './studio';
 
 // Videos play straight from the server through a short-lived signed address, so the player can
 // stream and seek. (Loading the whole file into memory as a blob made the iPhone's web view stall
@@ -26,7 +27,7 @@ function load(id: string, fresh = false): Promise<string> {
   return url;
 }
 
-function useVideoUrl(id: string, ready: boolean) {
+export function useVideoUrl(id: string, ready: boolean) {
   const [state, setState] = useState<{ id?: string; url: string | null; error: string | null }>({ url: null, error: null });
   const [round, setRound] = useState(0);
   useEffect(() => {
@@ -106,21 +107,30 @@ export function VideoCard({ video, onDelete }: { video: Video; onDelete: () => v
 const LENGTHS = [5, 10];
 
 // Choose what the video shows, its shape and length, see the price, then make it.
+// Without a chat (the Create tab), you say what it shows, and the app can fill in the details.
 export function VideoSheet({
   chatId,
   messageId,
   pictureId,
+  canAdult = false,
   onStarted,
   onClose,
 }: {
-  chatId: string;
+  chatId: string | null;
+  // Create tab: offer 18+ (Adult mode is on).
+  canAdult?: boolean;
   messageId?: string;
   pictureId?: string;
   onStarted: (v: Video) => void;
   onClose: () => void;
 }) {
-  const [prompt, setPrompt] = useState('');
-  const [writing, setWriting] = useState(true);
+  // Your own idea, rather than a moment from a chat or a picture to animate.
+  const fromIdea = !chatId && !pictureId;
+  const [prompt, setPrompt] = useState(() => (fromIdea ? ideaDraft.get(canAdult).text : ''));
+  const [adult, setAdult] = useState(() => fromIdea && ideaDraft.get(canAdult).adult);
+  const [writing, setWriting] = useState(!fromIdea);
+  // The camera choice the description was last written for.
+  const [workedIn, setWorkedIn] = useState<Framing>('auto');
   const [shape, setShape] = useState<PictureShape>(() => {
     try {
       return (localStorage.getItem('videoShape') as PictureShape) || 'portrait';
@@ -134,7 +144,10 @@ export function VideoSheet({
   const [quoting, setQuoting] = useState(true);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [framing, setFraming] = useState<Framing>(rememberedFraming);
+  const [framing, setFraming] = useState<Framing>(() => (fromIdea ? 'auto' : rememberedFraming()));
+  useEffect(() => {
+    if (fromIdea) ideaDraft.set(prompt, adult);
+  }, [fromIdea, prompt, adult]);
 
   const write = useCallback(async () => {
     setWriting(true);
@@ -147,8 +160,25 @@ export function VideoSheet({
     setWriting(false);
   }, [chatId, messageId, pictureId, framing]);
   useEffect(() => {
-    void write();
-  }, [write]);
+    if (!fromIdea) void write();
+  }, [write, fromIdea]);
+
+  // Create tab: the writer turns your idea into a full description, with the chosen camera.
+  const fillIn = async (): Promise<string | null> => {
+    setWriting(true);
+    setError(null);
+    try {
+      const { prompt: written } = await api.videoPrompt(null, { idea: prompt.trim(), framing, adult });
+      setPrompt(written);
+      setWorkedIn(framing);
+      return written;
+    } catch (e) {
+      setError(errorText(e));
+      return null;
+    } finally {
+      setWriting(false);
+    }
+  };
 
   // The description goes along with the price check (a moment after you stop typing): when
   // the people in it have portraits, a model that keeps their faces the same is used.
@@ -162,7 +192,7 @@ export function VideoSheet({
   useEffect(() => {
     let live = true;
     setQuoting(true);
-    api.videoQuote(chatId, { pictureId, prompt: quotePrompt || undefined, duration, shape, audio }).then(
+    api.videoQuote(chatId, { pictureId, prompt: quotePrompt || undefined, duration, shape, audio, ...(fromIdea ? { adult } : {}) }).then(
       (q) => {
         if (!live) return;
         setQuote(q);
@@ -178,7 +208,7 @@ export function VideoSheet({
     return () => {
       live = false;
     };
-  }, [chatId, pictureId, quotePrompt, duration, shape, audio]);
+  }, [chatId, pictureId, quotePrompt, duration, shape, audio, fromIdea, adult]);
 
   const pickShape = (s: PictureShape) => {
     setShape(s);
@@ -202,7 +232,12 @@ export function VideoSheet({
     setStarting(true);
     setError(null);
     try {
-      onStarted(await api.makeVideo(chatId, { messageId, pictureId, prompt: prompt.trim(), duration: shown, shape, audio }));
+      // A camera choice that isn't in the description yet is worked in first.
+      const text = fromIdea && framing !== 'auto' && framing !== workedIn ? await fillIn() : prompt;
+      if (text === null) return setStarting(false);
+      const video = await api.makeVideo(chatId, { messageId, pictureId, prompt: text.trim(), duration: shown, shape, audio, ...(fromIdea ? { adult } : {}) });
+      if (fromIdea) ideaDraft.set('', adult);
+      onStarted(video);
     } catch (e) {
       setError(errorText(e));
       setStarting(false);
@@ -225,15 +260,22 @@ export function VideoSheet({
           <textarea
             rows={6}
             value={writing ? '' : prompt}
-            placeholder={writing ? 'Writing a description…' : 'Describe the video'}
+            placeholder={writing ? 'Writing a description…' : fromIdea ? 'A fox running through fresh snow at sunrise' : 'Describe the video'}
             disabled={writing}
             onChange={(e) => setPrompt(e.target.value)}
           />
         </label>
-        <button type="button" className="secondary" disabled={writing} onClick={() => void write()}>
-          Write a new description
-        </button>
-        {!pictureId && <CameraPicker value={framing} disabled={writing} onChange={setFraming} />}
+        {fromIdea ? (
+          <button type="button" className="secondary" disabled={writing || !prompt.trim()} onClick={() => void fillIn()}>
+            Fill in the details for me
+          </button>
+        ) : (
+          <button type="button" className="secondary" disabled={writing} onClick={() => void write()}>
+            Write a new description
+          </button>
+        )}
+        {fromIdea && canAdult && <AdultOption checked={adult} onChange={setAdult} />}
+        {!pictureId && <CameraPicker value={framing} disabled={writing} remember={!fromIdea} onChange={setFraming} />}
         {!pictureId && (
           <div className="segments in-sheet" role="radiogroup" aria-label="Shape">
             {(['portrait', 'square', 'landscape'] as PictureShape[]).map((s) => (
@@ -279,7 +321,7 @@ export function VideoSheet({
         </button>
         <p className="hint">
           Videos cost more than pictures and are paid from your {quote?.model.startsWith('venice:') ? 'Venice' : 'OpenRouter'} account.
-          Making one takes a few minutes; it appears in the chat when it's ready. Choose the video model in Settings › Videos.
+          Making one takes a few minutes; it appears {chatId ? 'in the chat' : 'on the Create tab'} when it's ready. Choose the video model in Settings › Videos.
         </p>
       </div>
     </Sheet>

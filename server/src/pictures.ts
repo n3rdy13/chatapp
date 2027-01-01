@@ -483,8 +483,7 @@ export function registerPictures(
     );
     const task = [
       kind === 'picture' ? 'You turn a moment from an interactive story into a picture.' : 'You turn a moment from an interactive story into a short video clip.',
-      look.light ? `The person chose this lighting, so use it even if the story suggests another: ${LIGHTS[look.light]}.` : '',
-      look.mood ? `The person chose this mood; show it through things that can be seen: ${MOODS[look.mood]}.` : '',
+      ...lookLines(look),
     ]
       .filter(Boolean)
       .join('\n');
@@ -492,6 +491,29 @@ export function registerPictures(
       chat.adult,
       task,
       parts.join('\n\n'),
+      kind,
+      framing,
+      look.style ? STYLES[look.style] : undefined,
+      target,
+    );
+  }
+
+  const lookLines = (look: Look) => [
+    look.light ? `The person chose this lighting, so use it even if the story suggests another: ${LIGHTS[look.light]}.` : '',
+    look.mood ? `The person chose this mood; show it through things that can be seen: ${MOODS[look.mood]}.` : '',
+  ];
+
+  // The Create tab: the same writer, working from the person's own idea instead of a story.
+  function promptForIdea(adult: boolean, idea: string, kind: 'picture' | 'video', framing: Framing, target?: string, look: Look = {}) {
+    return writePrompt(
+      adult,
+      [
+        `You turn a person's idea into a ${kind === 'picture' ? 'picture' : 'short video clip'}. There is no story: the idea is the last message. Keep everything they asked for, and add only the detail a ${kind} needs.`,
+        ...lookLines(look),
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      `## The idea (the last message)\n${idea}`,
       kind,
       framing,
       look.style ? STYLES[look.style] : undefined,
@@ -527,6 +549,8 @@ export function registerPictures(
     uploads?: { data: Buffer; mime: string; label: string }[];
     // A comic panel: kept with the comic, not shown under a message.
     comicId?: string | null;
+    // Made on the Create tab, outside any chat.
+    studio?: boolean;
   }) {
     if (!dir) throw new PictureError('Pictures need a media folder on the server.', 503);
     const quality = (await settings.option('picture_quality')) === 'high' ? 'high' : 'standard';
@@ -593,15 +617,16 @@ export function registerPictures(
       characterId?: string | null;
       refLabel?: string | null;
       comicId?: string | null;
+      studio?: boolean;
     },
   ) {
     const id = newId();
     const mime = sniffImage(p.data) ?? p.mime;
     writeFileSync(join(dir!, `${id}.${EXT[mime] ?? 'img'}`), p.data);
     const rows = await db.query<any>(
-      `INSERT INTO pictures (id, created_by, chat_id, message_id, character_id, prompt, model, mime, adult, ref_label, comic_id)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id, chat_id, message_id, character_id, prompt, model, mime, adult, created_at`,
-      [id, req.user!.id, p.chatId ?? null, p.messageId ?? null, p.characterId ?? null, p.prompt, p.model, mime, p.adult, p.refLabel ?? null, p.comicId ?? null],
+      `INSERT INTO pictures (id, created_by, chat_id, message_id, character_id, prompt, model, mime, adult, ref_label, comic_id, studio)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id, chat_id, message_id, character_id, prompt, model, mime, adult, created_at`,
+      [id, req.user!.id, p.chatId ?? null, p.messageId ?? null, p.characterId ?? null, p.prompt, p.model, mime, p.adult, p.refLabel ?? null, p.comicId ?? null, !!p.studio],
     );
     return rows[0];
   }
@@ -700,6 +725,41 @@ export function registerPictures(
     }
   });
 
+  // ---- the Create tab: pictures outside any chat, from a description only ----
+  app.post('/studio/picture-prompt', { preHandler: auth }, async (req, reply) => {
+    const body = z
+      .object({ idea: z.string().trim().min(1).max(6000), adult: z.boolean().default(false), framing: framingSchema, look: lookSchema })
+      .safeParse(req.body ?? {});
+    if (!body.success) return reply.code(400).send({ error: 'Say what the picture should show first.' });
+    const { idea, adult, framing, look } = body.data;
+    if (adult && !isUnlocked(req)) return reply.code(403).send({ error: 'Turn on Adult mode first.' });
+    try {
+      return { prompt: await promptForIdea(adult, idea, 'picture', framing, undefined, look) };
+    } catch (e) {
+      return send(reply, e);
+    }
+  });
+
+  app.post('/studio/pictures', { preHandler: auth }, async (req, reply) => {
+    const body = z.object({ prompt: z.string().trim().min(1).max(6000), adult: z.boolean().default(false), shape: shapeSchema }).safeParse(req.body ?? {});
+    if (!body.success) return reply.code(400).send({ error: 'A picture needs a description.' });
+    const { prompt, adult, shape } = body.data;
+    if (adult && !isUnlocked(req)) return reply.code(403).send({ error: 'Turn on Adult mode first.' });
+    try {
+      return reply.code(201).send(await make({ req, adult, prompt, shape, studio: true }));
+    } catch (e) {
+      return send(reply, e);
+    }
+  });
+
+  app.get('/studio/pictures', { preHandler: auth }, (req) =>
+    db.query(
+      `SELECT id, message_id, prompt, model, edits, adult, created_at FROM pictures
+       WHERE studio AND created_by = $1 AND ($2::boolean OR adult = false) ORDER BY created_at DESC, id`,
+      [req.user!.id, isUnlocked(req)],
+    ),
+  );
+
   app.put('/chats/:id/auto-picture', { preHandler: auth }, async (req, reply) => {
     const body = z.object({ on: z.boolean() }).safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
@@ -754,12 +814,12 @@ export function registerPictures(
       .send(readFileSync(fileOf(p)));
   });
 
-  // Sliders and crop for a chat's picture. null puts it back to how it was made.
+  // Sliders and crop for a chat's picture, or one from the Create tab. null puts it back to how it was made.
   app.put('/pictures/:id/edits', { preHandler: auth }, async (req, reply) => {
     const body = z.object({ edits: editsSchema.nullable() }).safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: 'invalid body' });
     const p = await removablePicture(req, (req.params as any).id);
-    if (!p || !p.chat_id) return reply.code(404).send({ error: 'not found' });
+    if (!p || !(p.chat_id || p.studio)) return reply.code(404).send({ error: 'not found' });
     await db.query('UPDATE pictures SET edits = $2 WHERE id = $1', [p.id, body.data.edits ? JSON.stringify(body.data.edits) : null]);
     return { edits: body.data.edits };
   });
@@ -942,8 +1002,10 @@ export function registerPictures(
     // target: the video model that will make it, so the writer is told.
     writeVideoPrompt: (req: FastifyRequest, chat: any, messageId: string | null, framing: Framing = 'auto', target?: string) =>
       promptForChat(req, chat, messageId, 'video', framing, target),
+    writeVideoIdea: (adult: boolean, idea: string, framing: Framing = 'auto', target?: string) => promptForIdea(adult, idea, 'video', framing, target),
     async writeMotionPrompt(req: FastifyRequest, chat: any, picture: { prompt: string; message_id: string | null }, target?: string) {
-      const ctx = await deps.chatContext(chat);
+      // On the Create tab there's no chat, so no cast either.
+      const ctx = chat.id ? await deps.chatContext(chat) : { cast: [] as any[] };
       const recent = picture.message_id ? (await pathTo(db, picture.message_id)).slice(-2) : [];
       const material = [
         picture.prompt ? `## The picture shows\n${clip(picture.prompt, 1500)}` : '## The picture\nNo description saved.',

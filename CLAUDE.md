@@ -76,6 +76,11 @@ The first session had no Swift toolchain; it verified the iOS code only through 
 - `world.ts`: lorebooks in all of someone's chats (`lorebook_global`, per person) and in one chat (`chat_lorebooks`); generators (`generators`, weighted items, shareable like the library) used in a chat every turn or by the AI (`chat_generators`); macro variables (`chat_variables`, `user_variables`).
 - `macros.ts`: `{{random}}`, `{{pick}}` (stable per chat), `{{roll}}`, `{{getvar}}`/`{{setvar}}`/`{{addvar}}`/`{{incvar}}`/`{{decvar}}` and the global ones, `{{if::a < b}}…{{else}}…{{/if}}`, `{{gen::Name}}`, dates. Filled in on the system prompt and lore every reply without saving variables; your own messages are filled in when sent and their variable changes are kept. The AI's reply only has `{{gen}}` and `{{roll}}` filled in, and only for generators the chat lets it roll. Rolls are saved in `messages.rolls.gens`.
 
+## Create tab (Dec 31)
+- `#/create` (`web/src/views/Create.tsx`, `web/src/studio.ts`): pictures and videos outside any chat. Rows in `pictures`/`videos` with `studio = true` and no `chat_id`; private to whoever made them. Routes are `/studio/...` in `pictures.ts` and `videos.ts`, and use the same writer (`writePrompt`), models, keys and `make`/`startVideo` as chats.
+- Description only, on purpose: no uploaded photos, portraits or your photo are ever sent from here, and only pictures made here can be animated. Venice runs with `safe_mode: false`, so keep real people's photos out of this tab.
+- 18+ needs Adult mode on every route; animating follows the picture's own `adult` flag. See `server/test/studio.test.ts`.
+
 ## Remote device (Pulse Remote)
 - The device listens for Bluetooth advertisements (see ios/Stories/DeviceProtocol.swift). Only a native app in the foreground can send them; browsers can't advertise at all. That's why the iPhone app exists.
 - Always on (James's choice, Dec 17): every chat and story gets `deviceInstructions` in nonstop mode, and the web app always runs tags in nonstop mode when the device is available. The old per-chat columns `device_enabled`/`device_use` and PUT /chats/:id/device remain but are ignored. Originally: per-chat switch `chats.device_enabled`. When on, `prompt.ts` adds `deviceInstructions` and the AI writes tags: `[[device 1-7]]`, `[[device 5 20s]]`, `[[device stop]]`, `[[device pattern NAME]]`.
